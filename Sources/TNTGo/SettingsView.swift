@@ -1,0 +1,118 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Form {
+            Section("设备") {
+                LabeledContent("设备") {
+                    Text(model.touchConnected || model.trackpadConnected ? "Smartisan TNT go" : "未连接")
+                }
+                statusRow("触屏", connected: model.touchConnected, active: model.touchActive)
+                statusRow("触控板", connected: model.trackpadConnected, active: model.trackpadActive)
+            }
+
+            Section("功能") {
+                Toggle("启用触屏", isOn: $model.touchEnabled)
+                Toggle("启用触控板", isOn: $model.trackpadEnabled)
+                Toggle("轻点点击", isOn: $model.tapToClick)
+                Toggle("缩放与三指轻扫手势", isOn: $model.gesturesEnabled)
+            }
+
+            Section("权限") {
+                permissionRow(
+                    title: "辅助功能",
+                    detail: "发送点击、拖动、滚动和手势事件",
+                    granted: model.eventPostingGranted,
+                    action: model.requestEventPosting
+                )
+                permissionRow(
+                    title: "输入监控",
+                    detail: "读取与键盘共用接口的触控板报告",
+                    granted: model.inputMonitoringGranted,
+                    action: model.requestInputMonitoring
+                )
+                Button("刷新状态", systemImage: "arrow.clockwise") { model.refresh() }
+            }
+
+            Section("触屏") {
+                Picker("目标显示器", selection: $model.selectedDisplayID) {
+                    Text("自动选择").tag(CGDirectDisplayID(0))
+                    ForEach(model.displays) { display in
+                        Text(display.description).tag(display.id)
+                    }
+                }
+                Text("单指点击/拖动，双指滚动，双指轻点右键。坐标会按目标显示器和旋转方向映射。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("触控板") {
+                LabeledContent("指针速度") {
+                    Slider(value: $model.pointerSpeed, in: 0.2...2.5)
+                    Text(model.pointerSpeed, format: .number.precision(.fractionLength(1)))
+                        .monospacedDigit()
+                        .frame(width: 28)
+                }
+                LabeledContent("滚动速度") {
+                    Slider(value: $model.scrollSpeed, in: 0.2...3.0)
+                    Text(model.scrollSpeed, format: .number.precision(.fractionLength(1)))
+                        .monospacedDigit()
+                        .frame(width: 28)
+                }
+                Toggle("反转滚动方向", isOn: $model.reverseScroll)
+                Text("三指轻扫通过 System Events 发送系统快捷键，首次使用可能额外请求“自动化”权限。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("其他") {
+                Toggle("登录时自动启动", isOn: Binding(
+                    get: { model.loginItemEnabled },
+                    set: model.setLoginItem(enabled:)
+                ))
+                Button("重置手势与按键状态", systemImage: "arrow.uturn.backward") {
+                    model.resetGestures()
+                }
+                if let error = model.lastError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+            }
+
+            Text("macOS 没有公开的外部多点触屏事件 API。本应用将触屏转换为鼠标/滚轮事件；应用内原生 UIKit 触摸不属于可支持范围。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .formStyle(.grouped)
+        .frame(width: 580, height: 650)
+    }
+
+    private func statusRow(_ title: String, connected: Bool, active: Bool) -> some View {
+        LabeledContent(title) {
+            Label(active ? "运行中" : (connected ? "等待权限" : "未连接"), systemImage: active ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(active ? .green : .secondary)
+        }
+    }
+
+    private func permissionRow(title: String, detail: String, granted: Bool, action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent {
+                if granted {
+                    Label("已授权", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                } else {
+                    Button("打开设置", action: action)
+                }
+            } label: {
+                Label(title, systemImage: granted ? "lock.open.fill" : "lock.fill")
+            }
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}

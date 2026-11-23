@@ -1,0 +1,30 @@
+// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "TNTGoMac",
+    platforms: [.macOS(.v13)],
+    products: [
+        .library(name: "TNTCore", targets: ["TNTCore"]),
+        .executable(name: "tntgo-probe", targets: ["tntgo-probe"]),
+        .executable(name: "TNTGo", targets: ["TNTGo"]),
+    ],
+    targets: [
+        .target(name: "TNTCore"),
+        .executableTarget(
+            name: "tntgo-probe",
+            dependencies: ["TNTCore"],
+            linkerSettings: [.linkedFramework("IOKit")]
+        ),
+        .executableTarget(
+            name: "TNTGo",
+            dependencies: ["TNTCore"],
+            linkerSettings: [
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("IOKit"),
+                .linkedFramework("ServiceManagement"),
+            ]
+        ),
+        .testTarget(name: "TNTCoreTests", dependencies: ["TNTCore"]),
+    ]
+)

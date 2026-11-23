@@ -1,0 +1,207 @@
+import Combine
+import CoreGraphics
+import Foundation
+import ServiceManagement
+import TNTCore
+
+final class AppModel: ObservableObject {
+    @Published var touchEnabled: Bool {
+        didSet {
+            defaults.set(touchEnabled, forKey: "touchEnabled")
+            if !touchEnabled { resetTouch() }
+        }
+    }
+    @Published var trackpadEnabled: Bool {
+        didSet {
+            defaults.set(trackpadEnabled, forKey: "trackpadEnabled")
+            if !trackpadEnabled { resetTrackpad() }
+        }
+    }
+    @Published var tapToClick: Bool {
+        didSet {
+            defaults.set(tapToClick, forKey: "tapToClick")
+            poster.tapToClick = tapToClick
+        }
+    }
+    @Published var gesturesEnabled: Bool {
+        didSet {
+            defaults.set(gesturesEnabled, forKey: "gesturesEnabled")
+            poster.gesturesEnabled = gesturesEnabled
+        }
+    }
+    @Published var pointerSpeed: Double {
+        didSet {
+            defaults.set(pointerSpeed, forKey: "pointerSpeed")
+            poster.pointerSpeed = pointerSpeed
+        }
+    }
+    @Published var scrollSpeed: Double {
+        didSet {
+            defaults.set(scrollSpeed, forKey: "scrollSpeed")
+            poster.scrollSpeed = scrollSpeed
+        }
+    }
+    @Published var reverseScroll: Bool {
+        didSet {
+            defaults.set(reverseScroll, forKey: "reverseScroll")
+            poster.reverseScroll = reverseScroll
+        }
+    }
+    @Published var selectedDisplayID: CGDirectDisplayID {
+        didSet {
+            defaults.set(selectedDisplayID, forKey: "selectedDisplayID")
+            mapper.selectedDisplayID = selectedDisplayID
+        }
+    }
+
+    @Published private(set) var touchConnected = false
+    @Published private(set) var touchActive = false
+    @Published private(set) var trackpadConnected = false
+    @Published private(set) var trackpadActive = false
+    @Published private(set) var inputMonitoringGranted = false
+    @Published private(set) var eventPostingGranted = false
+    @Published private(set) var displays: [DisplayInfo] = []
+    @Published private(set) var loginItemEnabled = false
+    @Published var lastError: String?
+
+    private let defaults = UserDefaults.standard
+    private let permissions = PermissionManager()
+    private let hid = HIDController()
+    private let poster = EventPoster()
+    private let mapper = DisplayMapper()
+    private var touchEngine = TouchGestureEngine()
+    private var trackpadEngine = TrackpadGestureEngine()
+    private var refreshTimer: Timer?
+
+    init() {
+        touchEnabled = defaults.object(forKey: "touchEnabled") as? Bool ?? true
+        trackpadEnabled = defaults.object(forKey: "trackpadEnabled") as? Bool ?? true
+        tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
+        gesturesEnabled = defaults.object(forKey: "gesturesEnabled") as? Bool ?? true
+        pointerSpeed = defaults.object(forKey: "pointerSpeed") as? Double ?? 1.0
+        scrollSpeed = defaults.object(forKey: "scrollSpeed") as? Double ?? 1.0
+        reverseScroll = defaults.bool(forKey: "reverseScroll")
+        selectedDisplayID = CGDirectDisplayID(defaults.integer(forKey: "selectedDisplayID"))
+        loginItemEnabled = SMAppService.mainApp.status == .enabled
+
+        mapper.selectedDisplayID = selectedDisplayID
+        poster.pointerSpeed = pointerSpeed
+        poster.scrollSpeed = scrollSpeed
+        poster.reverseScroll = reverseScroll
+        poster.tapToClick = tapToClick
+        poster.gesturesEnabled = gesturesEnabled
+        poster.displayBounds = { [weak self] in self?.mapper.unitedBounds ?? .null }
+
+        hid.onReport = { [weak self] kind, reportID, report, length in
+            self?.handleReport(kind: kind, reportID: reportID, report: report, length: length)
+        }
+        hid.onChange = { [weak self] in self?.refreshDeviceState() }
+        hid.onError = { [weak self] error in self?.lastError = error }
+
+        refresh()
+        hid.start()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            self?.refresh()
+        }
+    }
+
+    func shutdown() {
+        refreshTimer?.invalidate()
+        hid.stop()
+        resetTouch()
+        resetTrackpad()
+    }
+
+    func refresh() {
+        mapper.refresh()
+        displays = mapper.displays
+        inputMonitoringGranted = permissions.inputMonitoringGranted
+        eventPostingGranted = permissions.eventPostingGranted
+        loginItemEnabled = SMAppService.mainApp.status == .enabled
+        refreshDeviceState()
+    }
+
+    func requestInputMonitoring() {
+        permissions.requestInputMonitoring()
+    }
+
+    func requestEventPosting() {
+        permissions.requestEventPosting()
+    }
+
+    func setLoginItem(enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            lastError = nil
+        } catch {
+            lastError = "登录项设置失败：\(error.localizedDescription)"
+        }
+        loginItemEnabled = SMAppService.mainApp.status == .enabled
+    }
+
+    func resetGestures() {
+        resetTouch()
+        resetTrackpad()
+    }
+
+    private func refreshDeviceState() {
+        touchConnected = hid.isConnected(.touchScreen)
+        touchActive = hid.isActive(.touchScreen)
+        trackpadConnected = hid.isConnected(.touchpad)
+        trackpadActive = hid.isActive(.touchpad)
+        if touchActive && trackpadActive { lastError = nil }
+    }
+
+    private func resetTouch() {
+        touchEngine.reset()
+        poster.releaseAll()
+    }
+
+    private func resetTrackpad() {
+        trackpadEngine.reset()
+        poster.releaseAll()
+    }
+
+    private func handleReport(kind: HIDController.InterfaceKind, reportID: UInt32, report: UnsafePointer<UInt8>, length: Int) {
+        var bytes = Array(UnsafeBufferPointer(start: report, count: length))
+        let id = UInt8(truncatingIfNeeded: reportID)
+        let withoutIDLengths: [UInt8: Int] = [
+            TouchScreenReport.reportID: TouchScreenReport.byteCount - 1,
+            TouchpadReport.reportID: TouchpadReport.byteCount - 1,
+            RelativeMouseReport.reportID: RelativeMouseReport.byteCount - 1,
+        ]
+        if bytes.count == withoutIDLengths[id] || (id != 0 && bytes.first != id) {
+            bytes.insert(id, at: 0)
+        }
+
+        bytes.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            switch kind {
+            case .touchScreen:
+                guard touchEnabled, let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
+                let contacts = touch.contacts.filter(\.isActive).compactMap { contact -> (id: UInt8, point: InputPoint)? in
+                    guard let point = mapper.point(for: contact) else { return nil }
+                    return (contact.id, point)
+                }
+                let actions = touchEngine.process(
+                    contacts: contacts,
+                    timestamp: ProcessInfo.processInfo.systemUptime
+                )
+                for action in actions { poster.post(action) }
+
+            case .touchpad:
+                guard trackpadEnabled else { return }
+                if id == TouchpadReport.reportID, let pad = TouchpadReport(bytes: base, count: buffer.count) {
+                    let actions = trackpadEngine.process(report: pad, timestamp: ProcessInfo.processInfo.systemUptime)
+                    for action in actions { poster.post(action) }
+                } else if id == RelativeMouseReport.reportID, let mouse = RelativeMouseReport(bytes: base, count: buffer.count) {
+                    poster.post(mouse: mouse)
+                }
+            }
+        }
+    }
+}
