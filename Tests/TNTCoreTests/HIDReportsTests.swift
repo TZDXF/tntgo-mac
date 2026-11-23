@@ -78,3 +78,13 @@ final class HIDReportsTests: XCTestCase {
         XCTAssertNil(bytes.withUnsafeBufferPointer { RelativeMouseReport(bytes: $0.baseAddress!, count: 4) })
     }
 }
+
+final class BatteryReportTests: XCTestCase {
+    func testBatteryPercentage() {
+        XCTAssertEqual(BatteryReport.percentage(in: "+BATCG=3618,10,3,-812,319,2\r\n"), 10)
+        XCTAssertEqual(BatteryReport.percentage(in: "+BATCG=4100,100,3,0,0,2"), 100)
+        XCTAssertNil(BatteryReport.percentage(in: "OK"))
+        XCTAssertNil(BatteryReport.percentage(in: "+BATCG=3618,101,3"))
+        XCTAssertNil(BatteryReport.percentage(in: "+BATCG=3618,unknown,3"))
+    }
+}

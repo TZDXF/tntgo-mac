@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
     private var cancellation: AnyCancellable?
+    private var batteryMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let model = AppModel()
@@ -58,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setupStatusItem(_ model: AppModel) {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.toolTip = "TNT go"
         statusItem = item
 
@@ -66,6 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         menu.addItem(NSMenuItem(title: "TNT go", action: nil, keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "设备状态", action: nil, keyEquivalent: ""))
+        let battery = NSMenuItem(title: "TNT go 电量：读取中…", action: nil, keyEquivalent: "")
+        batteryMenuItem = battery
+        menu.addItem(battery)
         menu.addItem(.separator())
         let settings = NSMenuItem(title: "设置与权限…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
@@ -87,15 +91,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let model else { return }
         menu.item(at: 1)?.title = "触屏：\(model.touchActive ? "运行中" : "不可用")　触控板：\(model.trackpadActive ? "运行中" : "不可用")"
+        batteryMenuItem?.title = model.batteryConnected
+            ? "TNT go 电量：\(model.batteryPercentage.map { "\($0)%" } ?? "读取中…")"
+            : "TNT go 电量：未连接"
         menu.item(withTag: 10)?.state = model.touchEnabled ? .on : .off
         menu.item(withTag: 11)?.state = model.trackpadEnabled ? .on : .off
     }
 
     private func updateStatusIcon() {
         let active = model?.touchActive == true || model?.trackpadActive == true
-        let name = active ? "hand.draw" : "exclamationmark.triangle"
+        let name: String
+        if model?.batteryPercentage != nil {
+            name = "battery.100"
+        } else {
+            name = active ? "hand.draw" : "exclamationmark.triangle"
+        }
         statusItem?.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "TNT go")
         statusItem?.button?.image?.isTemplate = true
+        statusItem?.button?.imagePosition = .imageLeading
+        statusItem?.button?.title = model?.batteryPercentage.map { " \($0)%" } ?? ""
+        if let percentage = model?.batteryPercentage {
+            statusItem?.button?.toolTip = "TNT go 电量：\(percentage)%"
+        } else {
+            statusItem?.button?.toolTip = "TNT go"
+        }
     }
 
     @objc private func toggleTouch() {

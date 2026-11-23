@@ -152,14 +152,17 @@ public struct TouchGestureEngine: Sendable {
         if active.count != lastCount {
             if multiMode == .pan { actions.append(.pan(delta: .zero, location: lastCentroid, phase: .ended)) }
             if multiMode == .pinch { actions.append(.magnify(0, phase: .ended, location: lastCentroid)) }
-            multiMode = active.count >= 3 ? .system : .undecided
+            // Once a system swipe fires, lifting or adding fingers must not
+            // turn the remainder of that same contact group into a scroll.
+            let systemSwipeCompleted = swipeSent
+            multiMode = systemSwipeCompleted ? .system : (active.count >= 3 ? .system : .undecided)
             lastCentroid = center
             groupCentroid = center
             swipeOrigin = center
             groupTravel = 0
             initialDistance = distance
             previousDistance = distance
-            swipeSent = false
+            swipeSent = systemSwipeCompleted
             panBegan = false
             zoomBegan = false
         }

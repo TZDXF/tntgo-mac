@@ -60,6 +60,7 @@ final class AppModel: ObservableObject {
         didSet {
             defaults.set(selectedDisplayID, forKey: "selectedDisplayID")
             mapper.selectedDisplayID = selectedDisplayID
+            resetTouch()
         }
     }
     @Published var touchDragMode: Int {
@@ -77,17 +78,23 @@ final class AppModel: ObservableObject {
     @Published private(set) var eventPostingGranted = false
     @Published private(set) var displays: [DisplayInfo] = []
     @Published private(set) var loginItemEnabled = false
+    @Published private(set) var batteryPercentage: Int?
+    @Published private(set) var batteryConnected = false
     @Published var lastError: String?
 
     private let defaults = UserDefaults.standard
     private let permissions = PermissionManager()
     private let hid = HIDController()
+    private let battery = BatteryMonitor()
     private let poster = EventPoster()
+    private let pointerActivityMonitor = PointerActivityMonitor()
     private let mapper = DisplayMapper()
     private let touchClassifier = TouchInteractionClassifier()
     private var touchEngine = TouchGestureEngine()
     private var trackpadEngine = TrackpadGestureEngine()
     private var touchDragDecision: Bool?
+    private var touchOffset = InputPoint.zero
+    private var touchInProgress = false
     private var refreshTimer: Timer?
 
     init() {
@@ -117,9 +124,20 @@ final class AppModel: ObservableObject {
         }
         hid.onChange = { [weak self] in self?.refreshDeviceState() }
         hid.onError = { [weak self] error in self?.lastError = error }
+        pointerActivityMonitor.onPointerActivity = { [weak self] in
+            self?.poster.externalPointerActivity()
+        }
+        battery.onUpdate = { [weak self] percentage, connected in
+            Task { @MainActor in
+                self?.batteryPercentage = percentage
+                self?.batteryConnected = connected
+            }
+        }
 
         refresh()
         hid.start()
+        pointerActivityMonitor.start()
+        battery.start()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -128,6 +146,8 @@ final class AppModel: ObservableObject {
     func shutdown() {
         refreshTimer?.invalidate()
         hid.stop()
+        pointerActivityMonitor.stop()
+        battery.stop()
         media.shutdown()
         resetTouch()
         resetTrackpad()
@@ -138,6 +158,7 @@ final class AppModel: ObservableObject {
         displays = mapper.displays
         inputMonitoringGranted = permissions.inputMonitoringGranted
         eventPostingGranted = permissions.eventPostingGranted
+        if inputMonitoringGranted { pointerActivityMonitor.start() }
         loginItemEnabled = SMAppService.mainApp.status == .enabled
         media.refresh()
         refreshDeviceState()
@@ -185,6 +206,8 @@ final class AppModel: ObservableObject {
     private func resetTouch() {
         touchEngine.reset()
         touchDragDecision = nil
+        touchOffset = .zero
+        touchInProgress = false
         poster.releaseAll()
     }
 
@@ -210,11 +233,29 @@ final class AppModel: ObservableObject {
             switch kind {
             case .touchScreen:
                 guard touchEnabled, let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
-                let contacts = touch.contacts.filter(\.isActive).compactMap { contact -> (id: UInt8, point: InputPoint)? in
+                let rawContacts = touch.contacts.filter(\.isActive).compactMap { contact -> (id: UInt8, point: InputPoint)? in
                     guard let point = mapper.point(for: contact) else { return nil }
                     return (contact.id, point)
                 }
-                if contacts.isEmpty { touchDragDecision = nil }
+                if rawContacts.isEmpty {
+                    // Release actions are posted below; showing the cursor here
+                    // guarantees tap/drag completion cannot leave it hidden.
+                    poster.touchEnded()
+                    touchDragDecision = nil
+                    touchOffset = .zero
+                    touchInProgress = false
+                } else {
+                    poster.touchBeganOrContinued()
+                    if !touchInProgress {
+                        touchInProgress = true
+                        if rawContacts.count == 1, let first = rawContacts.first {
+                            let target = touchClassifier.resolveTouchPoint(at: first.point)
+                            touchOffset = target.point - first.point
+                            touchDragDecision = target.allowsDirectDrag
+                        }
+                    }
+                }
+                let contacts = rawContacts.map { (id: $0.id, point: $0.point + touchOffset) }
                 let actions = touchEngine.process(
                     contacts: contacts,
                     timestamp: ProcessInfo.processInfo.systemUptime,

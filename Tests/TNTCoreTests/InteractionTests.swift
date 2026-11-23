@@ -66,6 +66,31 @@ final class InteractionTests: XCTestCase {
         XCTAssertEqual(four.process(contacts: fourMoved, timestamp: 0.1, directDragAllowed: false), [.system(.switchDesktop(.left))])
     }
 
+    func testTouchSystemSwipeDoesNotTurnIntoScrollWhenOneFingerLifts() {
+        var engine = TouchGestureEngine()
+        let contacts: [(id: UInt8, point: InputPoint)] = [
+            (1, InputPoint(x: 100, y: 300)),
+            (2, InputPoint(x: 200, y: 300)),
+            (3, InputPoint(x: 300, y: 300)),
+        ]
+        _ = engine.process(contacts: contacts, timestamp: 0, directDragAllowed: false)
+        let moved = contacts.map { ($0.id, InputPoint(x: $0.point.x, y: $0.point.y - 100)) }
+        XCTAssertEqual(
+            engine.process(contacts: moved, timestamp: 0.05, directDragAllowed: false),
+            [.system(.missionControl)]
+        )
+        let remaining = moved.prefix(2).map {
+            (id: $0.0, point: InputPoint(x: $0.1.x, y: $0.1.y + 20))
+        }
+        var actions = engine.process(contacts: remaining, timestamp: 0.08, directDragAllowed: false)
+        let movedAgain = remaining.map {
+            (id: $0.id, point: InputPoint(x: $0.point.x, y: $0.point.y + 20))
+        }
+        actions += engine.process(contacts: movedAgain, timestamp: 0.12, directDragAllowed: false)
+        XCTAssertFalse(actions.contains { if case .pan = $0 { return true }; return false })
+        XCTAssertFalse(actions.contains { if case .magnify = $0 { return true }; return false })
+    }
+
     func testTrackpadSingleFingerMovementAndQuickTap() {
         var engine = TrackpadGestureEngine()
         XCTAssertEqual(engine.process(report: makePad(id: 0, x: 100, y: 100), timestamp: 0), [])

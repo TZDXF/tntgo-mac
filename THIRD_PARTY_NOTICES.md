@@ -5,6 +5,7 @@
 - <https://github.com/huang-wangzuo/tntgo-touchpad>：确认 TNT go 触控板用户态
   HID 路径、Quartz 缩放事件字段和 System Events 快捷键方案。
 - <https://github.com/electrie00/TNTgo-Boom>：了解旧式 VoodooI2C/kext 方案。
+- <https://github.com/SkYFly2233/TNTGO-battery>：确认 USB 串口电量报告与查询方式。
 
 本工程采用独立的 Swift Package、报告解析器、手势状态机和界面实现，没有将上述
 仓库的源码或二进制文件打包进产物。旧式 kext、关闭 SIP 或在脚本中保存用户密码的

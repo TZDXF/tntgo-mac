@@ -56,6 +56,15 @@ struct SettingsView: View {
                     Text(deviceConnected ? "TNT go 已连接" : "TNT go 未连接")
                         .font(.caption.weight(.medium))
                     Spacer()
+                    if model.batteryConnected {
+                        Label(
+                            model.batteryPercentage.map { "\($0)%" } ?? "读取中",
+                            systemImage: batteryIcon
+                        )
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("TNT go 电量")
+                    }
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
@@ -110,6 +119,16 @@ struct SettingsView: View {
             model.media.stopCapture()
         } content: {
             MediaDeviceView(model: model.media)
+        }
+    }
+
+    private var batteryIcon: String {
+        guard let percentage = model.batteryPercentage else { return "battery.0" }
+        switch percentage {
+        case 0...25: return "battery.25"
+        case 26...50: return "battery.50"
+        case 51...75: return "battery.75"
+        default: return "battery.100"
         }
     }
 

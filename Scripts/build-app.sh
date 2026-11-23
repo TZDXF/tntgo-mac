@@ -30,7 +30,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>NSInputMonitoringUsageDescription</key><string>读取与键盘共用 HID 接口的 TNT go 触控板报告，仅处理触控板和鼠标报告，不记录键盘输入。</string>
+    <key>NSInputMonitoringUsageDescription</key><string>读取 TNT go 触控板报告并监听系统鼠标活动以恢复指针，不记录键盘输入。</string>
     <key>NSAccessibilityUsageDescription</key><string>将 TNT go 触屏和触控板输入转换为 Mac 的指针、点击、滚动与手势事件。</string>
     <key>NSCameraUsageDescription</key><string>仅在手动开启的音视频测试中预览 TNT go 摄像头，不保存或上传画面。</string>
     <key>NSMicrophoneUsageDescription</key><string>仅在手动开启的音视频测试中检测 TNT go 麦克风电平，不保存或上传录音。</string>

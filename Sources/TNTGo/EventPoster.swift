@@ -14,7 +14,8 @@ final class EventPoster {
     var displayBounds: () -> CGRect = { CGRect.null }
 
     private let source = CGEventSource(stateID: .hidSystemState)
-    private var leftButtonDown = false
+    private let pointerVisibility = PointerVisibilityController()
+    private var leftButtonOwner: ButtonOwner?
     private var rightButtonDown = false
     private var mouseButtons: UInt8 = 0
     private var scrollResidual = InputPoint.zero
@@ -26,42 +27,60 @@ final class EventPoster {
     private var momentumReversed = false
     private var momentumLastTime: TimeInterval = 0
     private var momentumStarted = false
+    private var momentumLocation = InputPoint.zero
+
+    private var leftButtonDown: Bool { leftButtonOwner != nil }
 
     private var naturalScroll: Bool {
         UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
+    }
+
+    func touchBeganOrContinued() {
+        pointerVisibility.touchBeganOrContinued()
+    }
+
+    func touchEnded() {
+        pointerVisibility.touchEnded()
+    }
+
+    func externalPointerActivity() {
+        prepareForPointerInput()
     }
 
     func post(_ action: TouchAction) {
         switch action {
         case .tap(let point, let clickCount):
             cancelMomentum()
-            postMove(to: point)
             postClick(right: false, at: point, clickCount: clickCount)
         case .directDragStarted(let point):
             cancelMomentum()
-            postMove(to: point)
-            postLeft(down: true, at: point)
+            postLeft(down: true, at: point, owner: .touch)
         case .directDragChanged(let point):
+            guard leftButtonOwner == .touch else { return }
             postMouse(type: .leftMouseDragged, button: .left, at: point)
         case .directDragEnded(let point):
-            postLeft(down: false, at: point)
+            postLeft(down: false, at: point, owner: .touch)
         case .rightClick(let point):
             cancelMomentum()
-            postMove(to: point)
             postClick(right: true, at: point)
         case .pan(let delta, let location, let phase):
-            if phase == .began { postMove(to: location) }
-            handleScroll(delta: delta, phase: phase, baseGain: 1.0, reversed: touchReverseScroll)
+            handleScroll(
+                delta: delta,
+                phase: phase,
+                baseGain: 1.0,
+                reversed: touchReverseScroll,
+                location: location
+            )
         case .magnify(let value, let phase, let location):
             guard gesturesEnabled else { return }
-            if phase == .began { postMove(to: location) }
-            postMagnify(value: value, phase: phase)
+            postMagnify(value: value, phase: phase, location: location)
         case .system(let action):
             if gesturesEnabled { postSystemAction(action) }
         }
     }
 
     func post(_ action: TrackpadAction) {
+        prepareForPointerInput()
         switch action {
         case .relativeMove(let delta):
             cancelMomentum()
@@ -69,23 +88,30 @@ final class EventPoster {
             postRelativeMove(delta: delta, gain: 0.55 * pointerSpeed * acceleration)
         case .leftDown:
             cancelMomentum()
-            postLeft(down: true, at: cursorLocation())
+            postLeft(down: true, at: cursorLocation(), owner: .trackpad)
         case .leftUp:
-            postLeft(down: false, at: cursorLocation())
+            postLeft(down: false, at: cursorLocation(), owner: .trackpad)
         case .leftClick:
             if tapToClick { postClick(right: false, at: cursorLocation()) }
         case .rightClick:
             postClick(right: true, at: cursorLocation())
         case .scroll(let delta, let phase):
-            handleScroll(delta: delta, phase: phase, baseGain: 2.2, reversed: reverseScroll)
+            handleScroll(
+                delta: delta,
+                phase: phase,
+                baseGain: 2.2,
+                reversed: reverseScroll,
+                location: cursorLocation()
+            )
         case .magnify(let value, let phase):
-            if gesturesEnabled { postMagnify(value: value, phase: phase) }
+            if gesturesEnabled { postMagnify(value: value, phase: phase, location: cursorLocation()) }
         case .system(let action):
             if gesturesEnabled { postSystemAction(action) }
         }
     }
 
     func post(mouse report: RelativeMouseReport) {
+        prepareForPointerInput()
         if report.deltaX != 0 || report.deltaY != 0 {
             cancelMomentum()
             postRelativeMove(
@@ -95,7 +121,7 @@ final class EventPoster {
         }
         if report.buttons != mouseButtons {
             let changed = report.buttons ^ mouseButtons
-            if changed & 0x01 != 0 { postLeft(down: report.buttons & 0x01 != 0, at: cursorLocation()) }
+            if changed & 0x01 != 0 { postLeft(down: report.buttons & 0x01 != 0, at: cursorLocation(), owner: .mouse) }
             if changed & 0x02 != 0 {
                 let down = report.buttons & 0x02 != 0
                 rightButtonDown = down
@@ -122,7 +148,7 @@ final class EventPoster {
     func releaseAll() {
         cancelMomentum()
         let point = cursorLocation()
-        if leftButtonDown { postLeft(down: false, at: point) }
+        if let leftButtonOwner { postLeft(down: false, at: point, owner: leftButtonOwner) }
         if rightButtonDown {
             rightButtonDown = false
             postMouse(type: .rightMouseUp, button: .right, at: point)
@@ -130,6 +156,16 @@ final class EventPoster {
         mouseButtons = 0
         scrollResidual = .zero
         scrollSamples.removeAll()
+        pointerVisibility.restore()
+    }
+
+    private func prepareForPointerInput() {
+        pointerVisibility.pointerDeviceUsed()
+        // A synthetic touch drag must not suppress subsequent hardware mouse
+        // movement. End it before the pointer device generates its next event.
+        if leftButtonOwner == .touch {
+            postLeft(down: false, at: cursorLocation(), owner: .touch)
+        }
     }
 
     private func cursorLocation() -> InputPoint {
@@ -160,15 +196,30 @@ final class EventPoster {
             mouseButton: button
         )
         event?.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
+        event?.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
+        event?.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
         event?.post(tap: .cghidEventTap)
     }
 
-    private func postLeft(down: Bool, at point: InputPoint) {
-        leftButtonDown = down
-        postMouse(type: down ? .leftMouseDown : .leftMouseUp, button: .left, at: point)
+    private func postLeft(down: Bool, at point: InputPoint, owner: ButtonOwner) {
+        if down {
+            if let previous = leftButtonOwner {
+                guard previous != owner else { return }
+                postMouse(type: .leftMouseUp, button: .left, at: point)
+            }
+            leftButtonOwner = owner
+            postMouse(type: .leftMouseDown, button: .left, at: point)
+        } else {
+            guard leftButtonOwner == owner else { return }
+            leftButtonOwner = nil
+            postMouse(type: .leftMouseUp, button: .left, at: point)
+        }
     }
 
     private func postClick(right: Bool, at point: InputPoint, clickCount: Int = 1) {
+        if !right, let leftButtonOwner {
+            postLeft(down: false, at: point, owner: leftButtonOwner)
+        }
         let button: CGMouseButton = right ? .right : .left
         let downType: CGEventType = right ? .rightMouseDown : .leftMouseDown
         let upType: CGEventType = right ? .rightMouseUp : .leftMouseUp
@@ -176,18 +227,26 @@ final class EventPoster {
         postMouse(type: upType, button: button, at: point, clickCount: clickCount)
     }
 
-    private func handleScroll(delta: InputPoint, phase: GesturePhase, baseGain: Double, reversed: Bool) {
+    private func handleScroll(
+        delta: InputPoint,
+        phase: GesturePhase,
+        baseGain: Double,
+        reversed: Bool,
+        location: InputPoint
+    ) {
         switch phase {
         case .began:
             cancelMomentum()
             scrollSamples.removeAll()
-            emitScroll(delta: delta, baseGain: baseGain, phase: .began, reversed: reversed)
+            momentumLocation = location
+            emitScroll(delta: delta, baseGain: baseGain, phase: .began, reversed: reversed, location: location)
             recordScrollSample(delta)
         case .changed:
-            emitScroll(delta: delta, baseGain: baseGain, phase: .changed, reversed: reversed)
+            momentumLocation = location
+            emitScroll(delta: delta, baseGain: baseGain, phase: .changed, reversed: reversed, location: location)
             recordScrollSample(delta)
         case .ended:
-            emitScroll(delta: .zero, baseGain: baseGain, phase: .ended, reversed: reversed)
+            emitScroll(delta: .zero, baseGain: baseGain, phase: .ended, reversed: reversed, location: location)
             startMomentum(baseGain: baseGain, reversed: reversed)
         }
     }
@@ -197,7 +256,8 @@ final class EventPoster {
         baseGain: Double,
         phase: GesturePhase? = nil,
         momentumPhase: Int64 = 0,
-        reversed: Bool? = nil
+        reversed: Bool? = nil,
+        location: InputPoint? = nil
     ) {
         let direction = ScrollDirectionResolver.sign(
             naturalScroll: naturalScroll,
@@ -219,6 +279,7 @@ final class EventPoster {
             wheel2: x,
             wheel3: 0
         ) else { return }
+        event.location = CGPoint(x: (location ?? momentumLocation).x, y: (location ?? momentumLocation).y)
         event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         if let phase, let field = CGEventField(rawValue: 99) {
             let value: Int64 = phase == .began ? 1 : (phase == .changed ? 2 : 4)
@@ -273,14 +334,21 @@ final class EventPoster {
             delta: delta,
             baseGain: momentumGain,
             momentumPhase: momentumStarted ? 1 : 2,
-            reversed: momentumReversed
+            reversed: momentumReversed,
+            location: momentumLocation
         )
         momentumStarted = false
         let damping = exp(-interval / 0.42)
         momentumVelocity.x *= damping
         momentumVelocity.y *= damping
         if momentumVelocity.length < 18 {
-            emitScroll(delta: .zero, baseGain: momentumGain, momentumPhase: 3, reversed: momentumReversed)
+            emitScroll(
+                delta: .zero,
+                baseGain: momentumGain,
+                momentumPhase: 3,
+                reversed: momentumReversed,
+                location: momentumLocation
+            )
             cancelMomentum()
         }
     }
@@ -292,7 +360,7 @@ final class EventPoster {
         momentumStarted = false
     }
 
-    private func postMagnify(value: Double, phase: GesturePhase) {
+    private func postMagnify(value: Double, phase: GesturePhase, location: InputPoint) {
         // Quartz has no public magnify-event constructor. Keep the IOHID fields
         // isolated so other input still works if a future macOS changes them.
         guard let event = CGEvent(source: nil),
@@ -306,6 +374,7 @@ final class EventPoster {
         case .changed: phaseValue = 2
         case .ended: phaseValue = 4
         }
+        event.location = CGPoint(x: location.x, y: location.y)
         event.setIntegerValueField(typeField, value: 29)
         event.setIntegerValueField(subtypeField, value: 8)
         event.setDoubleValueField(magnificationField, value: value)
@@ -328,6 +397,12 @@ final class EventPoster {
         case .notificationCenter:
             openNotificationCenter()
         }
+    }
+
+    private enum ButtonOwner {
+        case touch
+        case trackpad
+        case mouse
     }
 
     private enum HotkeyModifier {
