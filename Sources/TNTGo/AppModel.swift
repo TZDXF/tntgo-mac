@@ -47,10 +47,22 @@ final class AppModel: ObservableObject {
             poster.reverseScroll = reverseScroll
         }
     }
+    @Published var touchReverseScroll: Bool {
+        didSet {
+            defaults.set(touchReverseScroll, forKey: "touchReverseScroll")
+            poster.touchReverseScroll = touchReverseScroll
+        }
+    }
     @Published var selectedDisplayID: CGDirectDisplayID {
         didSet {
             defaults.set(selectedDisplayID, forKey: "selectedDisplayID")
             mapper.selectedDisplayID = selectedDisplayID
+        }
+    }
+    @Published var touchDragMode: Int {
+        didSet {
+            defaults.set(touchDragMode, forKey: "touchDragMode")
+            resetTouch()
         }
     }
 
@@ -69,8 +81,10 @@ final class AppModel: ObservableObject {
     private let hid = HIDController()
     private let poster = EventPoster()
     private let mapper = DisplayMapper()
+    private let touchClassifier = TouchInteractionClassifier()
     private var touchEngine = TouchGestureEngine()
     private var trackpadEngine = TrackpadGestureEngine()
+    private var touchDragDecision: Bool?
     private var refreshTimer: Timer?
 
     init() {
@@ -81,13 +95,16 @@ final class AppModel: ObservableObject {
         pointerSpeed = defaults.object(forKey: "pointerSpeed") as? Double ?? 1.0
         scrollSpeed = defaults.object(forKey: "scrollSpeed") as? Double ?? 1.0
         reverseScroll = defaults.bool(forKey: "reverseScroll")
+        touchReverseScroll = defaults.bool(forKey: "touchReverseScroll")
         selectedDisplayID = CGDirectDisplayID(defaults.integer(forKey: "selectedDisplayID"))
+        touchDragMode = defaults.integer(forKey: "touchDragMode")
         loginItemEnabled = SMAppService.mainApp.status == .enabled
 
         mapper.selectedDisplayID = selectedDisplayID
         poster.pointerSpeed = pointerSpeed
         poster.scrollSpeed = scrollSpeed
         poster.reverseScroll = reverseScroll
+        poster.touchReverseScroll = touchReverseScroll
         poster.tapToClick = tapToClick
         poster.gesturesEnabled = gesturesEnabled
         poster.displayBounds = { [weak self] in self?.mapper.unitedBounds ?? .null }
@@ -149,15 +166,20 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshDeviceState() {
+        let wasTouchActive = touchActive
+        let wasTrackpadActive = trackpadActive
         touchConnected = hid.isConnected(.touchScreen)
         touchActive = hid.isActive(.touchScreen)
         trackpadConnected = hid.isConnected(.touchpad)
         trackpadActive = hid.isActive(.touchpad)
+        if wasTouchActive && !touchActive { resetTouch() }
+        if wasTrackpadActive && !trackpadActive { resetTrackpad() }
         if touchActive && trackpadActive { lastError = nil }
     }
 
     private func resetTouch() {
         touchEngine.reset()
+        touchDragDecision = nil
         poster.releaseAll()
     }
 
@@ -187,9 +209,11 @@ final class AppModel: ObservableObject {
                     guard let point = mapper.point(for: contact) else { return nil }
                     return (contact.id, point)
                 }
+                if contacts.isEmpty { touchDragDecision = nil }
                 let actions = touchEngine.process(
                     contacts: contacts,
-                    timestamp: ProcessInfo.processInfo.systemUptime
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    directDragAllowed: allowsDirectDrag(contacts: contacts)
                 )
                 for action in actions { poster.post(action) }
 
@@ -203,5 +227,15 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    private func allowsDirectDrag(contacts: [(id: UInt8, point: InputPoint)]) -> Bool {
+        guard touchDragMode != 1, let point = contacts.first?.point else { return false }
+        if touchDragMode == 2 { return true }
+        guard contacts.count == 1 else { return false }
+        if let touchDragDecision { return touchDragDecision }
+        let decision = touchClassifier.allowsDirectDrag(at: point)
+        touchDragDecision = decision
+        return decision
     }
 }

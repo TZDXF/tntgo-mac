@@ -25,8 +25,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>TNT go</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.2.1</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -37,5 +37,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 plutil -lint "$APP/Contents/Info.plist"
-codesign --force --sign - --identifier dev.tntgo.mac "$APP"
+if [[ -n "${TNTGO_SIGN_IDENTITY:-}" ]]; then
+    SIGN_IDENTITY="$TNTGO_SIGN_IDENTITY"
+elif LOCAL_HASH="$(security find-identity login.keychain-db 2>/dev/null | sed -n 's/^ *[0-9]) \([A-F0-9]\{40\}\) "TNT go Local Development".*/\1/p' | head -1)"; [[ -n "$LOCAL_HASH" ]]; then
+    SIGN_IDENTITY="$LOCAL_HASH"
+else
+    SIGN_IDENTITY='-'
+fi
+codesign --force --sign "$SIGN_IDENTITY" --identifier dev.tntgo.mac "$APP"
 printf '\nBuilt: %s\n' "${PWD}/$APP"

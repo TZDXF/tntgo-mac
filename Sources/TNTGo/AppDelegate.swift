@@ -15,7 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cancellation = model.objectWillChange.sink { [weak self] in
             DispatchQueue.main.async { self?.updateStatusIcon() }
         }
-        if !model.eventPostingGranted || !model.inputMonitoringGranted {
+        if CommandLine.arguments.contains("--show-settings") ||
+            !model.eventPostingGranted || !model.inputMonitoringGranted {
             showSettings()
         }
     }
@@ -26,6 +27,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showSettings() }
+        return false
     }
 
     @objc private func showSettings() {

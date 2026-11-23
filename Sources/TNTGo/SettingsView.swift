@@ -43,9 +43,15 @@ struct SettingsView: View {
                         Text(display.description).tag(display.id)
                     }
                 }
-                Text("单指点击/拖动，双指滚动，双指轻点右键。坐标会按目标显示器和旋转方向映射。")
+                Picker("单指移动", selection: $model.touchDragMode) {
+                    Text("智能识别拖拽或平移").tag(0)
+                    Text("始终平移页面").tag(1)
+                    Text("始终拖动物体").tag(2)
+                }
+                Text("轻点选择，按住显示右键菜单；双指滚动/捏合，三指窗口操作，四指切换桌面。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Toggle("触屏反转滚动方向", isOn: $model.touchReverseScroll)
             }
 
             Section("触控板") {
@@ -61,8 +67,8 @@ struct SettingsView: View {
                         .monospacedDigit()
                         .frame(width: 28)
                 }
-                Toggle("反转滚动方向", isOn: $model.reverseScroll)
-                Text("三指轻扫通过 System Events 发送系统快捷键，首次使用可能额外请求“自动化”权限。")
+                Toggle("触控板反转滚动方向", isOn: $model.reverseScroll)
+                Text("双指滚动带惯性；三指操作应用/桌面，四指切换桌面。系统手势首次使用可能请求“自动化”权限。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
