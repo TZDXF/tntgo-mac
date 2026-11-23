@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @State private var showingMediaTest = false
 
     var body: some View {
         Form {
@@ -11,6 +12,17 @@ struct SettingsView: View {
                 }
                 statusRow("触屏", connected: model.touchConnected, active: model.touchActive)
                 statusRow("触控板", connected: model.trackpadConnected, active: model.trackpadActive)
+            }
+
+            Section("摄像头与麦克风") {
+                mediaStatusRow("摄像头", name: model.media.cameraName, connected: model.media.cameraConnected)
+                mediaStatusRow("麦克风", name: model.media.microphoneName, connected: model.media.microphoneConnected)
+                Text("由 macOS 原生 UVC / USB 音频驱动支持，可直接在 FaceTime 和会议软件中选择。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("测试摄像头与麦克风", systemImage: "camera.metering.center.weighted") {
+                    showingMediaTest = true
+                }
             }
 
             Section("功能") {
@@ -94,7 +106,22 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
-        .frame(width: 580, height: 650)
+        .frame(width: 580, height: 740)
+        .sheet(isPresented: $showingMediaTest) {
+            model.media.stopCapture()
+        } content: {
+            MediaDeviceView(model: model.media)
+        }
+    }
+
+    private func mediaStatusRow(_ title: String, name: String, connected: Bool) -> some View {
+        LabeledContent(title) {
+            HStack {
+                Text(name).foregroundStyle(.secondary)
+                Label(connected ? "已连接" : "未连接", systemImage: connected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(connected ? .green : .secondary)
+            }
+        }
     }
 
     private func statusRow(_ title: String, connected: Bool, active: Bool) -> some View {

@@ -21,6 +21,7 @@ let package = Package(
             dependencies: ["TNTCore"],
             linkerSettings: [
                 .linkedFramework("ApplicationServices"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("ServiceManagement"),
             ]

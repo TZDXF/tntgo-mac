@@ -4,7 +4,10 @@ import Foundation
 import ServiceManagement
 import TNTCore
 
+@MainActor
 final class AppModel: ObservableObject {
+    let media = MediaDeviceModel()
+
     @Published var touchEnabled: Bool {
         didSet {
             defaults.set(touchEnabled, forKey: "touchEnabled")
@@ -118,13 +121,14 @@ final class AppModel: ObservableObject {
         refresh()
         hid.start()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            self?.refresh()
+            Task { @MainActor in self?.refresh() }
         }
     }
 
     func shutdown() {
         refreshTimer?.invalidate()
         hid.stop()
+        media.shutdown()
         resetTouch()
         resetTrackpad()
     }
@@ -135,6 +139,7 @@ final class AppModel: ObservableObject {
         inputMonitoringGranted = permissions.inputMonitoringGranted
         eventPostingGranted = permissions.eventPostingGranted
         loginItemEnabled = SMAppService.mainApp.status == .enabled
+        media.refresh()
         refreshDeviceState()
     }
 
