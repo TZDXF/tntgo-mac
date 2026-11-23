@@ -39,13 +39,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let model else { return }
         if settingsWindow == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 620, height: 760),
+                contentRect: NSRect(x: 0, y: 0, width: 820, height: 640),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
                 defer: false
             )
-            window.title = "TNT go"
+            window.title = "TNT go 设置"
+            window.minSize = NSSize(width: 760, height: 560)
             window.contentViewController = NSHostingController(rootView: SettingsView(model: model))
+            window.setContentSize(NSSize(width: 820, height: 640))
             window.isReleasedWhenClosed = false
             window.center()
             settingsWindow = window
