@@ -24,6 +24,7 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("ServiceManagement"),
+                .linkedFramework("SystemExtensions"),
             ]
         ),
         .testTarget(name: "TNTCoreTests", dependencies: ["TNTCore"]),

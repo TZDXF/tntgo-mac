@@ -46,5 +46,25 @@ elif LOCAL_HASH="$(security find-identity login.keychain-db 2>/dev/null | sed -n
 else
     SIGN_IDENTITY='-'
 fi
-codesign --force --sign "$SIGN_IDENTITY" --identifier dev.tntgo.mac "$APP"
+
+if [[ "${TNTGO_NATIVE_TOUCH:-0}" == "1" ]]; then
+    # An automatically discovered local self-signed certificate is useful for
+    # preserving main-app TCC grants, but DriverKit developer mode expects the
+    # same Sign to Run Locally / ad-hoc form used by the validated Dext.
+    DEXT_SIGN_IDENTITY="-"
+    if [[ -n "${TNTGO_SIGN_IDENTITY:-}" ]]; then
+        DEXT_SIGN_IDENTITY="$SIGN_IDENTITY"
+    fi
+    TNTGO_LOCAL_DEXT=1 TNTGO_SIGN_IDENTITY="$DEXT_SIGN_IDENTITY" \
+        Experiments/DriverKitTouch/Scripts/build.sh "$CONFIGURATION"
+    DEXT_ID="dev.tntgo.mac.touchdriver"
+    DEXT_SOURCE="dist/DriverKitTouch/TNT Touch Validation.app/Contents/Library/SystemExtensions/$DEXT_ID.dext"
+    mkdir -p "$APP/Contents/Library/SystemExtensions"
+    ditto "$DEXT_SOURCE" "$APP/Contents/Library/SystemExtensions/$DEXT_ID.dext"
+    codesign --force --sign "$SIGN_IDENTITY" --identifier dev.tntgo.mac \
+        --entitlements Experiments/DriverKitTouch/Host/Host.entitlements "$APP"
+else
+    codesign --force --sign "$SIGN_IDENTITY" --identifier dev.tntgo.mac "$APP"
+fi
+codesign --verify --deep --strict "$APP"
 printf '\nBuilt: %s\n' "${PWD}/$APP"
