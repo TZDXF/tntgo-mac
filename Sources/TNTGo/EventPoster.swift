@@ -93,6 +93,12 @@ final class EventPoster {
             postLeft(down: false, at: cursorLocation(), owner: .trackpad)
         case .leftClick:
             if tapToClick { postClick(right: false, at: cursorLocation()) }
+        case .leftDoubleClick:
+            if tapToClick { postClick(right: false, at: cursorLocation(), clickCount: 2) }
+        case .tapDragStarted:
+            if tapToClick { postLeft(down: true, at: cursorLocation(), owner: .trackpad) }
+        case .tapDragEnded:
+            postLeft(down: false, at: cursorLocation(), owner: .trackpad)
         case .rightClick:
             postClick(right: true, at: cursorLocation())
         case .scroll(let delta, let phase):

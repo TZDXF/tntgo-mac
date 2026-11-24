@@ -253,6 +253,8 @@ struct SettingsView: View {
             }
 
             SettingsCard("触控板手势") {
+                gestureRow("双击按住后拖动", detail: "拖拽文件、选择文本或移动窗口", systemImage: "hand.point.up.left")
+                Divider()
                 gestureRow("双指滚动", detail: "支持惯性滚动", systemImage: "arrow.up.and.down")
                 Divider()
                 gestureRow("三指 / 四指轻扫", detail: "应用与桌面操作 / 切换桌面", systemImage: "hand.draw")
