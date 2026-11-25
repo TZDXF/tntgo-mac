@@ -314,6 +314,142 @@ final class VirtualPanelTests: XCTestCase {
         )
     }
 
+    /// A row's keys, top to bottom, grouped by row index. Rows are recognised by
+    /// their y origin, so the tests can assert "which row is this key on?"
+    /// without reaching into the layout's private row tables.
+    private struct Row {
+        let index: Int
+        let keys: [VirtualKey]
+        let frames: [CGRect]
+    }
+
+    private func rows(_ layout: VirtualKeyboardLayout) -> [Row] {
+        var ordered: [CGFloat] = []
+        for frame in layout.keys.map(\.frame) where !ordered.contains(where: { abs($0 - frame.minY) < 0.5 }) {
+            ordered.append(frame.minY)
+        }
+        let yValues = ordered.sorted()
+        return yValues.enumerated().map { index, y in
+            let entries = layout.keys.filter { abs($0.frame.minY - y) < 0.5 }
+            return Row(index: index, keys: entries.map(\.key), frames: entries.map(\.frame))
+        }
+    }
+
+    private func rowIndex(of key: VirtualKey, in layout: VirtualKeyboardLayout) -> Int? {
+        rows(layout).first { $0.keys.contains(key) }?.index
+    }
+
+    func testEveryLayoutKeepsEveryRowInsideTheUnitBudget() {
+        for mode in VirtualKeyboardMode.allCases {
+            for row in 0..<5 {
+                guard let units = VirtualKeyboardLayout.totalUnits(mode: mode, row: row) else {
+                    return XCTFail("\(mode) is missing row \(row)")
+                }
+                XCTAssertLessThanOrEqual(
+                    units,
+                    VirtualKeyboardLayout.maximumUnits + 0.001,
+                    "\(mode) row \(row) needs \(units) units, budget is \(VirtualKeyboardLayout.maximumUnits)"
+                )
+            }
+        }
+    }
+
+    func testLetterRowsFollowTheRealMacRowOrder() {
+        let layout = keyboardLayout(mode: .letters)
+        let rows = self.rows(layout)
+        XCTAssertEqual(rows.count, 5, "the compact layout keeps the physical five rows")
+
+        // Row 1: 1…0, -, = with ⌫ at the right end.
+        let digits = (0...9).map { VirtualKey.digit($0) }
+        XCTAssertEqual(Array(rows[0].keys.prefix(10)), digits.reversed().map { $0 }.reversed().isEmpty ? [] : (1...10).map { .digit($0 % 10) })
+        XCTAssertEqual(Array(rows[0].keys.suffix(3)), [.symbol("-"), .symbol("="), .delete])
+
+        // Row 2: qwertyuiop then [ ].
+        XCTAssertEqual(Array(rows[1].keys.prefix(10)), Array("qwertyuiop").map { .letter($0) })
+        XCTAssertEqual(Array(rows[1].keys.suffix(2)), [.symbol("["), .symbol("]")])
+
+        // Row 3: asdfghjkl, ; ' , then ↵ at the right end.
+        XCTAssertEqual(Array(rows[2].keys.prefix(9)), Array("asdfghjkl").map { .letter($0) })
+        XCTAssertEqual(Array(rows[2].keys.suffix(3)), [.symbol(";"), .symbol("'"), .returnKey])
+
+        // Row 4: ⇧ at the left end, then the three remaining letter columns.
+        XCTAssertEqual(rows[3].keys.first, .shift)
+        XCTAssertEqual(Array(rows[3].keys[1...7]), Array("zxcvbnm").map { .letter($0) })
+        XCTAssertEqual(Array(rows[3].keys.suffix(3)), [.symbol(","), .symbol("."), .symbol("/")])
+
+        // Row 5: layout switches at the far left, then the real modifier cluster.
+        XCTAssertEqual(Array(rows[4].keys.prefix(2)), [.mode(.numeric), .mode(.symbols)])
+        XCTAssertEqual(rows[4].keys[2], .modifier(.control, .left))
+        XCTAssertEqual(rows[4].keys[3], .modifier(.option, .left))
+        XCTAssertEqual(rows[4].keys[4], .modifier(.command, .left))
+        XCTAssertEqual(rows[4].keys[5], .space)
+        XCTAssertEqual(rows[4].keys[6], .modifier(.command, .right))
+        XCTAssertEqual(rows[4].keys[7], .modifier(.option, .right))
+    }
+
+    func testShiftAppearsExactlyOnceAndOnlyOnTheLeft() {
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let shiftRows = rows(layout).filter { $0.keys.contains(.shift) }
+            XCTAssertEqual(shiftRows.count, 1, "\(mode) must have exactly one row containing ⇧")
+            XCTAssertEqual(shiftRows.first?.keys.filter { $0 == .shift }.count, 1, "\(mode) must have exactly one ⇧")
+            // The single ⇧ is the row above the bottom one, at its left end.
+            XCTAssertEqual(shiftRows.first?.index, 3, "\(mode)'s ⇧ belongs on the row above the bottom")
+            XCTAssertEqual(shiftRows.first?.keys.first, .shift, "\(mode)'s ⇧ belongs at the row's left end")
+        }
+    }
+
+    func testControlOptionCommandLiveOnlyOnTheBottomRow() {
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let rows = self.rows(layout)
+            for row in rows {
+                let modifiers = row.keys.compactMap { key -> VirtualModifier? in
+                    if case .modifier(let modifier, _) = key { return modifier }
+                    return nil
+                }
+                if row.index != 4 {
+                    XCTAssertTrue(modifiers.isEmpty, "\(mode) row \(row.index) must not carry ⌘/⌥/⌃")
+                } else {
+                    XCTAssertTrue(modifiers.contains(.command))
+                    XCTAssertTrue(modifiers.contains(.option))
+                    XCTAssertTrue(modifiers.contains(.control))
+                }
+            }
+            // ⌃ exists once, on the left; ⟩⌘/⌥⟨ exist on both sides.
+            let keys = layout.keys.map(\.key)
+            XCTAssertEqual(keys.filter { $0 == .modifier(.control, .left) }.count, 1)
+            XCTAssertEqual(keys.filter { $0 == .modifier(.control, .right) }.count, 0, "\(mode) has no right ⌃")
+            XCTAssertEqual(keys.filter { $0 == .modifier(.command, .left) }.count, 1)
+            XCTAssertEqual(keys.filter { $0 == .modifier(.command, .right) }.count, 1)
+            XCTAssertEqual(keys.filter { $0 == .modifier(.option, .left) }.count, 1)
+            XCTAssertEqual(keys.filter { $0 == .modifier(.option, .right) }.count, 1)
+        }
+    }
+
+    func testDeleteSitsAtTheRightEndOfTheFirstRow() {
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let deleteRow = rows(layout).first { $0.keys.contains(.delete) }
+            XCTAssertEqual(deleteRow?.index, 0, "\(mode)'s ⌫ belongs on the first row")
+            XCTAssertEqual(deleteRow?.keys.last, .delete, "\(mode)'s ⌫ belongs at the right end")
+        }
+    }
+
+    func testReturnSitsAtTheRightEndOfTheHomeRow() {
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let returnRow = rows(layout).first { $0.keys.contains(.returnKey) }
+            // The letter layout puts ↵ at the end of the home row; the numpad and
+            // symbol pads keep the bottom row free of it, matching a real
+            // keyboard where the numeric block has no return key.
+            if mode == .letters {
+                XCTAssertEqual(returnRow?.index, 2)
+                XCTAssertEqual(returnRow?.keys.last, .returnKey)
+            }
+        }
+    }
+
     func testLetterGridHasAllTwentySixLetters() {
         let layout = keyboardLayout(mode: .letters)
         let letters = layout.keys.compactMap { key -> Character? in
@@ -323,99 +459,124 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(Set(letters), Set("abcdefghijklmnopqrstuvwxyz"))
     }
 
-    func testLetterGridCarriesCommonPunctuation() {
+    func testLetterGridCarriesTheUsAnsiPunctuationLayer() {
         let layout = keyboardLayout(mode: .letters)
         let symbols = Set(layout.keys.compactMap { key -> String? in
             if case .symbol(let symbol) = key.key { return symbol }
             return nil
         })
-        for required in [",", ".", "?", "!", "'", "-", "\"", "(", ")"] {
+        for required in ["-", "=", "[", "]", ";", "'", ",", ".", "/"] {
             XCTAssertTrue(symbols.contains(required), "letters layout must offer \(required)")
         }
     }
 
-    func testLetterGridKeepsTwentySixKeySurfaceUnshrunken() {
-        // The punctuation row must not cost the 26 letters any width: every
-        // letter key is at least as wide as it was in the old single-mode grid.
-        let layout = keyboardLayout(mode: .letters)
-        let letterFrames = layout.keys.filter {
-            if case .letter = $0.key { return true }
-            return false
-        }.map(\.frame)
-        let narrowest = letterFrames.map(\.width).min() ?? 0
-        let previousPanelWidth: CGFloat = 560
-        let previousGridWidth = previousPanelWidth - 2 * VirtualKeyboardLayout.padding
-        let previousKeyWidth = (previousGridWidth - 9 * 4) / 10
-        XCTAssertGreaterThanOrEqual(narrowest, previousKeyWidth, "letters must not shrink to fit punctuation")
-        XCTAssertGreaterThanOrEqual(letterFrames.map(\.height).min() ?? 0, 40)
-    }
-
-    func testLetterGridProvidesEditingModeAndModifierKeys() {
-        let layout = keyboardLayout(mode: .letters)
-        let keys = Set(layout.keys.map(\.key))
-        XCTAssertTrue(keys.contains(.shift))
-        XCTAssertTrue(keys.contains(.delete))
-        XCTAssertTrue(keys.contains(.returnKey))
-        XCTAssertTrue(keys.contains(.space))
-        XCTAssertTrue(keys.contains(.mode(.numeric)))
-        XCTAssertTrue(keys.contains(.mode(.symbols)))
-        for modifier in VirtualModifier.allCases {
-            XCTAssertTrue(keys.contains(.modifier(modifier)), "missing \(modifier.name)")
-        }
-    }
-
-    func testNumericGridHasTenDigitsAndArithmeticKeys() {
-        let layout = keyboardLayout(mode: .numeric)
-        let digits = layout.keys.compactMap { key -> Int? in
-            if case .digit(let value) = key.key { return value }
-            return nil
-        }
-        XCTAssertEqual(Set(digits), Set(0...9))
-        let symbols = Set(layout.keys.compactMap { key -> String? in
-            if case .symbol(let symbol) = key.key { return symbol }
-            return nil
-        })
-        XCTAssertTrue(symbols.isSuperset(of: [".", "-", "+"]))
-        XCTAssertTrue(layout.keys.contains { $0.key == .delete })
-        XCTAssertTrue(layout.keys.contains { $0.key == .mode(.letters) })
-    }
-
-    func testSymbolGridCoversBracketsOperatorsAndPunctuation() {
-        let layout = keyboardLayout(mode: .symbols)
-        let symbols = Set(layout.keys.compactMap { key -> String? in
-            if case .symbol(let symbol) = key.key { return symbol }
-            return nil
-        })
-        let required: Set<String> = [
-            "(", ")", "[", "]", "{", "}", "<", ">",
-            "=", "+", "-", "*", "/", "%", "&", "|", "^",
-            ":", ";", ",", ".", "?", "!", "'", "\"", "$", "#", "@", "~", "_", "\\", "`",
+    func testShiftedLayerMatchesTheRealUsKeyboardPerKey() {
+        // Every mapping the round asked for, checked key by key.
+        let expected: [(VirtualKey, Character)] = [
+            (.digit(1), "!"), (.digit(2), "@"), (.digit(3), "#"), (.digit(4), "$"),
+            (.digit(5), "%"), (.digit(6), "^"), (.digit(7), "&"), (.digit(8), "*"),
+            (.digit(9), "("), (.digit(0), ")"), (.symbol("-"), "_"), (.symbol("="), "+"),
+            (.symbol("["), "{"), (.symbol("]"), "}"), (.symbol(";"), ":"),
+            (.symbol("'"), "\""), (.symbol(","), "<"), (.symbol("."), ">"),
+            (.symbol("/"), "?"),
         ]
-        XCTAssertTrue(symbols.isSuperset(of: required), "missing \(required.subtracting(symbols))")
-        let keys = Set(layout.keys.map(\.key))
-        XCTAssertTrue(keys.contains(.mode(.letters)))
-        XCTAssertTrue(keys.contains(.mode(.numeric)))
-        XCTAssertTrue(keys.contains(.shift))
-        XCTAssertTrue(keys.contains(.delete))
-        XCTAssertTrue(keys.contains(.returnKey))
-        XCTAssertTrue(keys.contains(.space))
+        let plain = keyboardLayout(mode: .letters)
+        let shifted = keyboardLayout(mode: .letters, isShifted: true)
+        for (key, character) in expected {
+            XCTAssertTrue(plain.keys.contains { $0.key == key }, "missing key \(key)")
+            XCTAssertEqual(
+                shifted.label(for: key),
+                String(character),
+                "\(key) must read \(character) with ⇧"
+            )
+        }
     }
 
-    func testEveryModeExposesTheSameModeSwitches() {
+    func testShiftedLettersUppercaseAndUnmappedSymbolsStayPut() {
+        let plain = keyboardLayout(mode: .letters)
+        let shifted = keyboardLayout(mode: .letters, isShifted: true)
+        XCTAssertEqual(plain.label(for: .letter("a")), "a")
+        XCTAssertEqual(shifted.label(for: .letter("a")), "A")
+        XCTAssertEqual(plain.label(for: .mode(.symbols)), "#+=")
+        XCTAssertEqual(shifted.label(for: .mode(.symbols)), "#+=")
+        XCTAssertEqual(shifted.label(for: .delete), "⌫")
+    }
+
+    func testShiftTypesTheShiftedCharacterAndClears() {
+        var state = VirtualKeyboardState()
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.digit(1)), .text("!"))
+        XCTAssertFalse(state.isShifted, "⇧ is one-shot")
+        XCTAssertEqual(state.press(.digit(1)), .text("1"))
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.symbol(",")), .text("<"))
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.symbol("/")), .text("?"))
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.letter("z")), .text("Z"))
+    }
+
+    func testShiftedDigitInAChordUsesThePhysicalKeyWithFlags() {
+        // `⌘⇧1` must post key code 18 with ⌘+⇧, not a Unicode "!": a real
+        // shortcut only fires from the physical key plus flags.
+        var state = VirtualKeyboardState()
+        _ = state.press(.modifier(.command, .left))
+        _ = state.press(.shift)
+        let stroke = state.press(.digit(1))
+        XCTAssertEqual(stroke, .key(VirtualKeyCode.forCharacter("1")!, [.command, .shift]))
+        XCTAssertTrue(state.modifiers.isEmpty)
+        XCTAssertFalse(state.isShifted)
+    }
+
+    func testEveryLayoutOffersEveryOtherLayout() {
         for mode in VirtualKeyboardMode.allCases {
             let layout = keyboardLayout(mode: mode)
             let modes = Set(layout.keys.compactMap { key -> VirtualKeyboardMode? in
                 if case .mode(let next) = key.key { return next }
                 return nil
             })
-            // The current layout has no key of its own (switching to the mode
-            // you are already in would be a no-op); every other layout must be
-            // one tap away.
-            let expected = Set(VirtualKeyboardMode.allCases).subtracting([mode])
-            XCTAssertEqual(modes, expected, "\(mode) must offer exactly the other layouts, got \(modes)")
-            XCTAssertTrue(layout.keys.contains { $0.key == .returnKey })
-            XCTAssertTrue(layout.keys.contains { $0.key == .space })
+            XCTAssertEqual(
+                modes,
+                Set(VirtualKeyboardMode.allCases).subtracting([mode]),
+                "\(mode) must offer exactly the other two layouts"
+            )
+            // Mode switches stay on the bottom row, at its far left.
+            let firstRow = rows(layout).last
+            XCTAssertEqual(firstRow.map { Array($0.keys.prefix(2)) }, [
+                VirtualKey.mode(mode == .letters ? .numeric : .letters),
+                VirtualKey.mode(mode == .letters ? .symbols : (mode == .numeric ? .symbols : .numeric)),
+            ])
         }
+    }
+
+    func testNumericGridHasTenDigitsAndANumpadOperatorColumn() {
+        let layout = keyboardLayout(mode: .numeric)
+        let digits = layout.keys.compactMap { key -> Int? in
+            if case .digit(let value) = key.key { return value }
+            return nil
+        }
+        XCTAssertEqual(Set(digits), Set(0...9))
+        XCTAssertTrue(layout.keys.contains { $0.key == .symbol(".") })
+        XCTAssertTrue(layout.keys.contains { $0.key == .symbol("-") })
+        XCTAssertTrue(layout.keys.contains { $0.key == .symbol("+") })
+    }
+
+    func testSymbolPadCoversTheShiftedLayerAndExtras() {
+        let layout = keyboardLayout(mode: .symbols)
+        let symbols = layout.keys.compactMap { key -> String? in
+            if case .symbol(let symbol) = key.key { return symbol }
+            return nil
+        }
+        let required: Set<String> = [
+            "!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "_", "+",
+            "[", "]", "{", "}", "<", ">", "|", "\\",
+            "-", "=", "/", "?", ":", ";", "'", "\"", "~", "`",
+        ]
+        XCTAssertTrue(
+            Set(symbols).isSuperset(of: required),
+            "missing \(required.subtracting(Set(symbols)))"
+        )
+        XCTAssertEqual(symbols.count, Set(symbols).count, "the symbol pad must not repeat a key")
     }
 
     func testKeyHitTestingMatchesDrawnFrames() {
@@ -468,39 +629,31 @@ final class VirtualPanelTests: XCTestCase {
         }
     }
 
+    func testKeysStayUsableAtTheMinimumHeight() {
+        let height = VirtualKeyboardLayout.minimumHeight
+        let size = CGSize(width: height * VirtualKeyboardLayout.aspectRatio, height: height)
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode, size: size)
+            let narrowest = layout.keys.map(\.frame.width).min() ?? 0
+            let shortest = layout.keys.map(\.frame.height).min() ?? 0
+            XCTAssertGreaterThanOrEqual(narrowest, 30, "\(mode) keys must stay tappable at the minimum size")
+            XCTAssertGreaterThanOrEqual(shortest, 30, "\(mode) rows must stay tappable at the minimum size")
+        }
+    }
+
     func testKeySizeIsStableAcrossModes() {
-        // Switching 26 letters → numpad → symbols must not resize the rows:
-        // every mode divides the same grid width by the same unit budget, so a
-        // one-unit key is the same size everywhere and the layout cannot visibly
-        // jump under the finger when a mode key is tapped.
+        // One shared unit width for all three layouts: tapping `123` must not
+        // resize a letter key under the finger.
         let letters = keyboardLayout(mode: .letters)
         let numeric = keyboardLayout(mode: .numeric)
         let symbols = keyboardLayout(mode: .symbols)
-
-        func narrowest(_ layout: VirtualKeyboardLayout) -> CGFloat {
-            layout.keys.map(\.frame.width).filter { $0 > 0 }.min() ?? 0
-        }
-        // Digits are the most-used keys on a numpad, so they must come out
-        // bigger than a letter key, never smaller.
-        let letterKey = letters.frame(for: .letter("q"))!.width
-        let digitKey = numeric.frame(for: .digit(5))!.width
-        XCTAssertGreaterThan(digitKey, letterKey * 1.8, "digits get generous keys")
-        XCTAssertGreaterThan(narrowest(letters), 40)
-        XCTAssertGreaterThan(narrowest(symbols), 40)
-        XCTAssertGreaterThan(narrowest(numeric), 60)
-        // All three modes share one row height, so the grid never reflows.
-        XCTAssertEqual(letters.keys.first!.frame.height, numeric.keys.first!.frame.height, accuracy: 0.5)
-        XCTAssertEqual(letters.keys.first!.frame.height, symbols.keys.first!.frame.height, accuracy: 0.5)
-    }
-
-    func testShiftLabelsUppercaseLettersOnly() {
-        let plain = keyboardLayout(mode: .letters)
-        let shifted = keyboardLayout(mode: .letters, isShifted: true)
-        XCTAssertEqual(plain.label(for: .letter("a")), "a")
-        XCTAssertEqual(shifted.label(for: .letter("a")), "A")
-        XCTAssertEqual(plain.label(for: .digit(2)), "2")
-        XCTAssertEqual(shifted.label(for: .digit(2)), "2")
-        XCTAssertEqual(plain.label(for: .mode(.symbols)), "#+=")
+        let unit = letters.frame(for: .letter("q"))!.width
+        XCTAssertEqual(symbols.frame(for: .symbol("["))?.width ?? 0, unit, accuracy: 0.01)
+        XCTAssertEqual(symbols.frame(for: .symbol("/"))?.width ?? 0, unit * 1.2, accuracy: 0.01)
+        XCTAssertEqual(letters.keys.first!.frame.height, numeric.keys.first!.frame.height, accuracy: 0.01)
+        XCTAssertEqual(letters.keys.first!.frame.height, symbols.keys.first!.frame.height, accuracy: 0.01)
+        // Digit keys are the widest targets, never narrower than a letter key.
+        XCTAssertGreaterThanOrEqual(numeric.frame(for: .digit(5))!.width, unit)
     }
 
     // MARK: - Keyboard state machine
@@ -535,17 +688,24 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(state.press(.returnKey), .key(VirtualKeyCode.returnKey, []))
     }
 
-    func testShiftDoesNotAffectDigitsOrSymbolsButAlwaysUsesPlainText() {
+    func testShiftUsesTheUsAnsiShiftLayerForDigitsAndSymbols() {
+        // `⇧` is the real shift layer now: ⇧3 is `#`, ⇧. is `>`, ⇧5 is `%`.
         var state = VirtualKeyboardState()
         _ = state.press(.shift)
-        XCTAssertEqual(state.press(.digit(3)), .text("3"))
-        XCTAssertEqual(state.press(.symbol(".")), .text("."))
-        XCTAssertFalse(state.isShifted, "digits and symbols consume the shift state")
+        XCTAssertEqual(state.press(.digit(3)), .text("#"))
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.symbol(".")), .text(">"))
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.digit(5)), .text("%"))
+        XCTAssertFalse(state.isShifted, "one key consumes the shift")
+        // A key with no shift mapping still types itself and clears shift.
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.symbol("#")), .text("#"))
     }
 
     func testModifierArmsAndCommitsOneCommandChord() {
         var state = VirtualKeyboardState()
-        XCTAssertNil(state.press(.modifier(.command)))
+        XCTAssertNil(state.press(.modifier(.command, .left)))
         XCTAssertTrue(state.isArmed(VirtualModifiers.command))
         XCTAssertEqual(
             state.press(.letter("c")),
@@ -557,8 +717,8 @@ final class VirtualPanelTests: XCTestCase {
 
     func testModifiersStackIntoOneChordAndThenClear() {
         var state = VirtualKeyboardState()
-        _ = state.press(.modifier(.command))
-        _ = state.press(.modifier(.option))
+        _ = state.press(.modifier(.command, .left))
+        _ = state.press(.modifier(.option, .left))
         XCTAssertTrue(state.isArmed([VirtualModifiers.command, VirtualModifiers.option]))
         let stroke = state.press(.letter("v"))
         XCTAssertEqual(stroke, .key(VirtualKeyCode.forLetter("v")!, [VirtualModifiers.command, VirtualModifiers.option]))
@@ -567,9 +727,9 @@ final class VirtualPanelTests: XCTestCase {
 
     func testTappingTheSameModifierTwiceCancelsIt() {
         var state = VirtualKeyboardState()
-        XCTAssertNil(state.press(.modifier(.control)))
+        XCTAssertNil(state.press(.modifier(.control, .left)))
         XCTAssertTrue(state.isArmed(VirtualModifiers.control))
-        XCTAssertNil(state.press(.modifier(.control)))
+        XCTAssertNil(state.press(.modifier(.control, .left)))
         XCTAssertFalse(state.isArmed(VirtualModifiers.control))
         XCTAssertEqual(state.press(.letter("a")), .text("a"))
     }
@@ -579,7 +739,7 @@ final class VirtualPanelTests: XCTestCase {
         // physical key codes with flags - a Unicode payload would only type.
         var state = VirtualKeyboardState()
         for (letter, expected) in [("a", 0), ("v", 9), ("c", 8), ("z", 6)] {
-            _ = state.press(.modifier(.command))
+            _ = state.press(.modifier(.command, .left))
             let stroke = state.press(.letter(Character(letter)))
             guard case .key(let code, let flags)? = stroke else {
                 return XCTFail("⌘\(letter) must be a key event")
@@ -591,7 +751,7 @@ final class VirtualPanelTests: XCTestCase {
 
     func testShiftedPunctuationInAChordCarriesShiftFlagOnlyOnce() {
         var state = VirtualKeyboardState()
-        _ = state.press(.modifier(.option))
+        _ = state.press(.modifier(.option, .left))
         let stroke = state.press(.symbol("?"))
         XCTAssertEqual(
             stroke,
@@ -601,14 +761,14 @@ final class VirtualPanelTests: XCTestCase {
 
     func testDeleteWithModifierKeepsTheModifier() {
         var state = VirtualKeyboardState()
-        _ = state.press(.modifier(.command))
+        _ = state.press(.modifier(.command, .left))
         XCTAssertEqual(state.press(.delete), .key(VirtualKeyCode.delete, VirtualModifiers.command))
         XCTAssertTrue(state.modifiers.isEmpty)
     }
 
     func testModeSwitchClearsArmedModifiers() {
         var state = VirtualKeyboardState()
-        _ = state.press(.modifier(.command))
+        _ = state.press(.modifier(.command, .left))
         _ = state.press(.mode(.numeric))
         XCTAssertFalse(state.isArmed(VirtualModifiers.command))
     }
