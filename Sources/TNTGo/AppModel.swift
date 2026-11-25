@@ -241,7 +241,17 @@ final class AppModel: ObservableObject {
         poster.tapToClick = tapToClick
         poster.gesturesEnabled = gesturesEnabled
         poster.displayBounds = { [weak self] in self?.mapper.unitedBounds ?? .null }
-        virtual.onPointerAction = { [weak self] action in self?.poster.postVirtualPointer(action) }
+        virtual.onPointerAction = { [weak self] action in
+            guard let self else { return }
+            // The pointer surface is the one panel that needs the cursor visible:
+            // its whole job is to show where the pointer is. That request belongs
+            // to the panel's own path — a real mouse would make the same
+            // `pointerDeviceUsed()` call — so the native pipeline yields instead of
+            // keeping a cursor hidden while the user drags the trackpad. Nothing
+            // else in panel handling touches cursor visibility.
+            if self.nativeTouchActive { self.nativePointerVisibility.pointerDeviceUsed() }
+            self.poster.postVirtualPointer(action)
+        }
         virtual.onKeyStroke = { [weak self] stroke in self?.poster.postVirtualKey(stroke) }
         virtual.placementBounds = { [weak self] in
             guard let self else { return .null }
@@ -528,10 +538,20 @@ final class AppModel: ObservableObject {
                     virtual.continueTouch(id: id, at: contact.point)
                     return
                 case .panelBegin(let id, let panel):
-                    // Anything the touch pipeline already started (a direct drag,
+                    // Anything the compat pipeline already started (a direct drag,
                     // a pan, inertia) must end before the panel takes over,
                     // otherwise it would be left hanging.
-                    poster.releaseAll()
+                    //
+                    // `releaseInputs()` and not `releaseAll()`: the latter also
+                    // restores the cursor through the compat pipeline's own
+                    // `PointerVisibilityController`, which in native mode would
+                    // show a pointer the native pipeline deliberately keeps
+                    // hidden. A panel contact owns neither cursor: native mode has
+                    // `nativePointerVisibility`, compat mode has `poster`'s
+                    // controller, and the panel leaves both alone. A panel that
+                    // needs a visible pointer (dragging the trackpad) asks for it
+                    // on its own path, not as a side effect of this cleanup.
+                    poster.releaseInputs()
                     touchEngine.reset()
                     touchDragDecision = nil
                     touchOffset = .zero

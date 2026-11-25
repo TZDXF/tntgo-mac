@@ -211,7 +211,14 @@ final class EventPoster {
         }
     }
 
-    func releaseAll() {
+    /// Ends everything the compat input pipeline still has in flight: a held left
+    /// or right button, momentum from a finished scroll/drag, and the scroll
+    /// accumulator. Deliberately **not** pointer visibility — see `releaseAll`.
+    ///
+    /// Used when a virtual panel takes over the touch stream: the panel is neither
+    /// the compat pipeline nor the native one, so it must not change the cursor
+    /// state either side owns.
+    func releaseInputs() {
         cancelMomentum()
         let point = cursorLocation()
         if let leftButtonOwner { postLeft(down: false, at: point, owner: leftButtonOwner) }
@@ -223,8 +230,31 @@ final class EventPoster {
         mouseButtons = 0
         scrollResidual = .zero
         scrollSamples.removeAll()
+    }
+
+    /// Full teardown for the compat pipeline: the in-flight inputs above plus
+    /// handing the cursor back to the system.
+    ///
+    /// The pointer restore belongs here and only here, because this controller is
+    /// the one that hid it (`scope = compatibility`). In native mode the cursor is
+    /// owned by `nativePointerVisibility`, so calling this there would show a
+    /// cursor the native pipeline deliberately keeps hidden.
+    func releaseAll() {
+        releaseInputs()
         pointerVisibility.restore()
     }
+
+    /// Whether this (compat) pipeline is currently hiding the cursor. Exposed so a
+    /// probe can assert that a panel contact leaves the state untouched.
+    var isHidingPointer: Bool { pointerVisibility.isHiddenForTouch }
+
+    /// Whether the compat pipeline still has a button or drag in flight. Exposed so
+    /// a probe can assert that `releaseInputs()` really ends it.
+    var hasPendingInputs: Bool { leftButtonOwner != nil || rightButtonDown || mouseButtons != 0 }
+
+    /// Sub-pixel scroll carry-over left by the last scroll gesture, exposed for the
+    /// same reason: `releaseInputs()` has to zero it.
+    var pendingScrollResidual: InputPoint { scrollResidual }
 
     private func prepareForPointerInput() {
         pointerVisibility.pointerDeviceUsed()

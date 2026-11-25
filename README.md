@@ -385,6 +385,14 @@ macOS 直接向 App 分发 `.direct` 触摸，本应用的触屏兼容手势与 
 （`Tests/TNTCoreTests/TouchRoutingTests.swift`），包括「同一笔画起点在面板外仍然
 交给原生分支」，所以 Dock 手势并未被全局禁用。
 
+**面板触点不改变指针可见性的归属。** 原生模式下光标由原生管线的控制器持有，
+兼容模式下由 `EventPoster` 自带的那个控制器持有（两者是独立的 hide 计数）。面板
+抢到触点时只做**输入管线**的定向清理（释放残留的左/右键、拖动、惯性、滚动残量，
+`EventPoster.releaseInputs()`），**不调** `releaseAll()`——后者会连同
+`pointerVisibility.restore()` 一起把光标显示出来，在原生模式下正好把系统刚隐起来的
+光标叉回去。只有需要在屏幕上看到指针的触控板拖动，由面板自己的路径显式请求
+（与真实鼠标移动走同一个 `pointerDeviceUsed()`），而不是靠清理的副作用。
+
 后台全局隐藏通过 SkyLight 的私有 `SetsCursorInBackground` 连接属性实现，并在
 原生触摸期间限频重新断言，防止系统触控模拟重新显示指针。该实现与 `displayUUID`
 一样属于实验依赖，后续 macOS 更新可能需要调整。
