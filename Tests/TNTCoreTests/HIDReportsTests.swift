@@ -87,4 +87,28 @@ final class BatteryReportTests: XCTestCase {
         XCTAssertNil(BatteryReport.percentage(in: "+BATCG=3618,101,3"))
         XCTAssertNil(BatteryReport.percentage(in: "+BATCG=3618,unknown,3"))
     }
+
+    func testCompleteBatteryStatus() {
+        let charging = BatteryReport.status(in: "+BATCG=3618,10,3,319,285,2\r\n")
+        XCTAssertEqual(charging?.voltageMillivolts, 3618)
+        XCTAssertEqual(charging?.percentage, 10)
+        XCTAssertEqual(charging?.statusCode, 3)
+        XCTAssertEqual(charging?.currentMilliamps, 319)
+        XCTAssertEqual(charging?.temperatureTenthsCelsius, 285)
+        XCTAssertEqual(charging?.auxiliaryValue, 2)
+        XCTAssertEqual(charging?.rawReport, "+BATCG=3618,10,3,319,285,2")
+        XCTAssertEqual(charging?.chargingState, .charging)
+
+        let discharging = BatteryReport.status(in: "+BATCG=3618,10,3,-812,319,2")
+        XCTAssertEqual(discharging?.chargingState, .discharging)
+        let idle = BatteryReport.status(in: "+BATCG=4100,100,3,0,250,2")
+        XCTAssertEqual(idle?.chargingState, .notCharging)
+    }
+
+    func testRejectsIncompleteOrInvalidBatteryStatus() {
+        XCTAssertNil(BatteryReport.status(in: "+BATCG=3618,10,3"))
+        XCTAssertNil(BatteryReport.status(in: "+BATCG=3618,101,3,-812,319,2"))
+        XCTAssertNil(BatteryReport.status(in: "+BATCG=3618,10,unknown,-812,319,2"))
+        XCTAssertNil(BatteryReport.status(in: "OK"))
+    }
 }

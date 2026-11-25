@@ -123,13 +123,7 @@ struct SettingsView: View {
     }
 
     private var batteryIcon: String {
-        guard let percentage = model.batteryPercentage else { return "battery.0" }
-        switch percentage {
-        case 0...25: return "battery.25"
-        case 26...50: return "battery.50"
-        case 51...75: return "battery.75"
-        default: return "battery.100"
-        }
+        model.batterySymbolName
     }
 
     private var permissionsNeeded: Bool {
@@ -239,7 +233,7 @@ struct SettingsView: View {
             }
 
             SettingsCard("关于触屏支持") {
-                Text("macOS 没有公开的外部多点触屏事件 API。TNT go 会将触屏操作转换为鼠标、滚轮和系统手势事件；应用内原生 UIKit 触摸不属于可支持范围。")
+                Text("默认兼容模式将触屏操作转换为鼠标、滚轮和系统手势。macOS 27 的实验原生模式通过内嵌 DriverKit 扩展向支持的应用提供真正的直接触控。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineSpacing(3)
@@ -250,7 +244,35 @@ struct SettingsView: View {
 
     private var touchPage: some View {
         Group {
-            SettingsCard("触屏") {
+            SettingsCard("原生触屏 · 实验") {
+                HStack(alignment: .center, spacing: 16) {
+                    deviceIcon("hand.draw", connected: model.nativeTouchActive)
+                    settingsLabel("DriverKit 直接触控", detail: model.nativeTouchDetailText)
+                    Spacer(minLength: 16)
+                    StatusBadge(
+                        model.nativeTouchStatusText,
+                        color: model.nativeTouchActive ? .green : .secondary,
+                        systemImage: model.nativeTouchActive ? "checkmark.circle.fill" : "circle"
+                    )
+                }
+                Divider()
+                HStack {
+                    Text("需要 macOS 27。本地开发版本需要关闭 SIP 并开启系统扩展开发模式；显示关联使用尚未公开的 displayUUID。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if model.nativeTouchBusy {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button(model.nativeTouchActive ? "停用原生触屏" : "安装并启用") {
+                        model.setNativeTouchEnabled(!model.nativeTouchActive)
+                    }
+                    .disabled(model.nativeTouchBusy || !model.nativeTouchCanRequest)
+                }
+            }
+
+            SettingsCard("兼容模式触屏") {
                 settingsToggle("启用触屏", detail: "将触摸操作转换为 Mac 输入事件", isOn: $model.touchEnabled)
                 Divider()
                 HStack(alignment: .center, spacing: 16) {
@@ -282,6 +304,7 @@ struct SettingsView: View {
                 Divider()
                 settingsToggle("反转滚动方向", detail: "仅修改触屏的双指滚动方向", isOn: $model.touchReverseScroll)
             }
+            .disabled(model.nativeTouchActive)
 
             SettingsCard("触屏手势") {
                 gestureRow("单指轻点", detail: "点击或选择", systemImage: "hand.tap")
@@ -292,6 +315,7 @@ struct SettingsView: View {
                 Divider()
                 gestureRow("三指 / 四指轻扫", detail: "窗口操作 / 切换桌面", systemImage: "hand.draw")
             }
+            .disabled(model.nativeTouchActive)
         }
     }
 
@@ -312,6 +336,8 @@ struct SettingsView: View {
             }
 
             SettingsCard("触控板手势") {
+                gestureRow("双击按住后拖动", detail: "拖拽文件、选择文本或移动窗口", systemImage: "hand.point.up.left")
+                Divider()
                 gestureRow("双指滚动", detail: "支持惯性滚动", systemImage: "arrow.up.and.down")
                 Divider()
                 gestureRow("三指 / 四指轻扫", detail: "应用与桌面操作 / 切换桌面", systemImage: "hand.draw")
@@ -340,6 +366,48 @@ struct SettingsView: View {
                     connected: model.trackpadConnected,
                     active: model.trackpadActive
                 )
+            }
+
+            SettingsCard("电池与充电") {
+                HStack(spacing: 12) {
+                    deviceIcon(batteryIcon, connected: model.batteryConnected)
+                    settingsLabel(
+                        model.batteryPercentage.map { "电量 \($0)%" } ?? "TNT go 电池",
+                        detail: model.batteryConnected ? batteryPowerSourceText : "未检测到 TNT go 电池报告"
+                    )
+                    Spacer()
+                    StatusBadge(
+                        model.batteryStateText,
+                        color: model.batteryStatus?.chargingState == .charging ? .green : .secondary,
+                        systemImage: model.batteryStatus?.chargingState == .charging ? "bolt.fill" : "circle"
+                    )
+                }
+
+                if let status = model.batteryStatus {
+                    Divider()
+                    batteryDetailRow("电池电压", value: String(format: "%.3f V", Double(status.voltageMillivolts) / 1000))
+                    Divider()
+                    batteryDetailRow("电池电流", value: "\(status.currentMilliamps) mA")
+                    Divider()
+                    batteryDetailRow("电池温度", value: String(format: "%.1f °C", Double(status.temperatureTenthsCelsius) / 10))
+                    Divider()
+                    batteryDetailRow("设备状态码", value: "\(status.statusCode)")
+                    Divider()
+                    batteryDetailRow("附加字段", value: "\(status.auxiliaryValue)")
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("原始电池报告")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(status.rawReport)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                    }
+                    Text("充电与放电根据电流方向判断；设备状态码和附加字段按原值展示。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             SettingsCard("摄像头与麦克风") {
@@ -458,6 +526,27 @@ struct SettingsView: View {
                 systemImage: active ? "checkmark.circle.fill" : "circle"
             )
         }
+    }
+
+    private var batteryPowerSourceText: String {
+        switch model.batteryStatus?.chargingState {
+        case .charging: "外部供电，正在为电池充电"
+        case .discharging: "电池供电，正在放电"
+        case .notCharging: "未检测到充电电流"
+        case nil: "正在读取完整电池状态"
+        }
+    }
+
+    private func batteryDetailRow(_ title: String, value: String) -> some View {
+        HStack {
+            Text(title)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .monospacedDigit()
+                .textSelection(.enabled)
+        }
+        .font(.callout)
     }
 
     private func mediaStatusRow(_ title: String, name: String, connected: Bool, icon: String) -> some View {

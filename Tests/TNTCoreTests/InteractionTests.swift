@@ -101,6 +101,59 @@ final class InteractionTests: XCTestCase {
         XCTAssertEqual(engine.process(report: makePad(id: 0, x: 100, y: 100, tip: false, count: 0), timestamp: 0.3), [.leftClick])
     }
 
+    func testTrackpadDoubleTapHoldThenMoveDragsUntilRelease() {
+        var engine = TrackpadGestureEngine()
+        _ = engine.process(report: makePad(id: 0, x: 100, y: 100), timestamp: 0)
+        XCTAssertEqual(
+            engine.process(report: makePad(id: 0, x: 100, y: 100, tip: false, count: 0), timestamp: 0.1),
+            [.leftClick]
+        )
+
+        XCTAssertEqual(engine.process(report: makePad(id: 0, x: 105, y: 100), timestamp: 0.2), [])
+        XCTAssertEqual(engine.process(report: makePad(id: 0, x: 165, y: 100), timestamp: 0.22), [
+            .tapDragStarted,
+            .relativeMove(InputPoint(x: 60, y: 0)),
+        ])
+        XCTAssertEqual(engine.process(report: makePad(id: 0, x: 185, y: 110), timestamp: 0.24), [
+            .relativeMove(InputPoint(x: 20, y: 10)),
+        ])
+        XCTAssertEqual(
+            engine.process(report: makePad(id: 0, x: 185, y: 110, tip: false, count: 0), timestamp: 0.35),
+            [.tapDragEnded]
+        )
+    }
+
+    func testTrackpadSecondTapWithoutMovementRemainsDoubleClick() {
+        var engine = TrackpadGestureEngine()
+        _ = engine.process(report: makePad(id: 0, x: 100, y: 100), timestamp: 0)
+        _ = engine.process(report: makePad(id: 0, x: 100, y: 100, tip: false, count: 0), timestamp: 0.1)
+        _ = engine.process(report: makePad(id: 0, x: 105, y: 100), timestamp: 0.2)
+        XCTAssertEqual(
+            engine.process(report: makePad(id: 0, x: 105, y: 100, tip: false, count: 0), timestamp: 0.3),
+            [.leftDoubleClick]
+        )
+    }
+
+    func testTrackpadExpiredOrDistantSecondTapDoesNotStartDrag() {
+        for secondTouch in [(time: 0.5, point: InputPoint(x: 100, y: 100)), (time: 0.2, point: InputPoint(x: 300, y: 100))] {
+            var engine = TrackpadGestureEngine()
+            _ = engine.process(report: makePad(id: 0, x: 100, y: 100), timestamp: 0)
+            _ = engine.process(report: makePad(id: 0, x: 100, y: 100, tip: false, count: 0), timestamp: 0.1)
+            _ = engine.process(
+                report: makePad(id: 0, x: UInt16(secondTouch.point.x), y: UInt16(secondTouch.point.y)),
+                timestamp: secondTouch.time
+            )
+            let moved = InputPoint(x: secondTouch.point.x + 60, y: secondTouch.point.y)
+            XCTAssertEqual(
+                engine.process(
+                    report: makePad(id: 0, x: UInt16(moved.x), y: UInt16(moved.y)),
+                    timestamp: secondTouch.time + 0.02
+                ),
+                [.relativeMove(InputPoint(x: 60, y: 0))]
+            )
+        }
+    }
+
     func testTrackpadLowerRightPhysicalClickIsRightClick() {
         var engine = TrackpadGestureEngine()
         let actions = engine.process(report: makePad(id: 0, x: 2600, y: 1600, button: true), timestamp: 0)

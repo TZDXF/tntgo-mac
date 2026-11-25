@@ -6,7 +6,7 @@ import TNTCore
 /// Reads the battery notifications exposed by TNT go's USB CDC serial interface.
 /// No input permission is required; discovery never opens an unrelated serial device.
 final class BatteryMonitor {
-    var onUpdate: (Int?, Bool) -> Void = { _, _ in }
+    var onUpdate: (BatteryStatus?, Bool) -> Void = { _, _ in }
 
     private let queue = DispatchQueue(label: "dev.tntgo.mac.battery", qos: .utility)
     private let lock = NSLock()
@@ -36,7 +36,7 @@ final class BatteryMonitor {
     }
 
     private func monitor() {
-        var lastReport: (percentage: Int?, connected: Bool) = (nil, false)
+        var lastReport: (status: BatteryStatus?, connected: Bool) = (nil, false)
         while isRunning {
             guard let path = Self.findTNTGoSerialPort(),
                   let descriptor = Self.open(path: path) else {
@@ -70,9 +70,9 @@ final class BatteryMonitor {
                         let lineData = buffer.prefix(upTo: newline)
                         buffer.removeSubrange(...newline)
                         guard let line = String(data: Data(lineData), encoding: .utf8),
-                              let percentage = BatteryReport.percentage(in: line) else { continue }
-                        if lastReport != (percentage, true) { onUpdate(percentage, true) }
-                        lastReport = (percentage, true)
+                              let status = BatteryReport.status(in: line) else { continue }
+                        if lastReport != (status, true) { onUpdate(status, true) }
+                        lastReport = (status, true)
                     }
                     if buffer.count > 4096 { buffer.removeAll(keepingCapacity: true) }
                 } else if result < 0 && errno != EINTR {

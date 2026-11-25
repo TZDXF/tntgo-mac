@@ -5,6 +5,9 @@ public enum TrackpadAction: Equatable, Sendable {
     case leftDown
     case leftUp
     case leftClick
+    case leftDoubleClick
+    case tapDragStarted
+    case tapDragEnded
     case rightClick
     case scroll(InputPoint, GesturePhase)
     case magnify(Double, GesturePhase)
@@ -48,6 +51,12 @@ public struct TrackpadGestureEngine: Sendable {
     private var suppressTap = false
     private var physicalButtonDown = false
     private var physicalButtonRight = false
+    private var lastTap: (point: InputPoint, time: TimeInterval)?
+    private var tapDragCandidate = false
+    private var tapDragging = false
+
+    private let doubleTapInterval: TimeInterval = 0.32
+    private let doubleTapDistance: Double = 80
 
     public init() {}
 
@@ -83,6 +92,8 @@ public struct TrackpadGestureEngine: Sendable {
 
         let count = contacts.count
         if report.button != physicalButtonDown {
+            cancelTapDrag(actions: &actions)
+            tapDragCandidate = false
             if report.button {
                 let lowerRight = Double(report.x) > TouchpadReport.maximumX * 0.72 &&
                     Double(report.y) > TouchpadReport.maximumY * 0.72
@@ -99,10 +110,16 @@ public struct TrackpadGestureEngine: Sendable {
             if groupActive {
                 actions.append(contentsOf: endContinuousGestures())
                 let duration = now - groupStart
-                if !suppressTap && !physicalButtonDown && duration <= 0.25,
+                if tapDragging {
+                    actions.append(.tapDragEnded)
+                    lastTap = nil
+                } else if !suppressTap && !physicalButtonDown && duration <= 0.25,
                    max(groupTravel, contactTravel) < 35 {
                     switch maximumContacts {
-                    case 1: actions.append(.leftClick)
+                    case 1:
+                        let point = lastCentroid ?? groupCentroid
+                        actions.append(tapDragCandidate ? .leftDoubleClick : .leftClick)
+                        lastTap = (point, now)
                     case 2 where multiMode == .undecided: actions.append(.rightClick)
                     case 3 where !swipeSent: actions.append(.system(.spotlight))
                     case 4 where !swipeSent: actions.append(.system(.notificationCenter))
@@ -126,11 +143,20 @@ public struct TrackpadGestureEngine: Sendable {
             lastCount = 0
             multiMode = .undecided
             suppressTap = physicalButtonDown
+            tapDragCandidate = count == 1 && lastTap.map {
+                now - $0.time <= doubleTapInterval && ($0.point - center).length <= doubleTapDistance
+            } ?? false
+            // A tap only arms the immediately following contact group.
+            lastTap = nil
         }
         maximumContacts = max(maximumContacts, count)
 
         if count != lastCount {
             actions.append(contentsOf: endContinuousGestures())
+            if count != 1 {
+                cancelTapDrag(actions: &actions)
+                tapDragCandidate = false
+            }
             groupCentroid = center
             groupTravel = 0
             lastCentroid = center
@@ -152,7 +178,14 @@ public struct TrackpadGestureEngine: Sendable {
         case 1 where maximumContacts == 1:
             if let previous, report.tipSwitch {
                 let delta = InputPoint(x: Double(report.x) - previous.x, y: Double(report.y) - previous.y)
-                if delta.length > 0 { actions.append(.relativeMove(delta)) }
+                if delta.length > 0 {
+                    if tapDragCandidate && !tapDragging {
+                        tapDragging = true
+                        suppressTap = true
+                        actions.append(.tapDragStarted)
+                    }
+                    actions.append(.relativeMove(delta))
+                }
             }
 
         case 2:
@@ -242,6 +275,13 @@ public struct TrackpadGestureEngine: Sendable {
         swipeOrigin = nil
         swipeSent = false
         suppressTap = false
+        tapDragCandidate = false
+        tapDragging = false
+    }
+
+    private mutating func cancelTapDrag(actions: inout [TrackpadAction]) {
+        if tapDragging { actions.append(.tapDragEnded) }
+        tapDragging = false
     }
 
     private static func distance(_ contacts: [UInt8: Contact]) -> Double {

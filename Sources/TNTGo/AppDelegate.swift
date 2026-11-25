@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             !model.eventPostingGranted || !model.inputMonitoringGranted {
             showSettings()
         }
+        if CommandLine.arguments.contains("--enable-native-touch") {
+            model.setNativeTouchEnabled(true)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -99,11 +102,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let model else { return }
-        menu.item(at: 1)?.title = "触屏：\(model.touchActive ? "运行中" : "不可用")　触控板：\(model.trackpadActive ? "运行中" : "不可用")"
+        let touchState = model.nativeTouchActive ? "原生运行中" : (model.touchActive ? "运行中" : "不可用")
+        menu.item(at: 1)?.title = "触屏：\(touchState)　触控板：\(model.trackpadActive ? "运行中" : "不可用")"
         batteryMenuItem?.title = model.batteryConnected
-            ? "TNT go 电量：\(model.batteryPercentage.map { "\($0)%" } ?? "读取中…")"
-            : "TNT go 电量：未连接"
-        menu.item(withTag: 10)?.state = model.touchEnabled ? .on : .off
+            ? "TNT go 电池：\(model.batteryPercentage.map { "\($0)%" } ?? "读取中…") · \(model.batteryStateText)"
+            : "TNT go 电池：未连接"
+        menu.item(withTag: 10)?.state = model.nativeTouchActive || model.touchEnabled ? .on : .off
         menu.item(withTag: 11)?.state = model.trackpadEnabled ? .on : .off
         menu.item(withTag: 12)?.state = model.virtualTrackpadVisible ? .on : .off
         menu.item(withTag: 13)?.state = model.virtualKeyboardVisible ? .on : .off
@@ -112,8 +116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateStatusIcon() {
         let active = model?.touchActive == true || model?.trackpadActive == true
         let name: String
-        if model?.batteryPercentage != nil {
-            name = "battery.100"
+        if let model, model.batteryConnected {
+            name = model.batterySymbolName
         } else {
             name = active ? "hand.draw" : "exclamationmark.triangle"
         }
@@ -121,15 +125,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem?.button?.image?.isTemplate = true
         statusItem?.button?.imagePosition = .imageLeading
         statusItem?.button?.title = model?.batteryPercentage.map { " \($0)%" } ?? ""
-        if let percentage = model?.batteryPercentage {
-            statusItem?.button?.toolTip = "TNT go 电量：\(percentage)%"
+        if let model, model.batteryConnected {
+            let percentage = model.batteryPercentage.map { "\($0)%" } ?? "读取中…"
+            statusItem?.button?.toolTip = "TNT go 电池：\(percentage) · \(model.batteryStateText)"
         } else {
             statusItem?.button?.toolTip = "TNT go"
         }
     }
 
     @objc private func toggleTouch() {
-        model?.touchEnabled.toggle()
+        guard let model else { return }
+        if model.nativeTouchActive {
+            model.setNativeTouchEnabled(false)
+        } else {
+            model.touchEnabled.toggle()
+        }
     }
 
     @objc private func toggleTrackpad() {

@@ -27,7 +27,6 @@ final class EventPoster {
     private var momentumReversed = false
     private var momentumLastTime: TimeInterval = 0
     private var momentumStarted = false
-    private var momentumLocation = InputPoint.zero
 
     private var leftButtonDown: Bool { leftButtonOwner != nil }
 
@@ -45,6 +44,22 @@ final class EventPoster {
 
     func externalPointerActivity() {
         prepareForPointerInput()
+    }
+
+    func revealDock(in bounds: CGRect) {
+        // Keep the pointer hidden and park it just past the bottom display
+        // edge, matching the pointer condition used by Dock auto-reveal.
+        let point = CGPoint(x: bounds.midX, y: bounds.maxY + 8)
+        guard let event = CGEvent(
+            mouseEventSource: source,
+            mouseType: .mouseMoved,
+            mouseCursorPosition: point,
+            mouseButton: .left
+        ) else { return }
+        event.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
+        InputEventTag.mark(event)
+        event.post(tap: .cghidEventTap)
     }
 
     func post(_ action: TouchAction) {
@@ -93,6 +108,12 @@ final class EventPoster {
             postLeft(down: false, at: cursorLocation(), owner: .trackpad)
         case .leftClick:
             if tapToClick { postClick(right: false, at: cursorLocation()) }
+        case .leftDoubleClick:
+            if tapToClick { postClick(right: false, at: cursorLocation(), clickCount: 2) }
+        case .tapDragStarted:
+            if tapToClick { postLeft(down: true, at: cursorLocation(), owner: .trackpad) }
+        case .tapDragEnded:
+            postLeft(down: false, at: cursorLocation(), owner: .trackpad)
         case .rightClick:
             postClick(right: true, at: cursorLocation())
         case .scroll(let delta, let phase):
@@ -207,6 +228,7 @@ final class EventPoster {
 
     private func prepareForPointerInput() {
         pointerVisibility.pointerDeviceUsed()
+        cancelMomentum()
         // A synthetic touch drag must not suppress subsequent hardware mouse
         // movement. End it before the pointer device generates its next event.
         if leftButtonOwner == .touch {
@@ -244,6 +266,7 @@ final class EventPoster {
         event?.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
         event?.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
         event?.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
+        if let event { InputEventTag.mark(event) }
         event?.post(tap: .cghidEventTap)
     }
 
@@ -284,11 +307,9 @@ final class EventPoster {
         case .began:
             cancelMomentum()
             scrollSamples.removeAll()
-            momentumLocation = location
             emitScroll(delta: delta, baseGain: baseGain, phase: .began, reversed: reversed, location: location)
             recordScrollSample(delta)
         case .changed:
-            momentumLocation = location
             emitScroll(delta: delta, baseGain: baseGain, phase: .changed, reversed: reversed, location: location)
             recordScrollSample(delta)
         case .ended:
@@ -325,7 +346,11 @@ final class EventPoster {
             wheel2: x,
             wheel3: 0
         ) else { return }
-        event.location = CGPoint(x: (location ?? momentumLocation).x, y: (location ?? momentumLocation).y)
+        // Momentum must follow the current pointer, not the last touch point.
+        // Otherwise a physical mouse and the remaining inertia fight over the
+        // absolute event location until momentum decays.
+        let eventLocation = location ?? cursorLocation()
+        event.location = CGPoint(x: eventLocation.x, y: eventLocation.y)
         event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         if let phase, let field = CGEventField(rawValue: 99) {
             let value: Int64 = phase == .began ? 1 : (phase == .changed ? 2 : 4)
@@ -380,8 +405,7 @@ final class EventPoster {
             delta: delta,
             baseGain: momentumGain,
             momentumPhase: momentumStarted ? 1 : 2,
-            reversed: momentumReversed,
-            location: momentumLocation
+            reversed: momentumReversed
         )
         momentumStarted = false
         let damping = exp(-interval / 0.42)
@@ -392,8 +416,7 @@ final class EventPoster {
                 delta: .zero,
                 baseGain: momentumGain,
                 momentumPhase: 3,
-                reversed: momentumReversed,
-                location: momentumLocation
+                reversed: momentumReversed
             )
             cancelMomentum()
         }

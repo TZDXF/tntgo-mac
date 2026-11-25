@@ -142,14 +142,19 @@ final class AppModel: ObservableObject {
     @Published private(set) var eventPostingGranted = false
     @Published private(set) var displays: [DisplayInfo] = []
     @Published private(set) var loginItemEnabled = false
-    @Published private(set) var batteryPercentage: Int?
+    @Published private(set) var batteryStatus: BatteryStatus?
     @Published private(set) var batteryConnected = false
+    @Published private(set) var nativeTouchState: NativeTouchDriverManager.State = .inactive
+    @Published private(set) var nativeTouchActive = false
     @Published var lastError: String?
 
     private let defaults = UserDefaults.standard
     private let permissions = PermissionManager()
     private let hid = HIDController()
     private let battery = BatteryMonitor()
+    private let nativeDriver = NativeTouchDriverManager()
+    private let nativePointerVisibility = PointerVisibilityController(
+        scope: "native", enableBackgroundCursorChanges: true)
     private let poster = EventPoster()
     private let pointerActivityMonitor = PointerActivityMonitor()
     private let mapper = DisplayMapper()
@@ -161,6 +166,7 @@ final class AppModel: ObservableObject {
     private var isApplyingAutoKeyboard = false
     private var autoKeyboardHideSuppression = false
     private var touchEngine = TouchGestureEngine()
+    private var nativeEdgeGesture = NativeTouchEdgeGestureTracker()
     private var trackpadEngine = TrackpadGestureEngine()
     private var touchDragDecision: Bool?
     private var touchOffset = InputPoint.zero
@@ -169,7 +175,39 @@ final class AppModel: ObservableObject {
     /// other contact is ignored so a second finger cannot interleave with a
     /// panel drag or key press.
     private var virtualTouch: (id: UInt8, panel: VirtualPanelKind)?
+    /// Set by the native touch pipeline (a Dock-reveal edge gesture or a
+    /// suppressed contact): the remaining reports of that contact are ignored
+    /// until it lifts, so a gesture is not reinterpreted as a drag.
+    private var touchSuppressedUntilRelease = false
     private var refreshTimer: Timer?
+
+    var batteryPercentage: Int? { batteryStatus?.percentage }
+
+    var batteryStateText: String {
+        guard batteryConnected else { return "未连接" }
+        guard let status = batteryStatus else { return "读取中…" }
+        switch status.chargingState {
+        case .charging: return "正在充电"
+        case .discharging: return "正在放电"
+        case .notCharging: return "未充电"
+        }
+    }
+
+    var batterySymbolName: String {
+        guard let status = batteryStatus else { return "battery.0" }
+        if status.chargingState == .charging { return "battery.100.bolt" }
+        switch status.percentage {
+        case 0...25: return "battery.25"
+        case 26...50: return "battery.50"
+        case 51...75: return "battery.75"
+        default: return "battery.100"
+        }
+    }
+
+    var nativeTouchStatusText: String { nativeDriver.statusText }
+    var nativeTouchDetailText: String { nativeDriver.detailText }
+    var nativeTouchBusy: Bool { nativeDriver.isBusy }
+    var nativeTouchCanRequest: Bool { nativeDriver.canRequestActivation }
 
     init() {
         let storedAutoKeyboard = defaults.object(forKey: "autoKeyboardEnabled") as? Bool ?? false
@@ -267,12 +305,21 @@ final class AppModel: ObservableObject {
         }
         hid.onChange = { [weak self] in self?.refreshDeviceState() }
         hid.onError = { [weak self] error in self?.lastError = error }
-        pointerActivityMonitor.onPointerActivity = { [weak self] in
-            self?.poster.externalPointerActivity()
+        nativeTouchState = nativeDriver.state
+        nativeTouchActive = nativeDriver.isActive
+        nativeDriver.onChange = { [weak self] state in
+            guard let self else { return }
+            self.nativeTouchState = state
+            self.nativeTouchActive = self.nativeDriver.isActive
+            self.resetTouch()
+            self.refreshDeviceState()
         }
-        battery.onUpdate = { [weak self] percentage, connected in
+        pointerActivityMonitor.onPointerActivity = { [weak self] kind in
+            self?.handleExternalPointerActivity(kind: kind)
+        }
+        battery.onUpdate = { [weak self] status, connected in
             Task { @MainActor in
-                self?.batteryPercentage = percentage
+                self?.batteryStatus = status
                 self?.batteryConnected = connected
             }
         }
@@ -308,6 +355,7 @@ final class AppModel: ObservableObject {
         eventPostingGranted = permissions.eventPostingGranted
         if inputMonitoringGranted { pointerActivityMonitor.start() }
         loginItemEnabled = SMAppService.mainApp.status == .enabled
+        nativeDriver.refresh()
         media.refresh()
         virtual.clampToVisibleBounds()
         refreshDeviceState()
@@ -346,11 +394,15 @@ final class AppModel: ObservableObject {
         resetTrackpad()
     }
 
+    func setNativeTouchEnabled(_ enabled: Bool) {
+        nativeDriver.setEnabled(enabled)
+    }
+
     private func refreshDeviceState() {
         let wasTouchActive = touchActive
         let wasTrackpadActive = trackpadActive
-        touchConnected = hid.isConnected(.touchScreen)
-        touchActive = hid.isActive(.touchScreen)
+        touchConnected = nativeTouchActive || hid.isConnected(.touchScreen)
+        touchActive = nativeTouchActive || hid.isActive(.touchScreen)
         trackpadConnected = hid.isConnected(.touchpad)
         trackpadActive = hid.isActive(.touchpad)
         if wasTouchActive && !touchActive { resetTouch() }
@@ -359,11 +411,18 @@ final class AppModel: ObservableObject {
     }
 
     private func resetTouch() {
+        // Both owners are released, in this order: end the panel contact first
+        // (it posts its own release), then hand the pointer back to the system
+        // and clear the native edge-gesture state, so the native pipeline never
+        // inherits a cursor the panel was still hiding.
         endVirtualTouch()
+        nativePointerVisibility.restore()
+        nativeEdgeGesture.reset()
         touchEngine.reset()
         touchDragDecision = nil
         touchOffset = .zero
         touchInProgress = false
+        touchSuppressedUntilRelease = false
         poster.releaseAll()
     }
 
@@ -376,6 +435,25 @@ final class AppModel: ObservableObject {
     private func resetTrackpad() {
         trackpadEngine.reset()
         poster.releaseAll()
+    }
+
+    private func handleExternalPointerActivity(kind: PointerActivityKind) {
+        if nativeTouchActive {
+            if kind == .movement {
+                nativePointerVisibility.pointerDeviceUsed()
+            }
+            return
+        }
+        if touchInProgress {
+            // Do not let the old touch session emit a delayed tap or drag-ended
+            // event at its stale absolute coordinates after the mouse takes over.
+            touchSuppressedUntilRelease = true
+            touchEngine.reset()
+            touchDragDecision = nil
+            touchOffset = .zero
+            touchInProgress = false
+        }
+        poster.externalPointerActivity()
     }
 
     private func handleReport(kind: HIDController.InterfaceKind, reportID: UInt32, report: UnsafePointer<UInt8>, length: Int) {
@@ -394,7 +472,20 @@ final class AppModel: ObservableObject {
             guard let base = buffer.baseAddress else { return }
             switch kind {
             case .touchScreen:
-                guard touchEnabled, let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
+                guard let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
+                if nativeTouchActive {
+                    let activeContacts = touch.contacts.filter(\.isActive)
+                    if nativeEdgeGesture.process(contacts: activeContacts) {
+                        poster.revealDock(in: mapper.targetDisplay?.bounds ?? CGDisplayBounds(CGMainDisplayID()))
+                    }
+                    if !activeContacts.isEmpty {
+                        nativePointerVisibility.touchBeganOrContinued(pointerDeviceCanOverride: false)
+                    } else {
+                        nativePointerVisibility.touchEnded(restorePointer: false)
+                    }
+                    return
+                }
+                guard touchEnabled else { return }
                 let rawContacts = touch.contacts.filter(\.isActive).compactMap { contact -> (id: UInt8, point: InputPoint)? in
                     guard let point = mapper.point(for: contact) else { return nil }
                     return (contact.id, point)
@@ -403,6 +494,10 @@ final class AppModel: ObservableObject {
                 // A floating panel owns the whole touch stream while a finger is
                 // on it: moving that one contact drives the panel, and every other
                 // contact is dropped so a stray finger cannot type or drag too.
+                // Panel ownership is checked before the native suppression flag:
+                // a panel contact never starts a native gesture, so the flag is
+                // never set while one is active, and checking it first would only
+                // let a stale flag swallow a panel drag.
                 if let owned = virtualTouch {
                     if let contact = rawContacts.first(where: { $0.id == owned.id }) {
                         virtual.continueTouch(id: owned.id, at: contact.point)
@@ -410,6 +505,14 @@ final class AppModel: ObservableObject {
                         // The owning finger lifted or was lost: release the panel
                         // and return the touch pipeline to a clean state.
                         resetTouch()
+                    }
+                    return
+                }
+
+                if touchSuppressedUntilRelease {
+                    if rawContacts.isEmpty {
+                        touchSuppressedUntilRelease = false
+                        poster.touchEnded()
                     }
                     return
                 }
@@ -461,8 +564,16 @@ final class AppModel: ObservableObject {
                 guard trackpadEnabled else { return }
                 if id == TouchpadReport.reportID, let pad = TouchpadReport(bytes: base, count: buffer.count) {
                     let actions = trackpadEngine.process(report: pad, timestamp: ProcessInfo.processInfo.systemUptime)
-                    for action in actions { poster.post(action) }
+                    for action in actions {
+                        if nativeTouchActive, case .relativeMove(let delta) = action, delta != .zero {
+                            nativePointerVisibility.pointerDeviceUsed()
+                        }
+                        poster.post(action)
+                    }
                 } else if id == RelativeMouseReport.reportID, let mouse = RelativeMouseReport(bytes: base, count: buffer.count) {
+                    if nativeTouchActive && (mouse.deltaX != 0 || mouse.deltaY != 0) {
+                        nativePointerVisibility.pointerDeviceUsed()
+                    }
                     poster.post(mouse: mouse)
                 }
             }
