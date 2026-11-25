@@ -473,7 +473,46 @@ final class AppModel: ObservableObject {
             switch kind {
             case .touchScreen:
                 guard let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
-                if nativeTouchActive {
+                // Routing is decided from pure logic in `TNTCore.TouchRouting`: the
+                // panel hit test, the native driver branch and the compat
+                // suppression flag all compete for this report, and the order
+                // between them is the thing that matters. Two rules come out of
+                // it that a reader would not guess from the code below:
+                //
+                // 1. A contact that lands on a visible panel owns the whole
+                //    stream, and the owning frame must run **no** native side
+                //    effect at all. The auto-shown keyboard's bottom row sits in
+                //    the Dock reveal band on the device's own 1080×720 screen,
+                //    so feeding that contact to the native edge tracker drags the
+                //    Dock out instead of moving the panel.
+                // 2. `touchEnabled` is checked before the native branch: turning
+                //    the touchscreen feature off must silence revealDock even
+                //    while a native driver is still active.
+                let rawContacts = touch.contacts.filter(\.isActive).compactMap { contact -> TouchRouting.Contact? in
+                    guard let point = mapper.point(for: contact) else { return nil }
+                    return TouchRouting.Contact(id: contact.id, point: point)
+                }
+                let routed = TouchRouting.decide(
+                    contacts: rawContacts,
+                    panels: virtual.panelFrames,
+                    touchEnabled: touchEnabled,
+                    nativeTouchActive: nativeTouchActive,
+                    pipelineInProgress: touchInProgress,
+                    state: TouchRouting.State(
+                        owner: virtualTouch.map { .panel(id: $0.id, panel: $0.panel) } ?? .none,
+                        suppressedUntilRelease: touchSuppressedUntilRelease
+                    )
+                )
+                switch routed.state.owner {
+                case .none: virtualTouch = nil
+                case .panel(let id, let panel): virtualTouch = (id, panel)
+                }
+                touchSuppressedUntilRelease = routed.state.suppressedUntilRelease
+
+                switch routed.decision {
+                case .ignored:
+                    return
+                case .native:
                     let activeContacts = touch.contacts.filter(\.isActive)
                     if nativeEdgeGesture.process(contacts: activeContacts) {
                         poster.revealDock(in: mapper.targetDisplay?.bounds ?? CGDisplayBounds(CGMainDisplayID()))
@@ -484,37 +523,37 @@ final class AppModel: ObservableObject {
                         nativePointerVisibility.touchEnded(restorePointer: false)
                     }
                     return
-                }
-                guard touchEnabled else { return }
-                let rawContacts = touch.contacts.filter(\.isActive).compactMap { contact -> (id: UInt8, point: InputPoint)? in
-                    guard let point = mapper.point(for: contact) else { return nil }
-                    return (contact.id, point)
-                }
-
-                // A floating panel owns the whole touch stream while a finger is
-                // on it: moving that one contact drives the panel, and every other
-                // contact is dropped so a stray finger cannot type or drag too.
-                // Panel ownership is checked before the native suppression flag:
-                // a panel contact never starts a native gesture, so the flag is
-                // never set while one is active, and checking it first would only
-                // let a stale flag swallow a panel drag.
-                if let owned = virtualTouch {
-                    if let contact = rawContacts.first(where: { $0.id == owned.id }) {
-                        virtual.continueTouch(id: owned.id, at: contact.point)
-                    } else {
-                        // The owning finger lifted or was lost: release the panel
-                        // and return the touch pipeline to a clean state.
-                        resetTouch()
-                    }
+                case .panelContinue(let id):
+                    guard let contact = rawContacts.first(where: { $0.id == id }) else { return }
+                    virtual.continueTouch(id: id, at: contact.point)
                     return
-                }
-
-                if touchSuppressedUntilRelease {
-                    if rawContacts.isEmpty {
-                        touchSuppressedUntilRelease = false
-                        poster.touchEnded()
-                    }
+                case .panelBegin(let id, let panel):
+                    // Anything the touch pipeline already started (a direct drag,
+                    // a pan, inertia) must end before the panel takes over,
+                    // otherwise it would be left hanging.
+                    poster.releaseAll()
+                    touchEngine.reset()
+                    touchDragDecision = nil
+                    touchOffset = .zero
+                    virtual.beginTouch(id: id, panel: panel, at: rawContacts.first(where: { $0.id == id })?.point ?? .zero)
                     return
+                case .panelRelease(let id):
+                    // Directed cleanup only: end the panel contact and stop
+                    // owning the stream. `virtualTouch` is already cleared above
+                    // from the routed state, so this ends the panel side directly.
+                    // Deliberately NOT `resetTouch()`, which would also restore the
+                    // native pointer and reset the edge tracker — state this panel
+                    // contact never touched — and could suppress the next frame on
+                    // the compat path.
+                    virtual.endTouch(id: id)
+                    return
+                case .suppressed:
+                    return
+                case .suppressedRelease:
+                    poster.touchEnded()
+                    return
+                case .pipeline:
+                    break
                 }
 
                 if rawContacts.isEmpty {
@@ -525,23 +564,6 @@ final class AppModel: ObservableObject {
                     touchOffset = .zero
                     touchInProgress = false
                 } else {
-                    // Panel ownership is decided once, on the report that starts
-                    // the contact. A finger that begins elsewhere and slides onto
-                    // a panel keeps driving the app underneath, exactly like a
-                    // real overlay would not be touched by accident.
-                    if !touchInProgress, rawContacts.count == 1, let first = rawContacts.first,
-                       let panel = virtual.panel(at: first.point) {
-                        virtualTouch = (first.id, panel)
-                        // Anything the touch pipeline already started (a direct
-                        // drag, a pan, inertia) must end before the panel takes
-                        // over, otherwise it would be left hanging.
-                        poster.releaseAll()
-                        touchEngine.reset()
-                        touchDragDecision = nil
-                        touchOffset = .zero
-                        virtual.beginTouch(id: first.id, panel: panel, at: first.point)
-                        return
-                    }
                     poster.touchBeganOrContinued()
                     if !touchInProgress {
                         touchInProgress = true
