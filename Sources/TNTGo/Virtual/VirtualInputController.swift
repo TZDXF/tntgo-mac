@@ -73,10 +73,6 @@ final class VirtualInputController {
     func setKeyboardVisible(_ visible: Bool, frame: CGRect?) {
         if visible, let frame {
             pendingKeyboardFrame = frame
-        } else if visible {
-            // Shown without a solver frame: this is the user opening it, so the
-            // frame it opens at (stored or default) is theirs to keep.
-            keyboardFrameIsAutoPlaced = false
         }
         guard visible != keyboardVisible else {
             if visible, frame != nil { applyPendingKeyboardFrame() }
@@ -84,6 +80,14 @@ final class VirtualInputController {
         }
         keyboardVisible = visible
         if visible {
+            if frame == nil {
+                // Shown without a solver frame: this is the user opening it, so
+                // the frame it opens at is theirs. A leftover auto-shrunk frame
+                // is NOT their size: read their own stored frame (or the
+                // default) right now, in case it changed since the auto show.
+                dropAutoPlacedKeyboardFrame()
+                keyboardFrameIsAutoPlaced = false
+            }
             makeKeyboardWindow()
             applyPendingKeyboardFrame()
             keyboardWindow?.show()
@@ -91,8 +95,24 @@ final class VirtualInputController {
         } else {
             endActiveTouch()
             keyboardWindow?.hide()
+            // Keep the flag: the frame still in the window is the solver's. The
+            // next show decides — a solver placement overwrites it and re-marks,
+            // a manual open (frame == nil) drops it and reads the user's own
+            // stored frame at that moment (which may have changed since).
         }
         saveVisibility()
+    }
+
+    /// Throws away a solver-placed frame: the panel goes back to the user's own
+    /// stored size/position (or the default), and the flag is cleared so a later
+    /// manual show cannot inherit an auto-shrunk size.
+    private func dropAutoPlacedKeyboardFrame() {
+        guard keyboardFrameIsAutoPlaced else { return }
+        keyboardFrameIsAutoPlaced = false
+        // The window may not exist yet on the first show after launch; in that
+        // case `makeKeyboardWindow` reads the same stored frame itself.
+        guard let window = keyboardWindow else { return }
+        window.setFrame(storedFrame(for: .keyboard) ?? defaultFrame(for: .keyboard))
     }
 
     /// Position the keyboard is asked to occupy the next time it is shown.
@@ -140,6 +160,11 @@ final class VirtualInputController {
         endActiveTouch()
         trackpadWindow?.hide()
         keyboardWindow?.hide()
+        // Leaving the panels hidden on shutdown/touch-off: put the keyboard back
+        // to the user's own frame so the next session cannot inherit a
+        // solver-shrunk one (the window survives, so clearing the flag alone
+        // would leave the shrunk frame on screen next time).
+        dropAutoPlacedKeyboardFrame()
     }
 
     // MARK: - Hit testing

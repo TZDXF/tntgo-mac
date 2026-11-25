@@ -339,6 +339,21 @@ final class AutoKeyboardTests: XCTestCase {
         XCTAssertEqual(restored.size, oversized.size, "the size is the user's; only the origin is pulled in")
     }
 
+    func testRestoreFitsAShrunkenDisplayAfterAMonitorIsUnplugged() {
+        // Display shrinks from 1080×720 to 1080×600: a frame that used to fit
+        // must be pulled up, not left hanging below the new bottom edge.
+        let smaller = CGRect(x: 0, y: 0, width: 1080, height: 600)
+        let restored = VirtualPanelResize.sanitizedForRestore(
+            frame: CGRect(x: 300, y: 400, width: 520, height: 260),
+            minimumSize: keyboardMinimumSize,
+            visibleBounds: smaller
+        )
+        XCTAssertEqual(restored.minY, 340, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(restored.maxY, smaller.maxY)
+        XCTAssertTrue(smaller.contains(restored))
+        XCTAssertTrue(bottomRowIsFullyVisible(in: restored))
+    }
+
     func testRestoreWithoutUsableBoundsLeavesTheFrameAlone() {
         let frame = CGRect(x: 0, y: 0, width: 520, height: 260)
         XCTAssertEqual(
