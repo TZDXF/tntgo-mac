@@ -192,6 +192,12 @@ struct SettingsView: View {
                     detail: "仅在键盘是自动弹出的情况下生效；手动打开的键盘不会被自动隐藏",
                     isOn: $model.autoKeyboardHideOnFocusLoss
                 )
+                Divider()
+                settingsToggle(
+                    "忽略外接键盘检查",
+                    detail: "接收器还在、实体键盘已关机时，系统仍会认为有键盘。打开后自动弹出不再被该检查拦住（内置键盘本来就不计入）",
+                    isOn: $model.autoKeyboardIgnoresExternalKeyboards
+                )
                 if let status = model.autoKeyboardStatus {
                     Divider()
                     Text(status)
@@ -201,7 +207,7 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Divider()
-                Text("检测焦点只读控件的角色与位置，不读取输入内容。需要辅助功能权限；检测到外接实体键盘时不会自动弹出（内置键盘不计入）。")
+                Text("检测焦点只读控件的角色与位置，不读取输入内容。需要辅助功能权限；检测到外接实体键盘时默认不自动弹出，可在上面打开「忽略外接键盘检查」。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineSpacing(2)

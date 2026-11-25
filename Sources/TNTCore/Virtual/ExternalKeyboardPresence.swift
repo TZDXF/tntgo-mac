@@ -52,7 +52,15 @@ public enum ExternalKeyboardPresence {
     static let tntGoProductName = "smartisan tnt go"
 
     public static func hasExternalKeyboard(_ devices: [KeyboardDeviceInfo]) -> Bool {
-        devices.contains { device in
+        !blockingDevices(devices).isEmpty
+    }
+
+    /// The devices that made the check fail, in enumeration order. The status
+    /// message names them so the user can judge whether ignoring the check is
+    /// safe — a receiver whose keyboard is switched off looks exactly like a
+    /// keyboard in use to the system, and only the user knows which it is.
+    public static func blockingDevices(_ devices: [KeyboardDeviceInfo]) -> [KeyboardDeviceInfo] {
+        devices.filter { device in
             guard !device.isTNTGoInterface else { return false }
             guard !device.isBuiltInKeyboard else { return false }
             if device.product.lowercased().contains(tntGoProductName) { return false }

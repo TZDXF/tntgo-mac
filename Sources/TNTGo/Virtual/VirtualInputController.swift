@@ -95,8 +95,11 @@ final class VirtualInputController {
         pendingKeyboardFrame = nil
         guard let window = keyboardWindow else { return }
         // Keep the fixed aspect ratio: the placement decided the height, the
-        // width must follow it or the key grid would distort.
-        let height = max(VirtualKeyboardLayout.minimumHeight, frame.height)
+        // width must follow it or the key grid would distort. The height is NOT
+        // clamped back up to `minimumHeight`: the auto-placement deliberately
+        // shrinks below the manual minimum to keep clear of the focused field,
+        // and re-clamping here would undo that and cover the caret again.
+        let height = max(AutoKeyboardPlacement.shrinkFloorHeight, frame.height)
         window.setFrame(CGRect(
             x: frame.minX,
             y: frame.minY,

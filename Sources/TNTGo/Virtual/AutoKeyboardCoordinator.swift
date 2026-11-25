@@ -29,6 +29,19 @@ final class AutoKeyboardCoordinator {
     var hidesOnFocusLoss = false {
         didSet { trigger.hidesOnFocusLoss = hidesOnFocusLoss }
     }
+    /// User override for the "a physical keyboard is attached" check: a receiver
+    /// whose keyboard is switched off is indistinguishable from one in use, so
+    /// the user gets the last word. Persisted by the caller and applied
+    /// immediately (the next probe re-reads it).
+    var ignoresExternalKeyboards = false {
+        didSet {
+            guard ignoresExternalKeyboards != oldValue else { return }
+            // Re-evaluate now, not on the next tick, so toggling the switch
+            // visibly takes effect.
+            lastExternalKeyboardCheck = .distantPast
+            probeOnce()
+        }
+    }
 
     /// Called when the keyboard must appear, with the frame to place it at.
     var onShow: (CGRect) -> Void = { _ in }
@@ -49,7 +62,7 @@ final class AutoKeyboardCoordinator {
     private var timer: Timer?
     private var isProbeInFlight = false
     private var lastExternalKeyboardCheck: Date = .distantPast
-    private var hasExternalKeyboard = false
+    private var blockingKeyboards: [KeyboardDeviceInfo] = []
 
     /// Result of the last probe, for settings diagnostics.
     private(set) var lastStatus: String?
@@ -122,7 +135,7 @@ final class AutoKeyboardCoordinator {
             return
         }
         guard externalKeyboardAbsent() else {
-            setStatus("检测到外接实体键盘，自动弹出不生效（内置键盘不计入，可在设置中忽略此检查）。")
+            setStatus(AutoKeyboardStatus.suppressedMessage(devices: blockingKeyboards))
             return
         }
         isProbeInFlight = true
@@ -138,42 +151,47 @@ final class AutoKeyboardCoordinator {
 
     private func handle(_ focus: AutoKeyboardFocus) {
         let decision = trigger.noteFocus(focus)
-        switch decision {
-        case .show:
-            let placement = AutoKeyboardPlacement.solve(
+        // The decision is taken before the trigger's bookkeeping settles, so
+        // snapshot the two flags it just produced.
+        let autoShown = trigger.autoShown
+        let suppressed = trigger.isSuppressed
+
+        let placement: AutoKeyboardPlacement?
+        if decision == .show {
+            let placementResult = AutoKeyboardPlacement.solve(
                 fieldFrame: focus.fieldFrame,
                 keyboardSize: keyboardSize(),
                 displayBounds: focus.displayBounds ?? fallbackDisplay()
             )
-            onShow(placement.frame)
-            setStatus(
-                focus.fieldFrame == nil
-                    ? "已聚焦文本输入框（未取到输入框位置），键盘放在屏幕底部。"
-                    : "已聚焦文本输入框，键盘显示在输入框\(placement.side == .below ? "下方" : "上方")。"
-            )
-        case .hide:
-            onHide()
-            setStatus("焦点已移出文本输入框，虚拟键盘已隐藏。")
-        case .none:
-            if focus.isTextInput {
-                setStatus("已聚焦文本输入框，但键盘被手动关闭，本次聚焦不再自动弹出。")
-            } else if trigger.isSuppressed {
-                setStatus("已聚焦文本输入框，但键盘被手动关闭，本次聚焦不再自动弹出。")
-            } else {
-                setStatus("当前聚焦的不是文本输入框。")
-            }
+            onShow(placementResult.frame)
+            placement = placementResult
+        } else {
+            placement = nil
+            if decision == .hide { onHide() }
         }
+
+        // The wording follows what actually happened: "already shown" is not
+        // "hidden by hand".
+        let reason = AutoKeyboardStatus.reason(
+            decision: decision,
+            focus: focus,
+            autoShown: autoShown,
+            isSuppressed: suppressed,
+            placement: placement
+        )
+        setStatus(AutoKeyboardStatus.message(for: reason))
     }
 
     /// Cheap IORegistry scan, cached for a second: enumerating services on every
     /// tick would be wasteful and the device set rarely changes.
     private func externalKeyboardAbsent() -> Bool {
+        guard !ignoresExternalKeyboards else { return true }
         let now = Date()
         if now.timeIntervalSince(lastExternalKeyboardCheck) > 1 {
             lastExternalKeyboardCheck = now
-            hasExternalKeyboard = ExternalKeyboardMonitor.hasExternalKeyboard()
+            blockingKeyboards = ExternalKeyboardMonitor.blockingDevices()
         }
-        return !hasExternalKeyboard
+        return blockingKeyboards.isEmpty
     }
 
     private func setStatus(_ status: String?) {

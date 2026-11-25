@@ -5,10 +5,13 @@ import CoreGraphics
 ///
 /// Rules, in order:
 /// 1. prefer directly *below* the field, horizontally centred on it;
-/// 2. if the below slot does not fit inside the field's display, use *above*;
-/// 3. if neither fits, take the side with more room and clamp into the display
-///    anyway - the panel must never end up half off-screen;
-/// 4. if the chosen side would cover the field, move to the free side.
+/// 2. if the below slot cannot hold the full keyboard, use *above*;
+/// 3. if neither side can hold the full keyboard, **shrink the height** (the
+///    width follows the fixed aspect ratio, so keys stay square) until it fits
+///    beside the field without covering it — never below `minimumHeight`;
+/// 4. only if even the minimum height cannot fit (a field filling the display)
+///    is the overlap accepted, and `overlapsField` records it so the UI can
+///    explain why the caret is covered instead of hiding it silently.
 ///
 /// All frames are Quartz global coordinates (y down), the space the touch
 /// mapper and `CGEvent.location` use.
@@ -17,6 +20,12 @@ public struct AutoKeyboardPlacement: Equatable, Sendable {
     public static let gap: CGFloat = 10
     /// Clearance kept between the keyboard and the display edge.
     public static let margin: CGFloat = 8
+    /// Hard floor for the shrink step, independent of the panel's manual
+    /// minimum (`VirtualKeyboardLayout.minimumHeight`). Covering the caret is
+    /// worse than a slightly smaller keyboard, and on a 1080×720 screen a 260 pt
+    /// panel does not fit beside a centred 180 pt field at all. 180 pt still
+    /// leaves ~38 pt tall keys at the panel's 2:1 aspect ratio.
+    public static let shrinkFloorHeight: CGFloat = 180
 
     public enum Side: Equatable, Sendable {
         case below
@@ -26,11 +35,25 @@ public struct AutoKeyboardPlacement: Equatable, Sendable {
     public let frame: CGRect
     public let side: Side
     public let displayBounds: CGRect
+    /// The keyboard had to be made shorter than requested to stay clear of the
+    /// focused field.
+    public let isShrunk: Bool
+    /// Even at `minimumHeight` no side had room, so the keyboard covers part of
+    /// the field.
+    public let overlapsField: Bool
 
-    public init(frame: CGRect, side: Side, displayBounds: CGRect) {
+    public init(
+        frame: CGRect,
+        side: Side,
+        displayBounds: CGRect,
+        isShrunk: Bool = false,
+        overlapsField: Bool = false
+    ) {
         self.frame = frame
         self.side = side
         self.displayBounds = displayBounds
+        self.isShrunk = isShrunk
+        self.overlapsField = overlapsField
     }
 
     /// Solves the placement. `fieldFrame` is the focused input's frame; pass
@@ -40,9 +63,12 @@ public struct AutoKeyboardPlacement: Equatable, Sendable {
         fieldFrame: CGRect?,
         keyboardSize: CGSize,
         displayBounds: CGRect,
+        minimumHeight: CGFloat = VirtualKeyboardLayout.minimumHeight,
         gap: CGFloat = AutoKeyboardPlacement.gap,
         margin: CGFloat = AutoKeyboardPlacement.margin
     ) -> AutoKeyboardPlacement {
+        let aspect = keyboardSize.height > 0 ? keyboardSize.width / keyboardSize.height : 0
+
         guard !displayBounds.isNull, !displayBounds.isEmpty else {
             return AutoKeyboardPlacement(
                 frame: CGRect(origin: .zero, size: keyboardSize),
@@ -52,53 +78,91 @@ public struct AutoKeyboardPlacement: Equatable, Sendable {
         }
 
         let usable = displayBounds.insetBy(dx: margin, dy: margin)
-        let width = min(keyboardSize.width, max(0, usable.width))
-        let height = min(keyboardSize.height, max(0, usable.height))
-        let maxY = max(usable.minY, usable.maxY - height)
-        let maxX = max(usable.minX, usable.maxX - width)
+        let fullHeight = min(keyboardSize.height, max(0, usable.height))
+        // The shrink step may go below the panel's own manual minimum, down to
+        // `shrinkFloorHeight`, because a keyboard that covers the caret helps
+        // nobody. It may never exceed the full height.
+        let floor = min(max(min(minimumHeight, shrinkFloorHeight), 0), fullHeight)
 
-        // No field frame: shelf position at the bottom of the display.
+        // Only the field's frame is needed; everything else follows from it.
         guard let fieldFrame, fieldFrame.width > 0, fieldFrame.height > 0 else {
+            let width = min(keyboardSize.width, max(0, usable.width))
             return AutoKeyboardPlacement(
-                frame: CGRect(x: usable.midX - width / 2, y: maxY, width: width, height: height),
+                frame: CGRect(
+                    x: min(max(usable.midX - width / 2, usable.minX), max(usable.minX, usable.maxX - width)),
+                    y: max(usable.minY, usable.maxY - fullHeight),
+                    width: width,
+                    height: fullHeight
+                ),
                 side: .below,
                 displayBounds: displayBounds
             )
         }
 
-        let belowY = fieldFrame.maxY + gap
-        let aboveY = fieldFrame.minY - gap - height
-        let fitsBelow = belowY + height <= usable.maxY
-        let fitsAbove = aboveY >= usable.minY
-
-        let side: Side
-        if fitsBelow {
-            side = .below
-        } else if fitsAbove {
-            side = .above
-        } else {
-            // Neither side fits: pick the roomier one, then clamp.
-            side = (usable.maxY - fieldFrame.maxY) >= (fieldFrame.minY - usable.minY) ? .below : .above
+        /// Builds the frame for one side at a given height.
+        func layout(side: Side, height: CGFloat) -> CGRect {
+            let width = aspect > 0
+                ? min(height * aspect, usable.width)
+                : min(keyboardSize.width, usable.width)
+            let x = min(
+                max(fieldFrame.midX - width / 2, usable.minX),
+                max(usable.minX, usable.maxX - width)
+            )
+            let proposedY = side == .below
+                ? fieldFrame.maxY + gap
+                : fieldFrame.minY - gap - height
+            let y = min(max(proposedY, usable.minY), max(usable.minY, usable.maxY - height))
+            return CGRect(x: x, y: y, width: width, height: height)
         }
 
-        let x = min(max(fieldFrame.midX - width / 2, usable.minX), maxX)
-        let y = min(max(side == .below ? belowY : aboveY, usable.minY), maxY)
-        let frame = CGRect(x: x, y: y, width: width, height: height)
+        /// Vertical room on a side for a keyboard of the given height.
+        func room(_ side: Side, _ height: CGFloat) -> CGFloat {
+            side == .below
+                ? usable.maxY - (fieldFrame.maxY + gap)
+                : (fieldFrame.minY - gap) - usable.minY
+        }
 
-        // A keyboard covering the field it serves is useless: switch sides if
-        // the other side can hold it without overlapping.
-        if frame.intersects(fieldFrame) {
-            let otherY = min(max(side == .below ? aboveY : belowY, usable.minY), maxY)
-            let other = CGRect(x: x, y: otherY, width: width, height: height)
-            if !other.intersects(fieldFrame) {
-                return AutoKeyboardPlacement(
-                    frame: other,
-                    side: side == .below ? .above : .below,
-                    displayBounds: displayBounds
-                )
+        for side in [Side.below, .above] {
+            guard room(side, fullHeight) >= fullHeight else { continue }
+            let frame = layout(side: side, height: fullHeight)
+            if !frame.intersects(fieldFrame), usable.contains(frame) {
+                return AutoKeyboardPlacement(frame: frame, side: side, displayBounds: displayBounds)
             }
         }
-        return AutoKeyboardPlacement(frame: frame, side: side, displayBounds: displayBounds)
+
+        // Shrink: the roomier side first, then the other. Available room caps
+        // the height; `floor` is the floor, and a fit at either the
+        // capped or the minimum height is accepted.
+        let roomier: Side = room(.below, fullHeight) >= room(.above, fullHeight) ? .below : .above
+        for side in [roomier, roomier == .below ? Side.above : .below] {
+            let available = room(side, fullHeight)
+            guard available >= floor else { continue }
+            let capped = min(fullHeight, available)
+            var heights = [capped]
+            if floor < capped { heights.append(floor) }
+            for height in heights where height >= floor {
+                let frame = layout(side: side, height: height)
+                if !frame.intersects(fieldFrame), usable.contains(frame) {
+                    return AutoKeyboardPlacement(
+                        frame: frame,
+                        side: side,
+                        displayBounds: displayBounds,
+                        isShrunk: height < fullHeight
+                    )
+                }
+            }
+        }
+
+        // Truly no room: the minimum keyboard on the roomier side, overlap
+        // recorded rather than hidden.
+        let fallback = layout(side: roomier, height: floor)
+        return AutoKeyboardPlacement(
+            frame: fallback,
+            side: roomier,
+            displayBounds: displayBounds,
+            isShrunk: floor < fullHeight,
+            overlapsField: fallback.intersects(fieldFrame)
+        )
     }
 
     /// Which display a frame belongs to: the one with the largest overlap, or

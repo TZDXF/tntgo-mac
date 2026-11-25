@@ -180,6 +180,11 @@ enum ExternalKeyboardMonitor {
         ExternalKeyboardPresence.hasExternalKeyboard(devices())
     }
 
+    /// The devices that make the check fail, named for the status message.
+    static func blockingDevices() -> [KeyboardDeviceInfo] {
+        ExternalKeyboardPresence.blockingDevices(devices())
+    }
+
     private static func property(_ service: io_service_t, _ key: String) -> Int? {
         IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?
             .takeRetainedValue() as? Int

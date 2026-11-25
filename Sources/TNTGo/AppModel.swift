@@ -122,6 +122,15 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 忽略「有外接实体键盘」检查。接收器还在、键盘已关机是常见状态，系统
+    /// 无法区分，所以把最终决定权交给用户。默认关闭。
+    @Published var autoKeyboardIgnoresExternalKeyboards: Bool {
+        didSet {
+            defaults.set(autoKeyboardIgnoresExternalKeyboards, forKey: "autoKeyboardIgnoresExternalKeyboards")
+            autoKeyboard.ignoresExternalKeyboards = autoKeyboardIgnoresExternalKeyboards
+        }
+    }
+
     /// 自动弹出当前为何不生效（权限、外接键盘等），显示在设置页。
     @Published private(set) var autoKeyboardStatus: String?
 
@@ -165,8 +174,10 @@ final class AppModel: ObservableObject {
     init() {
         let storedAutoKeyboard = defaults.object(forKey: "autoKeyboardEnabled") as? Bool ?? false
         let storedAutoHide = defaults.bool(forKey: "autoKeyboardHideOnFocusLoss")
+        let storedIgnoreKeyboards = defaults.bool(forKey: "autoKeyboardIgnoresExternalKeyboards")
         autoKeyboardEnabled = storedAutoKeyboard
         autoKeyboardHideOnFocusLoss = storedAutoHide
+        autoKeyboardIgnoresExternalKeyboards = storedIgnoreKeyboards
         touchEnabled = defaults.object(forKey: "touchEnabled") as? Bool ?? true
         trackpadEnabled = defaults.object(forKey: "trackpadEnabled") as? Bool ?? true
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
@@ -237,6 +248,7 @@ final class AppModel: ObservableObject {
         }
         autoKeyboard.isEnabled = autoKeyboardEnabled
         autoKeyboard.hidesOnFocusLoss = autoKeyboardHideOnFocusLoss
+        autoKeyboard.ignoresExternalKeyboards = autoKeyboardIgnoresExternalKeyboards
 
         hid.onReport = { [weak self] kind, reportID, report, length in
             self?.handleReport(kind: kind, reportID: reportID, report: report, length: length)
