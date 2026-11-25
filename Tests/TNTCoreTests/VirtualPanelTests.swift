@@ -303,14 +303,16 @@ final class VirtualPanelTests: XCTestCase {
         mode: VirtualKeyboardMode,
         size: CGSize? = nil,
         isShifted: Bool = false,
-        modifiers: VirtualModifiers = []
+        modifiers: VirtualModifiers = [],
+        lastArmedModifierSide: VirtualModifierSide? = nil
     ) -> VirtualKeyboardLayout {
         let size = size ?? VirtualKeyboardLayout.defaultSize
         return VirtualKeyboardLayout(
             bounds: CGRect(origin: .zero, size: size),
             mode: mode,
             isShifted: isShifted,
-            modifiers: modifiers
+            modifiers: modifiers,
+            lastArmedModifierSide: lastArmedModifierSide
         )
     }
 
@@ -654,6 +656,194 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(letters.keys.first!.frame.height, symbols.keys.first!.frame.height, accuracy: 0.01)
         // Digit keys are the widest targets, never narrower than a letter key.
         XCTAssertGreaterThanOrEqual(numeric.frame(for: .digit(5))!.width, unit)
+    }
+
+    func testSharedKeysKeepOneWidthInEveryLayout() {
+        // `⇧`, `⌫`, `↵`, the space bar and the mode switches exist in all three
+        // layouts; a semantic key must measure the same everywhere or the grid
+        // visibly jumps when the user taps `123`.
+        let layouts = VirtualKeyboardMode.allCases.map { keyboardLayout(mode: $0) }
+
+        func width(_ key: VirtualKey, _ layout: VirtualKeyboardLayout) -> CGFloat? {
+            layout.frame(for: key)?.width
+        }
+
+        let sharedKeys: [VirtualKey] = [
+            .shift, .delete, .space,
+            .modifier(.control, .left), .modifier(.option, .left),
+            .modifier(.command, .left), .modifier(.command, .right),
+            .modifier(.option, .right),
+        ]
+        for key in sharedKeys {
+            let widths = layouts.compactMap { width(key, $0) }
+            XCTAssertEqual(widths.count, 3, "\(key) must exist in all three layouts")
+            guard let first = widths.first else { continue }
+            for other in widths.dropFirst() {
+                XCTAssertEqual(other, first, accuracy: 0.01, "\(key) changes width across layouts")
+            }
+        }
+
+        // `↵` is not on the letters layout's bottom row (it sits at the end of
+        // the home row there), so compare the two pads that do carry it there.
+        let returnWidths = [keyboardLayout(mode: .numeric), keyboardLayout(mode: .symbols)]
+            .compactMap { width(.returnKey, $0) }
+        XCTAssertEqual(returnWidths.count, 2)
+        XCTAssertEqual(returnWidths[0], returnWidths[1], accuracy: 0.01, "↵ changes width across layouts")
+        XCTAssertEqual(
+            returnWidths[0],
+            keyboardLayout(mode: .letters).frame(for: .returnKey)!.width,
+            accuracy: 0.01,
+            "↵ on the pads must match the letters layout's ↵"
+        )
+    }
+
+    func testSharedKeyWidthsMatchTheRealKeyboardProportions() {
+        // ⇧ ≈ 1.6 units, ⌫ ≈ 1.5, ↵ ≈ 1.65 — the proportions agreed for the
+        // real-keyboard layout, expressed as one constant each.
+        let unit = keyboardLayout(mode: .letters).frame(for: .letter("q"))!.width
+        XCTAssertEqual(VirtualKeyboardLayout.SharedKeyWidth.shift * unit, unit * 1.6, accuracy: 0.01)
+        XCTAssertEqual(VirtualKeyboardLayout.SharedKeyWidth.delete, 1.5, accuracy: 0.001)
+        XCTAssertEqual(VirtualKeyboardLayout.SharedKeyWidth.returnKey, 1.65, accuracy: 0.001)
+        let layout = keyboardLayout(mode: .letters)
+        XCTAssertEqual(layout.frame(for: .delete)!.width, unit * 1.5, accuracy: 0.5)
+        XCTAssertEqual(layout.frame(for: .shift)!.width, unit * 1.6, accuracy: 0.5)
+    }
+
+    func testEveryLayoutHasAReachableReturnKey() {
+        // The regression: after switching to `123` or `#+=` there was no ↵ at
+        // all, so the user had to go back to `ABC` to start a new line.
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let frame = layout.frame(for: .returnKey)
+            XCTAssertNotNil(frame, "\(mode) must offer ↵")
+            guard let frame else { continue }
+            XCTAssertEqual(
+                layout.key(at: CGPoint(x: frame.midX, y: frame.midY)),
+                .returnKey,
+                "\(mode)'s ↵ must be hittable at its own centre"
+            )
+            XCTAssertTrue(layout.bounds.contains(frame))
+        }
+        // Both pads put it at the far right of the bottom row, matching the
+        // real keyboard's Enter position.
+        for mode in [VirtualKeyboardMode.numeric, .symbols] {
+            let layout = keyboardLayout(mode: mode)
+            let bottom = rows(layout).last
+            XCTAssertEqual(bottom?.keys.last, .returnKey, "\(mode)'s ↵ belongs at the right end of the bottom row")
+        }
+    }
+
+    func testBottomRowOrderIsTheSameInEveryLayout() {
+        // Mode switches, then `⌃ ⌥ ⌘`, then the space bar, then `⌘ ⌥` — and on
+        // the pads, `↵` last. Learning one layout must carry over to the others.
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            guard let bottom = rows(layout).last else { return XCTFail("\(mode) has no bottom row") }
+            XCTAssertEqual(bottom.keys[0], .mode(mode == .letters ? .numeric : .letters))
+            XCTAssertEqual(bottom.keys[2], .modifier(.control, .left))
+            XCTAssertEqual(bottom.keys[3], .modifier(.option, .left))
+            XCTAssertEqual(bottom.keys[4], .modifier(.command, .left))
+            XCTAssertEqual(bottom.keys[5], .space)
+            XCTAssertEqual(bottom.keys[6], .modifier(.command, .right))
+            XCTAssertEqual(bottom.keys[7], .modifier(.option, .right))
+            // The space bar is still the widest target on the row.
+            if let space = layout.frame(for: .space) {
+                let widest = layout.keys.filter { $0.frame.minY == space.minY }.map(\.frame.width).max() ?? 0
+                XCTAssertEqual(space.width, widest, accuracy: 0.01, "\(mode): the space bar must stay the widest key")
+            }
+        }
+    }
+
+    func testNoLayoutShowsTwoKeysWithTheSameLabel() {
+        // Mirror `⌘`/`⌥` keys are the one intentional pair: they are two
+        // physical keys for one modifier. Every other label must be unique in
+        // both the shifted and the unshifted state, or the user sees two
+        // identical keys and cannot tell them apart.
+        let mirrorLabels: Set<String> = [
+            VirtualModifier.command.symbol, VirtualModifier.option.symbol,
+        ]
+        for mode in VirtualKeyboardMode.allCases {
+            for isShifted in [false, true] {
+                let layout = keyboardLayout(mode: mode, isShifted: isShifted)
+                var byLabel: [String: Int] = [:]
+                for (key, _) in layout.keys {
+                    byLabel[layout.label(for: key), default: 0] += 1
+                }
+                let duplicates = byLabel
+                    .filter { $0.value > 1 && !mirrorLabels.contains($0.key) }
+                    .map(\.key)
+                    .sorted()
+                XCTAssertTrue(
+                    duplicates.isEmpty,
+                    "\(mode) \(isShifted ? "shifted" : "plain") shows duplicate labels: \(duplicates)"
+                )
+            }
+        }
+    }
+
+    func testShiftDoesNotRemapThePadsBecauseTheyAlreadyCarryTheShiftLayer() {
+        // `[` and the dedicated `{` key must not both advertise `{`: the pads
+        // are built from the shifted characters already, so `⇧` there is inert
+        // for character keys.
+        let symbols = keyboardLayout(mode: .symbols, isShifted: true)
+        XCTAssertEqual(symbols.label(for: .symbol("[")), "[")
+        XCTAssertEqual(symbols.label(for: .symbol("{")), "{")
+        let numeric = keyboardLayout(mode: .numeric, isShifted: true)
+        XCTAssertEqual(numeric.label(for: .digit(3)), "3")
+        XCTAssertEqual(numeric.label(for: .symbol("=")), "=")
+
+        var state = VirtualKeyboardState(mode: .symbols, isShifted: true)
+        XCTAssertEqual(state.press(.symbol("[")), .text("["))
+        XCTAssertFalse(state.isShifted, "the press still consumes ⇧")
+        state = VirtualKeyboardState(mode: .numeric, isShifted: true)
+        XCTAssertEqual(state.press(.digit(3)), .text("3"))
+    }
+
+    func testOnlyTheLastArmedModifierKeyLooksPressed() {
+        // macOS treats left/right ⌘ as one modifier, so both keys report the
+        // same armed flag. Only the one the user tapped may look pressed; the
+        // mirror gets a weaker hint.
+        var state = VirtualKeyboardState()
+        XCTAssertNil(state.press(.modifier(.command, .left)))
+        XCTAssertTrue(state.isArmed(VirtualModifiers.command))
+        XCTAssertEqual(state.lastArmedModifierSide, .left)
+
+        let leftArmed = keyboardLayout(
+            mode: .letters,
+            modifiers: state.modifiers,
+            lastArmedModifierSide: state.lastArmedModifierSide
+        )
+        XCTAssertTrue(leftArmed.isHighlighted(.modifier(.command, .left)))
+        XCTAssertFalse(leftArmed.isHighlighted(.modifier(.command, .right)))
+        XCTAssertTrue(leftArmed.isArmedHint(.modifier(.command, .right)))
+
+        // Tapping the mirror key clears the shared flag, exactly like tapping
+        // the same physical key twice.
+        XCTAssertNil(state.press(.modifier(.command, .right)))
+        XCTAssertFalse(state.isArmed(VirtualModifiers.command))
+        XCTAssertNil(state.lastArmedModifierSide)
+
+        // The injection semantics are untouched: either side arms ⌘.
+        XCTAssertNil(state.press(.modifier(.command, .right)))
+        XCTAssertEqual(state.lastArmedModifierSide, .right)
+        var armed = state
+        XCTAssertEqual(armed.press(.letter("c")), .key(VirtualKeyCode.forLetter("c")!, VirtualModifiers.command))
+    }
+
+    func testArmedHintOnlyAppliesToTheOtherSideOfTheSameModifier() {
+        let layout = keyboardLayout(
+            mode: .letters,
+            modifiers: [.command, .option],
+            lastArmedModifierSide: .right
+        )
+        XCTAssertTrue(layout.isHighlighted(.modifier(.command, .right)))
+        XCTAssertTrue(layout.isHighlighted(.modifier(.option, .right)))
+        XCTAssertTrue(layout.isArmedHint(.modifier(.command, .left)))
+        XCTAssertTrue(layout.isArmedHint(.modifier(.option, .left)))
+        XCTAssertFalse(layout.isHighlighted(.modifier(.control, .left)))
+        XCTAssertFalse(layout.isArmedHint(.modifier(.control, .left)))
+        // A modifier that is not armed gets neither highlight nor hint.
+        XCTAssertFalse(layout.isArmedHint(.modifier(.command, .right)))
     }
 
     // MARK: - Keyboard state machine

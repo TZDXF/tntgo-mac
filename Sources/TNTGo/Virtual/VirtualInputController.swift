@@ -71,7 +71,7 @@ final class VirtualInputController {
             pendingKeyboardFrame = frame
         }
         guard visible != keyboardVisible else {
-            if visible, let frame { applyPendingKeyboardFrame() }
+            if visible, frame != nil { applyPendingKeyboardFrame() }
             return
         }
         keyboardVisible = visible
@@ -332,6 +332,7 @@ final class VirtualInputController {
         keyboardView?.mode = keyboardState.mode
         keyboardView?.isShifted = keyboardState.isShifted
         keyboardView?.modifiers = keyboardState.modifiers
+        keyboardView?.lastArmedModifierSide = keyboardState.lastArmedModifierSide
     }
 
     /// State-only keys briefly show as pressed even though no text is typed.
@@ -377,6 +378,7 @@ final class VirtualInputController {
         view.mode = keyboardState.mode
         view.isShifted = keyboardState.isShifted
         view.modifiers = keyboardState.modifiers
+        view.lastArmedModifierSide = keyboardState.lastArmedModifierSide
         let window = VirtualPanelWindow(kind: .keyboard, frame: frame, contentView: view)
         keyboardView = view
         keyboardWindow = window

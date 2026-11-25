@@ -171,17 +171,24 @@ public struct VirtualKeyboardState: Equatable, Sendable {
     public private(set) var mode: VirtualKeyboardMode = .letters
     public private(set) var isShifted = false
     public private(set) var modifiers: VirtualModifiers = []
+    /// Which of the two physical `⌘`/`⌥` keys armed the current sticky
+    /// modifier. macOS treats both sides as one modifier, so the injection is
+    /// shared — but the screen should only light up the key the user actually
+    /// tapped, with a weaker hint on the mirror key.
+    public private(set) var lastArmedModifierSide: VirtualModifierSide?
 
     public init() {}
 
     public init(
         mode: VirtualKeyboardMode,
         isShifted: Bool,
-        modifiers: VirtualModifiers = []
+        modifiers: VirtualModifiers = [],
+        lastArmedModifierSide: VirtualModifierSide? = nil
     ) {
         self.mode = mode
         self.isShifted = isShifted
         self.modifiers = modifiers
+        self.lastArmedModifierSide = lastArmedModifierSide
     }
 
     public mutating func reset() {
@@ -211,12 +218,16 @@ public struct VirtualKeyboardState: Equatable, Sendable {
         case .shift:
             isShifted.toggle()
             return nil
-        case .modifier(let modifier, _):
+        case .modifier(let modifier, let side):
             let flag = modifier.flags
             if modifiers.contains(flag) {
+                // Either side clears the shared flag, exactly like tapping the
+                // same physical key twice, and no key stays lit afterwards.
                 modifiers.remove(flag)
+                lastArmedModifierSide = nil
             } else {
                 modifiers.insert(flag)
+                lastArmedModifierSide = side
             }
             return nil
         case .delete:
@@ -226,10 +237,16 @@ public struct VirtualKeyboardState: Equatable, Sendable {
         case .space:
             return produce(typed: " ", base: " ", shift: false)
         case .digit(let digit):
-            return characterKey(Character(String(digit)))
+            // Digits only have a shift layer on the letters layout; the numpad
+            // shows its own shifted characters as separate keys.
+            return characterKey(Character(String(digit)), applyShift: mode == .letters)
         case .symbol(let symbol):
             guard symbol.count == 1, let character = symbol.first else { return nil }
-            return characterKey(character)
+            // Only the letters layout has a US-ANSI shift layer. The numeric and
+            // symbol pads already carry the shifted characters as their own keys,
+            // so `⇧` there must not remap anything — otherwise `[` and the
+            // dedicated `{` key would both present themselves as `{`.
+            return characterKey(character, applyShift: mode == .letters)
         case .letter(let character):
             return characterKey(character)
         }
@@ -238,10 +255,11 @@ public struct VirtualKeyboardState: Equatable, Sendable {
     /// One printable key. With `⇧` armed it types the US-ANSI shifted
     /// character of its base key (`⇧1` → `!`, `⇧,` → `<`, `⇧a` → `A`), and the
     /// shift is consumed by this one press.
-    private mutating func characterKey(_ character: Character) -> VirtualKeyStroke {
+    private mutating func characterKey(_ character: Character, applyShift: Bool = true) -> VirtualKeyStroke {
         let base = Character(String(character).lowercased())
-        let typed = isShifted ? (VirtualKeyCode.shifted(base) ?? character) : character
-        return produce(typed: typed, base: base, shift: isShifted)
+        let shifted = isShifted && applyShift
+        let typed = shifted ? (VirtualKeyCode.shifted(base) ?? character) : character
+        return produce(typed: typed, base: base, shift: shifted)
     }
 
     /// Prints the typed character. Without `⌘`/`⌥`/`⌃` this stays a Unicode
@@ -345,17 +363,21 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
     public let mode: VirtualKeyboardMode
     public let isShifted: Bool
     public let modifiers: VirtualModifiers
+    /// Which `⌘`/`⌥` key was tapped last, so only it looks pressed.
+    public let lastArmedModifierSide: VirtualModifierSide?
 
     public init(
         bounds: CGRect,
         mode: VirtualKeyboardMode,
         isShifted: Bool,
-        modifiers: VirtualModifiers = []
+        modifiers: VirtualModifiers = [],
+        lastArmedModifierSide: VirtualModifierSide? = nil
     ) {
         self.bounds = bounds
         self.mode = mode
         self.isShifted = isShifted
         self.modifiers = modifiers
+        self.lastArmedModifierSide = lastArmedModifierSide
     }
 
     public var handleRect: CGRect {
@@ -405,15 +427,21 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
         case .letter(let character):
             return isShifted ? String(character).uppercased() : String(character)
         case .digit(let digit):
+            guard isShifted, mode == .letters else { return String(digit) }
             let base = Character(String(digit))
-            return isShifted ? String(VirtualKeyCode.shifted(base) ?? base) : String(digit)
+            return String(VirtualKeyCode.shifted(base) ?? base)
         case .symbol(let symbol):
-            guard isShifted, symbol.count == 1, let base = symbol.first,
+            // `⇧` only remaps the letters layout; the pads already show their
+            // own shifted characters as dedicated keys.
+            guard isShifted, mode == .letters, symbol.count == 1, let base = symbol.first,
                   let shifted = VirtualKeyCode.shifted(base)
             else { return symbol }
             return String(shifted)
         case .modifier(let modifier, _): return modifier.symbol
-        case .shift: return isShifted ? "⇧ 大写" : "⇧"
+        case .shift:
+            // Only the letters layout has a case to switch; on the pads `⇧` is
+            // inert for characters, so don't promise "大写" there.
+            return isShifted && mode == .letters ? "⇧ 大写" : "⇧"
         case .delete: return "⌫"
         case .returnKey: return "↵"
         case .space: return "空格"
@@ -430,12 +458,29 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
         }
     }
 
+    /// Strong highlight: the key the user actually pressed is drawn brightly.
     public func isHighlighted(_ key: VirtualKey) -> Bool {
         switch key {
         case .shift: return isShifted
-        case .modifier(let modifier, _): return modifiers.contains(modifier.flags)
+        case .modifier(let modifier, let side):
+            return modifiers.contains(modifier.flags) && isArmedSide(side)
         default: return false
         }
+    }
+
+    /// Weak hint on the mirror key: the same modifier is armed, but the other
+    /// physical key is the one that was tapped. macOS treats left/right `⌘` as
+    /// one modifier, so both keys are "armed"; only one should look pressed.
+    public func isArmedHint(_ key: VirtualKey) -> Bool {
+        guard case .modifier(let modifier, let side) = key else { return false }
+        return modifiers.contains(modifier.flags) && !isArmedSide(side)
+    }
+
+    private func isArmedSide(_ side: VirtualModifierSide) -> Bool {
+        // Older state (no side recorded) lights both keys: the shared semantics
+        // are still visible.
+        guard let armed = lastArmedModifierSide else { return true }
+        return armed == side
     }
 
     // MARK: - Key tables
@@ -450,8 +495,11 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
     /// the space bar, then the mirrored `⌘ ⌥` pair on the right. A real Mac
     /// keyboard has `⌘`/`⌥` on both sides; `⌃` and `⇧` appear only once, on the
     /// left.
-    static func bottomRow(modeKeys: [VirtualKey]) -> [VirtualKey] {
-        modeKeys + [
+    /// `↵` belongs on this row in the layouts that have no other return key
+    /// (numeric and symbol pads). The letters layout keeps its `↵` at the end of
+    /// the home row, so it omits it here rather than drawing two.
+    static func bottomRow(modeKeys: [VirtualKey], withReturn: Bool) -> [VirtualKey] {
+        let modifiers: [VirtualKey] = [
             .modifier(.control, .left),
             .modifier(.option, .left),
             .modifier(.command, .left),
@@ -459,11 +507,29 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
             .modifier(.command, .right),
             .modifier(.option, .right),
         ]
+        return modeKeys + modifiers + (withReturn ? [.returnKey] : [])
     }
 
-    /// Exactly `maximumUnits` wide: two mode keys, `⌃ ⌥ ⌘`, the space bar, and
-    /// the mirrored `⌘ ⌥`.
-    static let bottomRowWidths: [CGFloat] = [1.2, 1.2, 0.9, 0.9, 0.9, 5.1, 0.9, 0.9]
+    /// Widths shared by every layout's bottom row. The space bar keeps the same
+    /// width in all three layouts so switching modes never resizes it; the
+    /// letters layout simply ends its row where a real keyboard's bottom row
+    /// ends, instead of stretching the space bar to fill the leftover units.
+    static let bottomRowWidths: [CGFloat] = [1.2, 1.2, 0.9, 0.9, 0.9, 3.45, 0.9, 0.9]
+
+    /// The numeric and symbol pads add `↵` at the far right, in the units the
+    /// letters layout leaves empty. `↵` is the same width there as on the
+    /// letters layout's home row, and the space bar stays by far the widest
+    /// target on the row.
+    static let bottomRowWithReturnWidths: [CGFloat] = bottomRowWidths + [SharedKeyWidth.returnKey]
+
+    /// Widths of a shared key in every layout, in grid units. One value per key
+    /// kind so tapping `123` cannot resize `⇧` or `⌫` under the finger — the
+    /// same semantic key must be the same physical size everywhere.
+    public enum SharedKeyWidth {
+        public static let shift: CGFloat = 1.6
+        public static let delete: CGFloat = 1.5
+        public static let returnKey: CGFloat = 1.65
+    }
 
     /// Letters layout: the real US-ANSI order over five rows.
     /// - row 1: `1…0 - =` with `⌫` at the right end; shift gives `! @ # $ % ^ & * ( ) _ +`;
@@ -477,17 +543,17 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
         Array("asdfghjkl").map { .letter($0) } + [.symbol(";"), .symbol("'"), .returnKey],
         [.shift, .letter("z"), .letter("x"), .letter("c"), .letter("v"), .letter("b"),
          .letter("n"), .letter("m"), .symbol(","), .symbol("."), .symbol("/")],
-        bottomRow(modeKeys: [.mode(.numeric), .mode(.symbols)]),
+        bottomRow(modeKeys: [.mode(.numeric), .mode(.symbols)], withReturn: false),
     ]
 
     /// Widths in grid units. Rows 1-3 fill the budget so `⌫` and `↵` land on the
     /// right edge; row 4 stops short by the width of the right `⇧` a compact
     /// keyboard does not carry, and that space is left empty on purpose.
     static let letterRowWidths: [[CGFloat]] = [
-        Array(repeating: 0.9, count: 12) + [1.2],
+        Array(repeating: 0.875, count: 12) + [SharedKeyWidth.delete],
         Array(repeating: 1, count: 12),
-        Array(repeating: 0.95, count: 9) + [0.9, 0.9, 1.65],
-        [1.6, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        Array(repeating: 0.95, count: 9) + [0.9, 0.9, SharedKeyWidth.returnKey],
+        [SharedKeyWidth.shift, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
         bottomRowWidths,
     ]
 
@@ -501,15 +567,15 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
         [.digit(4), .digit(5), .digit(6), .symbol("+")],
         [.digit(1), .digit(2), .digit(3), .symbol(".")],
         [.shift, .digit(0), .symbol("="), .symbol(",")],
-        bottomRow(modeKeys: [.mode(.letters), .mode(.symbols)]),
+        bottomRow(modeKeys: [.mode(.letters), .mode(.symbols)], withReturn: true),
     ]
 
     static let numericRowWidths: [[CGFloat]] = [
-        [2.2, 2.2, 2.2, 2.2, 3.2],
-        [2.4, 2.4, 2.4, 4.8],
-        [2.4, 2.4, 2.4, 4.8],
-        [1.8, 4.8, 2.4, 3.0],
-        bottomRowWidths,
+        [2.625, 2.625, 2.625, 2.625, SharedKeyWidth.delete],
+        [2.6, 2.6, 2.6, 4.2],
+        [2.6, 2.6, 2.6, 4.2],
+        [SharedKeyWidth.shift, 4.4, 2.6, 3.4],
+        bottomRowWithReturnWidths,
     ]
 
     /// Symbol pad, reached from every layout through `#+=`. The modifiers keep
@@ -543,17 +609,17 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
             .symbol("\u{00a7}"), .symbol("\u{00a3}"), .symbol("\u{20ac}"), .symbol("\u{00a5}"),
             .symbol("\u{00b0}"), .symbol("\u{2190}"), .symbol("\u{2192}"),
         ],
-        bottomRow(modeKeys: [.mode(.letters), .mode(.numeric)]),
+        bottomRow(modeKeys: [.mode(.letters), .mode(.numeric)], withReturn: true),
     ]
 
     /// Same units as the letter layout's rows 1-4, so a one-unit key is the
     /// same size in every mode; rows that hold fewer keys simply end early.
     static let symbolRowWidths: [[CGFloat]] = [
-        Array(repeating: 0.9, count: 12) + [1.2],
+        Array(repeating: 0.875, count: 12) + [SharedKeyWidth.delete],
         Array(repeating: 1, count: 10),
         Array(repeating: 1.2, count: 10),
-        [2.0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-        bottomRowWidths,
+        [SharedKeyWidth.shift] + Array(repeating: 1, count: 10),
+        bottomRowWithReturnWidths,
     ]
 
     // MARK: - Layout
@@ -585,8 +651,6 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
             guard rowWidths.count >= row.count, !row.isEmpty else { continue }
             let units = rowWidths.prefix(row.count).reduce(0, +)
             guard units > 0 else { continue }
-            let gaps = Self.keyGap * CGFloat(row.count - 1)
-            let rowWidth = unitWidth * units + gaps
             // Rows start at the grid's left edge, like a real keyboard; a row
             // that does not fill the budget simply ends early.
             var x = gridLeft

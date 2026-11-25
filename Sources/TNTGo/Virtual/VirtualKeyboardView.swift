@@ -12,6 +12,11 @@ final class VirtualKeyboardView: NSView {
     var modifiers: VirtualModifiers = [] {
         didSet { if modifiers != oldValue { needsDisplay = true } }
     }
+    /// Which `⌘`/`⌥` key was tapped last; only that one is drawn as pressed and
+    /// its mirror key gets a weaker "same modifier is armed" hint.
+    var lastArmedModifierSide: VirtualModifierSide? {
+        didSet { if lastArmedModifierSide != oldValue { needsDisplay = true } }
+    }
     var pressedKey: VirtualKey? {
         didSet { if pressedKey != oldValue { needsDisplay = true } }
     }
@@ -20,7 +25,13 @@ final class VirtualKeyboardView: NSView {
     override var isOpaque: Bool { false }
 
     var layout: VirtualKeyboardLayout {
-        VirtualKeyboardLayout(bounds: bounds, mode: mode, isShifted: isShifted, modifiers: modifiers)
+        VirtualKeyboardLayout(
+            bounds: bounds,
+            mode: mode,
+            isShifted: isShifted,
+            modifiers: modifiers,
+            lastArmedModifierSide: lastArmedModifierSide
+        )
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -35,6 +46,9 @@ final class VirtualKeyboardView: NSView {
                 fill = .virtualKeyPressedFill
             } else if layout.isHighlighted(key) {
                 fill = NSColor.controlAccentColor.withAlphaComponent(0.55)
+            } else if layout.isArmedHint(key) {
+                // The mirror `⌘`/`⌥` key: same modifier, not the one tapped.
+                fill = NSColor.controlAccentColor.withAlphaComponent(0.2)
             } else {
                 fill = layout.isSecondary(key) ? .virtualKeyModifierFill : .virtualKeyFill
             }
