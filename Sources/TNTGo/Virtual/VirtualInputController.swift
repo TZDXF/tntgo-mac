@@ -320,31 +320,19 @@ final class VirtualInputController {
                     AutoKeyboardPlacement.shrinkFloorHeight,
                     min(startHeight, VirtualKeyboardLayout.minimumHeight)
                 )
-                let resized = VirtualPanelResize.proportionalFromBottom(
+                let resized = VirtualPanelResize.proportionalFromBottomClamped(
                     frame: window.frame,
                     deltaHeight: delta.height,
                     aspectRatio: VirtualKeyboardLayout.aspectRatio,
-                    minimumHeight: floor
+                    minimumHeight: floor,
+                    // The panel grows from a fixed top-left corner, so the bottom
+                    // edge and then the width are the only clamps. The width cap
+                    // wins over the floor here too, for the same reason as the
+                    // auto-placement guard: a display narrower than 360 pt would
+                    // otherwise hang the right edge off-screen.
+                    visibleBounds: placementBounds()
                 )
-                // The panel grows from a fixed top-left corner, so clamp by the
-                // bound that binds first: the bottom edge or the right edge.
-                var height = resized.height
-                let bounds = placementBounds()
-                if !bounds.isNull, !bounds.isEmpty {
-                    if resized.maxY > bounds.maxY {
-                        height = min(height, bounds.maxY - resized.minY)
-                    }
-                    if resized.maxX > bounds.maxX {
-                        height = min(height, (bounds.maxX - resized.minX) / VirtualKeyboardLayout.aspectRatio)
-                    }
-                    height = max(floor, height)
-                }
-                window.setFrame(CGRect(
-                    x: resized.minX,
-                    y: resized.minY,
-                    width: height * VirtualKeyboardLayout.aspectRatio,
-                    height: height
-                ))
+                window.setFrame(resized)
                 keyboardFrameIsAutoPlaced = false
                 onUserMovedPanels(.keyboard)
             case .resizeLeft, .resizeRight, .move, .leftButton, .rightButton, .none:

@@ -236,6 +236,83 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(resized.width / resized.height, VirtualKeyboardLayout.aspectRatio, accuracy: 0.0001)
     }
 
+    /// The bottom-handle drag has the same invariant as the auto-placement guard:
+    /// the width has the last word. Before the fix the floor was applied after the
+    /// width cap and undid it, so a 320 pt wide display got a 360 pt wide panel
+    /// whose right edge (368) sat 48 pt off-screen.
+    func testKeyboardBottomResizeKeepsTheWidthOnANarrowDisplay() {
+        let display = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let start = CGRect(x: 8, y: 52, width: 312, height: 156)
+        let resized = VirtualPanelResize.proportionalFromBottomClamped(
+            frame: start,
+            deltaHeight: 30,
+            aspectRatio: VirtualKeyboardLayout.aspectRatio,
+            minimumHeight: max(
+                AutoKeyboardPlacement.shrinkFloorHeight,
+                min(start.height, VirtualKeyboardLayout.minimumHeight)
+            ),
+            visibleBounds: display
+        )
+        XCTAssertLessThanOrEqual(resized.maxX, display.maxX)
+        XCTAssertTrue(display.contains(resized), "\(resized) is not fully on-screen")
+        XCTAssertEqual(resized.minX, start.minX, accuracy: 0.001)
+        XCTAssertEqual(resized.minY, start.minY, accuracy: 0.001)
+        XCTAssertEqual(
+            resized.width / resized.height,
+            VirtualKeyboardLayout.aspectRatio,
+            accuracy: 0.001,
+            "the grid must stay un-distorted"
+        )
+        // Width wins: the panel had to stay below the 180 pt shrink floor.
+        XCTAssertLessThan(resized.height, AutoKeyboardPlacement.shrinkFloorHeight)
+    }
+
+    /// Regression guard for the drag path: a display with room for the panel
+    /// keeps the same frame it got before the clamp was rewritten.
+    func testKeyboardBottomResizeIsUnchangedOnRoomierDisplays() {
+        let cases: [(name: String, display: CGRect, start: CGRect, delta: CGFloat, height: CGFloat)] = [
+            ("400×300", CGRect(x: 0, y: 0, width: 400, height: 300), CGRect(x: 8, y: 8, width: 384, height: 192), 60, 196),
+            ("1080×720", CGRect(x: 0, y: 0, width: 1080, height: 720), CGRect(x: 288, y: 460, width: 504, height: 252), 60, 260),
+        ]
+        for testCase in cases {
+            let resized = VirtualPanelResize.proportionalFromBottomClamped(
+                frame: testCase.start,
+                deltaHeight: testCase.delta,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                minimumHeight: max(
+                    AutoKeyboardPlacement.shrinkFloorHeight,
+                    min(testCase.start.height, VirtualKeyboardLayout.minimumHeight)
+                ),
+                visibleBounds: testCase.display
+            )
+            XCTAssertEqual(resized.height, testCase.height, accuracy: 0.001, "\(testCase.name)")
+            XCTAssertEqual(resized.minY, testCase.start.minY, accuracy: 0.001, "\(testCase.name): the top edge is pinned")
+            XCTAssertLessThanOrEqual(resized.maxX, testCase.display.maxX, "\(testCase.name)")
+            XCTAssertLessThanOrEqual(resized.maxY, testCase.display.maxY, "\(testCase.name)")
+            XCTAssertTrue(testCase.display.contains(resized), "\(testCase.name): \(resized) is not fully on-screen")
+        }
+    }
+
+    /// Shrinking a bottom-handle drag is still capped by the room below, not by
+    /// the width: the last-row keys must not be pushed off the bottom edge.
+    func testKeyboardBottomResizeStaysOffTheBottomEdge() {
+        let display = CGRect(x: 0, y: 0, width: 1080, height: 720)
+        let start = CGRect(x: 288, y: 460, width: 504, height: 252)
+        let resized = VirtualPanelResize.proportionalFromBottomClamped(
+            frame: start,
+            deltaHeight: 400,
+            aspectRatio: VirtualKeyboardLayout.aspectRatio,
+            minimumHeight: AutoKeyboardPlacement.shrinkFloorHeight,
+            visibleBounds: display
+        )
+        XCTAssertEqual(resized.maxY, display.maxY, accuracy: 0.001)
+        XCTAssertEqual(
+            resized.width / resized.height,
+            VirtualKeyboardLayout.aspectRatio,
+            accuracy: 0.001
+        )
+    }
+
     func testDragKeepsPanelInsideVisibleBounds() {
         let frame = CGRect(x: 100, y: 200, width: 480, height: 360)
         let bounds = CGRect(x: 0, y: 0, width: 1920, height: 1080)

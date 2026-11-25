@@ -41,6 +41,44 @@ public enum VirtualPanelResize {
         return CGRect(x: frame.minX, y: frame.minY, width: height * aspectRatio, height: height)
     }
 
+    /// Same resize, clamped so the panel stays inside `visibleBounds` — with the
+    /// **width winning over the height floor**, the same invariant the auto-placement
+    /// final guard follows (`AutoKeyboardPlacement.fittedToDisplay`).
+    ///
+    /// The order matters: clamping the bottom edge first and applying the floor
+    /// afterwards cancels any width cap, because the floor lifts the height back
+    /// up and the width follows it. On a display narrower than
+    /// `minimumHeight * aspectRatio` that puts the right edge off-screen (a 320 pt
+    /// wide display ends at 368 pt). The width cap is therefore applied last and
+    /// may leave the panel shorter than `minimumHeight`: a small keyboard is usable,
+    /// one hanging off the display is not.
+    public static func proportionalFromBottomClamped(
+        frame: CGRect,
+        deltaHeight: CGFloat,
+        aspectRatio: CGFloat,
+        minimumHeight: CGFloat,
+        visibleBounds: CGRect
+    ) -> CGRect {
+        let resized = proportionalFromBottom(
+            frame: frame,
+            deltaHeight: deltaHeight,
+            aspectRatio: aspectRatio,
+            minimumHeight: minimumHeight
+        )
+        var height = resized.height
+        guard !visibleBounds.isNull, !visibleBounds.isEmpty else { return resized }
+        // Bottom edge first: the top edge is pinned, so the room below is what is left.
+        if resized.maxY > visibleBounds.maxY {
+            height = min(height, visibleBounds.maxY - resized.minY)
+        }
+        // Then the width, which has the last word (see the note above).
+        if aspectRatio > 0 {
+            height = min(height, max(0, visibleBounds.maxX - resized.minX) / aspectRatio)
+        }
+        height = max(0, height)
+        return CGRect(x: resized.minX, y: resized.minY, width: height * aspectRatio, height: height)
+    }
+
     /// Grows a restored frame up to `minimumSize` without moving its origin.
     /// Used when a persisted frame was saved by an older version whose minimum
     /// was smaller, so the panel never comes back below the current minimum.
