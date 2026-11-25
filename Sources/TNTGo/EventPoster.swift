@@ -175,19 +175,18 @@ final class EventPoster {
         }
     }
 
-    /// Types one key from the on-screen keyboard. Printable keys carry a
-    /// Unicode payload so the result does not depend on the active keyboard
-    /// layout; editing keys use their standard virtual key codes.
+    /// Types one key from the on-screen keyboard. Printable keys without a
+    /// modifier carry a Unicode payload so the result does not depend on the
+    /// active keyboard layout; chords and editing keys are posted as real key
+    /// codes with `CGEventFlags`, which is what the foreground app reads.
     func postVirtualKey(_ stroke: VirtualKeyStroke) {
         // Typing never moves the pointer, so the pointer-visibility bookkeeping
         // that touch and trackpad input needs is deliberately skipped here.
         switch stroke {
         case .text(let text):
             postUnicode(text)
-        case .delete:
-            postVirtualKeyCode(51)
-        case .returnKey:
-            postVirtualKeyCode(36)
+        case .key(let code, let modifiers):
+            postVirtualKeyCode(code, modifiers: modifiers)
         }
     }
 
@@ -470,9 +469,21 @@ final class EventPoster {
         markAndPost(CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false))
     }
 
-    private func postVirtualKeyCode(_ key: CGKeyCode) {
-        markAndPost(CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true))
-        markAndPost(CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false))
+    private func postVirtualKeyCode(_ key: VirtualKeyCode, modifiers: VirtualModifiers) {
+        // The chord is laid out in `TNTCore` so the ordering is unit tested:
+        // hold the physical modifier keys, press the character key with the
+        // full flag set, then release in reverse. Emitting both the modifier
+        // key stream and the flags covers apps that read either.
+        for event in VirtualKeyChord.events(keyCode: key.keyCode, modifiers: modifiers) {
+            postSyntheticKeyCode(event.keyCode, keyDown: event.isDown, flags: event.flags)
+            usleep(1_500)
+        }
+    }
+
+    private func postSyntheticKeyCode(_ key: CGKeyCode, keyDown: Bool, flags: CGEventFlags) {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: keyDown) else { return }
+        event.flags = flags
+        markAndPost(event)
     }
 
     /// Tags synthetic events with the app's source marker, so

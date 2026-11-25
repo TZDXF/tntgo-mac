@@ -278,15 +278,14 @@ final class VirtualInputController {
     private func pressKey(_ key: VirtualKey) {
         keyboardView?.pressedKey = key
         guard let stroke = keyboardState.press(key) else {
-            // State-only key (shift / mode toggle): nothing to type.
+            // State-only key (shift / modifier / mode toggle): nothing to type.
             applyKeyboardState()
             flashKey(key)
             return
         }
-        keyboardView?.mode = keyboardState.mode
-        keyboardView?.isShifted = keyboardState.isShifted
+        applyKeyboardState()
         onKeyStroke(stroke)
-        if stroke == .delete { startDeleteRepeat() }
+        if case .key(VirtualKeyCode.delete, _) = stroke { startDeleteRepeat() }
     }
 
     private func releaseKey(_ key: VirtualKey) {
@@ -297,6 +296,7 @@ final class VirtualInputController {
     private func applyKeyboardState() {
         keyboardView?.mode = keyboardState.mode
         keyboardView?.isShifted = keyboardState.isShifted
+        keyboardView?.modifiers = keyboardState.modifiers
     }
 
     /// State-only keys briefly show as pressed even though no text is typed.
@@ -312,7 +312,7 @@ final class VirtualInputController {
     private func startDeleteRepeat() {
         stopDeleteRepeat()
         let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.onKeyStroke(.delete) }
+            Task { @MainActor in self?.onKeyStroke(.key(VirtualKeyCode.delete, [])) }
         }
         deleteRepeatTimer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -341,6 +341,7 @@ final class VirtualInputController {
         let view = VirtualKeyboardView(frame: CGRect(origin: .zero, size: frame.size))
         view.mode = keyboardState.mode
         view.isShifted = keyboardState.isShifted
+        view.modifiers = keyboardState.modifiers
         let window = VirtualPanelWindow(kind: .keyboard, frame: frame, contentView: view)
         keyboardView = view
         keyboardWindow = window
@@ -371,24 +372,7 @@ final class VirtualInputController {
         let anchor = bounds.isNull || bounds.isEmpty
             ? CGDisplayBounds(CGMainDisplayID())
             : bounds
-        switch panel {
-        case .trackpad:
-            let size = VirtualTrackpadLayout.defaultSize
-            return CGRect(
-                x: anchor.minX + 24,
-                y: anchor.maxY - size.height - 24,
-                width: size.width,
-                height: size.height
-            )
-        case .keyboard:
-            let size = VirtualKeyboardLayout.defaultSize
-            return CGRect(
-                x: anchor.midX - size.width / 2,
-                y: anchor.maxY - size.height - 24,
-                width: size.width,
-                height: size.height
-            )
-        }
+        return VirtualPanelPlacement.defaultFrame(kind: panel, anchor: anchor)
     }
 
     private func storedFrame(for panel: VirtualPanelKind) -> CGRect? {
@@ -406,7 +390,12 @@ final class VirtualInputController {
                 height: height
             )
         }
-        return rect
+        // A frame saved before the panel grew may be smaller than the current
+        // minimum; grow it so the pointer surface stays usable.
+        return VirtualPanelResize.clampedToMinimum(
+            frame: rect,
+            minimumSize: VirtualTrackpadLayout.minimumSize
+        )
     }
 
     private func persistTrackpadFrame() {

@@ -9,6 +9,9 @@ final class VirtualKeyboardView: NSView {
     var isShifted = false {
         didSet { if isShifted != oldValue { needsDisplay = true } }
     }
+    var modifiers: VirtualModifiers = [] {
+        didSet { if modifiers != oldValue { needsDisplay = true } }
+    }
     var pressedKey: VirtualKey? {
         didSet { if pressedKey != oldValue { needsDisplay = true } }
     }
@@ -17,7 +20,7 @@ final class VirtualKeyboardView: NSView {
     override var isOpaque: Bool { false }
 
     var layout: VirtualKeyboardLayout {
-        VirtualKeyboardLayout(bounds: bounds, mode: mode, isShifted: isShifted)
+        VirtualKeyboardLayout(bounds: bounds, mode: mode, isShifted: isShifted, modifiers: modifiers)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -27,35 +30,31 @@ final class VirtualKeyboardView: NSView {
 
         for (key, frame) in layout.keys {
             let label = layout.label(for: key)
-            let pressed = key == pressedKey
-            let isModifier = isModifierKey(key)
             let fill: NSColor
-            if pressed {
+            if key == pressedKey {
                 fill = .virtualKeyPressedFill
-            } else if key == .shift && isShifted {
+            } else if layout.isHighlighted(key) {
                 fill = NSColor.controlAccentColor.withAlphaComponent(0.55)
             } else {
-                fill = isModifier ? .virtualKeyModifierFill : .virtualKeyFill
+                fill = layout.isSecondary(key) ? .virtualKeyModifierFill : .virtualKeyFill
             }
             fill.setFill()
             NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).fill()
             let size = labelSize(for: key, in: frame)
-            VirtualPanelDrawing.drawLabel(label, in: frame, size: size, weight: isModifier ? .medium : .regular)
-        }
-    }
-
-    private func isModifierKey(_ key: VirtualKey) -> Bool {
-        switch key {
-        case .shift, .delete, .returnKey, .mode: return true
-        case .letter, .digit, .symbol, .space: return false
+            VirtualPanelDrawing.drawLabel(
+                label,
+                in: frame,
+                size: size,
+                weight: layout.isSecondary(key) ? .medium : .regular
+            )
         }
     }
 
     private func labelSize(for key: VirtualKey, in frame: CGRect) -> CGFloat {
-        let base = min(frame.height * 0.42, 17)
+        let base = min(frame.height * 0.5, 19)
         switch key {
-        case .shift, .delete, .returnKey, .mode: return min(base, 12)
-        case .space: return min(base, 12)
+        case .shift, .delete, .returnKey, .modifier, .mode: return min(base, 13)
+        case .space: return min(base, 13)
         default: return base
         }
     }

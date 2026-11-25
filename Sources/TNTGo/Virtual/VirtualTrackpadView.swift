@@ -22,40 +22,40 @@ final class VirtualTrackpadView: NSView {
         VirtualPanelDrawing.drawHandle(layout.handleIndicatorRect)
 
         NSColor.virtualSurface.setFill()
-        let surface = NSBezierPath(roundedRect: layout.moveRect.insetBy(dx: 6, dy: 4), xRadius: 10, yRadius: 10)
+        let surface = NSBezierPath(roundedRect: layout.moveRect.insetBy(dx: 8, dy: 6), xRadius: 14, yRadius: 14)
         surface.fill()
 
-        drawButton(layout.leftButtonRect, title: "左键", pressed: pressedZone == .leftButton)
-        drawButton(layout.rightButtonRect, title: "右键", pressed: pressedZone == .rightButton)
+        // The two button halves are told apart by fill only: a neutral left
+        // zone and a warmer right zone, each with a stronger press state. No
+        // "左键"/"右键" text, so the whole strip stays a tappable surface.
+        buttonFill(for: .left, pressed: pressedZone == .leftButton).setFill()
+        NSBezierPath(roundedRect: layout.leftButtonRect, xRadius: 10, yRadius: 10).fill()
 
-        // Resize grips are drawn only where they actually resize: left, right
-        // and bottom. The top strip is the drag handle.
+        buttonFill(for: .right, pressed: pressedZone == .rightButton).setFill()
+        NSBezierPath(roundedRect: layout.rightButtonRect, xRadius: 10, yRadius: 10).fill()
+
+        // Only the bottom strip is drawn as a resize hint. The left and right
+        // grips still resize but stay invisible, so the surface reads as one
+        // uninterrupted panel.
         NSColor.virtualPanelHandle.setFill()
-        let gripSize = min(4, VirtualTrackpadLayout.resizeGrip)
-        let leftGrip = CGRect(
-            x: bounds.minX + 2,
-            y: bounds.midY - 16,
-            width: gripSize,
-            height: 32
-        )
-        let rightGrip = CGRect(
-            x: bounds.maxX - 2 - gripSize,
-            y: bounds.midY - 16,
-            width: gripSize,
-            height: 32
-        )
-        NSBezierPath(roundedRect: leftGrip, xRadius: 2, yRadius: 2).fill()
-        NSBezierPath(roundedRect: rightGrip, xRadius: 2, yRadius: 2).fill()
         NSBezierPath(
-            roundedRect: CGRect(x: layout.bottomGripRect.midX - 26, y: layout.bottomGripRect.midY - 1.5, width: 52, height: 3),
+            roundedRect: CGRect(
+                x: layout.bottomGripRect.midX - 26,
+                y: layout.bottomGripRect.midY - 1.5,
+                width: 52,
+                height: 3
+            ),
             xRadius: 1.5,
             yRadius: 1.5
         ).fill()
     }
 
-    private func drawButton(_ rect: CGRect, title: String, pressed: Bool) {
-        (pressed ? NSColor.virtualButtonPressedFill : NSColor.virtualButtonFill).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9).fill()
-        VirtualPanelDrawing.drawLabel(title, in: rect, size: 13, weight: .medium)
+    private func buttonFill(for button: VirtualPointerButton, pressed: Bool) -> NSColor {
+        switch (button, pressed) {
+        case (.left, false): return .virtualButtonFill
+        case (.left, true): return .virtualButtonPressedFill
+        case (.right, false): return .virtualButtonSecondaryFill
+        case (.right, true): return .virtualButtonSecondaryPressedFill
+        }
     }
 }

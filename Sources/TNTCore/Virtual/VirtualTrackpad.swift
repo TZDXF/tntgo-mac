@@ -27,9 +27,14 @@ public enum VirtualPointerAction: Equatable, Sendable {
 /// Geometry for the virtual trackpad: a drag handle on top, a pointer surface
 /// in the middle, a left/right button row at the bottom, and resize grips on
 /// the left, right and bottom edges only.
+///
+/// The default is 2.25× the area of the previous 320×240 panel, because the
+/// pointer surface is the part a finger actually aims at. The left/right
+/// resize grips are invisible but still resize: only the bottom strip is
+/// drawn as a resize hint.
 public struct VirtualTrackpadLayout: Equatable, Sendable {
-    public static let minimumSize = CGSize(width: 200, height: 140)
-    public static let defaultSize = CGSize(width: 320, height: 240)
+    public static let minimumSize = CGSize(width: 288, height: 216)
+    public static let defaultSize = CGSize(width: 480, height: 360)
     public static let handleHeight: CGFloat = 26
     public static let buttonRowHeight: CGFloat = 52
     public static let resizeGrip: CGFloat = 10

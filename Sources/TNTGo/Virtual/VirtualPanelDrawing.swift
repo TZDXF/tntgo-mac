@@ -13,7 +13,9 @@ extension NSColor {
     static let virtualKeyLabel = NSColor(white: 1, alpha: 0.92)
     static let virtualSurface = NSColor(white: 1, alpha: 0.07)
     static let virtualButtonFill = NSColor(white: 1, alpha: 0.14)
-    static let virtualButtonPressedFill = NSColor(white: 1, alpha: 0.3)
+    static let virtualButtonPressedFill = NSColor(white: 1, alpha: 0.32)
+    static let virtualButtonSecondaryFill = NSColor(srgbRed: 0.42, green: 0.55, blue: 0.95, alpha: 0.22)
+    static let virtualButtonSecondaryPressedFill = NSColor(srgbRed: 0.45, green: 0.60, blue: 1.0, alpha: 0.5)
     static let virtualButtonLabel = NSColor(white: 1, alpha: 0.9)
 }
 

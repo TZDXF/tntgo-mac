@@ -41,6 +41,18 @@ public enum VirtualPanelResize {
         return CGRect(x: frame.minX, y: frame.minY, width: height * aspectRatio, height: height)
     }
 
+    /// Grows a restored frame up to `minimumSize` without moving its origin.
+    /// Used when a persisted frame was saved by an older version whose minimum
+    /// was smaller, so the panel never comes back below the current minimum.
+    public static func clampedToMinimum(frame: CGRect, minimumSize: CGSize) -> CGRect {
+        CGRect(
+            x: frame.minX,
+            y: frame.minY,
+            width: max(minimumSize.width, frame.width),
+            height: max(minimumSize.height, frame.height)
+        )
+    }
+
     /// Moves the panel by a drag delta. The panel is kept fully inside
     /// `visibleBounds` so its drag handle can always be grabbed again; a panel
     /// larger than the display is pinned to the visible origin instead.

@@ -163,7 +163,7 @@ struct SettingsView: View {
                 Divider()
                 settingsToggle(
                     "虚拟键盘",
-                    detail: "在屏幕上显示 26 键与数字小键盘",
+                    detail: "在屏幕上显示字母、数字、符号三种布局，含 ⌘ ⌥ ⌃ 修饰键",
                     isOn: $model.virtualKeyboardVisible
                 )
                 Divider()
@@ -174,7 +174,7 @@ struct SettingsView: View {
                         model.resetVirtualPanels()
                     }
                 }
-                Text("面板由 TNT go 触屏直接操作：顶部白条拖拽，左边、右边和下边拖动调整大小；虚拟键盘只支持从底部等比缩放。")
+                Text("面板由 TNT go 触屏直接操作：顶部白条拖拽，左边、右边和下边拖动调整大小（左右两侧无视觉手柄但可缩放）；虚拟键盘只支持从底部等比缩放。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineSpacing(2)
