@@ -95,10 +95,10 @@ final class VirtualInputController {
         } else {
             endActiveTouch()
             keyboardWindow?.hide()
-            // Keep the flag: the frame still in the window is the solver's. The
-            // next show decides — a solver placement overwrites it and re-marks,
-            // a manual open (frame == nil) drops it and reads the user's own
-            // stored frame at that moment (which may have changed since).
+            // Put the window back to the user's own frame while it is hidden:
+            // a solver-shrunk frame must never survive a hide, or the next
+            // manual open / relaunch could inherit a size the user never chose.
+            dropAutoPlacedKeyboardFrame()
         }
         saveVisibility()
     }

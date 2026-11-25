@@ -362,6 +362,24 @@ final class AutoKeyboardTests: XCTestCase {
         )
     }
 
+    func testRestoreNeverLeavesAGapBelowTheBottomRow() {
+        // The bottom row must be fully inside after a restore, not merely the
+        // frame: the grip is reserved at the bottom, so the last row's top has to
+        // sit above `height - resizeGrip`.
+        for stored in [
+            CGRect(x: 318, y: 490, width: 520, height: 260),
+            CGRect(x: 348, y: 520, width: 520, height: 260),
+            CGRect(x: 182, y: 478, width: 520, height: 260),
+        ] {
+            let restored = VirtualPanelResize.sanitizedForRestore(
+                frame: stored,
+                minimumSize: keyboardMinimumSize,
+                visibleBounds: tntGoDisplay
+            )
+            XCTAssertTrue(bottomRowIsFullyVisible(in: restored), "bottom row clipped for \(stored)")
+        }
+    }
+
     // MARK: - Trigger state machine
 
     private func textFocus(_ y: CGFloat = 300) -> AutoKeyboardFocus {
