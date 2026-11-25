@@ -17,9 +17,10 @@ final class VirtualInputController {
     /// must be reachable by the touchscreen, so this is the touch target
     /// display rather than the union of every display.
     var placementBounds: () -> CGRect = { .null }
-    /// The user dragged or resized the panels by hand. The auto-show logic uses
-    /// this to stop re-positioning a keyboard the user has placed themselves.
-    var onUserMovedPanels: () -> Void = {}
+    /// The user dragged or resized a panel by hand. The auto-show logic uses
+    /// this to stop re-positioning a keyboard the user has placed themselves,
+    /// and the frame is then theirs to persist.
+    var onUserMovedPanels: (VirtualPanelKind) -> Void = { _ in }
 
     private(set) var trackpadVisible = false
     private(set) var keyboardVisible = false
@@ -72,6 +73,10 @@ final class VirtualInputController {
     func setKeyboardVisible(_ visible: Bool, frame: CGRect?) {
         if visible, let frame {
             pendingKeyboardFrame = frame
+        } else if visible {
+            // Shown without a solver frame: this is the user opening it, so the
+            // frame it opens at (stored or default) is theirs to keep.
+            keyboardFrameIsAutoPlaced = false
         }
         guard visible != keyboardVisible else {
             if visible, frame != nil { applyPendingKeyboardFrame() }
@@ -93,6 +98,12 @@ final class VirtualInputController {
     /// Position the keyboard is asked to occupy the next time it is shown.
     private var pendingKeyboardFrame: CGRect?
 
+    /// The frame currently on screen came from the auto-popup solver (which may
+    /// shrink the panel below the manual minimum), so it must not be persisted:
+    /// restoring it would grow the height back to the minimum and push the
+    /// bottom edge off-screen. Only a frame the user dragged/resized is saved.
+    private var keyboardFrameIsAutoPlaced = false
+
     private func applyPendingKeyboardFrame() {
         guard let frame = pendingKeyboardFrame else { return }
         pendingKeyboardFrame = nil
@@ -109,6 +120,7 @@ final class VirtualInputController {
             width: height * VirtualKeyboardLayout.aspectRatio,
             height: height
         ))
+        keyboardFrameIsAutoPlaced = true
     }
 
     func restoreVisibility() {
@@ -173,6 +185,7 @@ final class VirtualInputController {
         defaults.removeObject(forKey: Keys.keyboardFrame)
         if trackpadWindow != nil { trackpadWindow?.hide(); trackpadWindow = nil; trackpadView = nil }
         if keyboardWindow != nil { keyboardWindow?.hide(); keyboardWindow = nil; keyboardView = nil }
+        keyboardFrameIsAutoPlaced = false
         activeTouch = nil
         trackpadEngine.reset()
         if trackpadVisible { makeTrackpadWindow(); trackpadWindow?.show() }
@@ -230,7 +243,7 @@ final class VirtualInputController {
                     visibleBounds: placementBounds()
                 )
                 window.setFrame(moved)
-                onUserMovedPanels()
+                onUserMovedPanels(.trackpad)
             case .resizeLeft, .resizeRight, .resizeBottom:
                 let resized = VirtualPanelResize.fromEdge(
                     frame: window.frame,
@@ -239,7 +252,7 @@ final class VirtualInputController {
                     minimumSize: VirtualTrackpadLayout.minimumSize
                 )
                 window.setFrame(resized)
-                onUserMovedPanels()
+                onUserMovedPanels(.trackpad)
             case .move, .leftButton, .rightButton:
                 for action in trackpadEngine.move(to: local) {
                     onPointerAction(action)
@@ -258,7 +271,8 @@ final class VirtualInputController {
                     visibleBounds: placementBounds()
                 )
                 window.setFrame(moved)
-                onUserMovedPanels()
+                keyboardFrameIsAutoPlaced = false
+                onUserMovedPanels(.keyboard)
             case .resizeBottom:
                 let resized = VirtualPanelResize.proportionalFromBottom(
                     frame: window.frame,
@@ -285,7 +299,8 @@ final class VirtualInputController {
                     width: height * VirtualKeyboardLayout.aspectRatio,
                     height: height
                 ))
-                onUserMovedPanels()
+                keyboardFrameIsAutoPlaced = false
+                onUserMovedPanels(.keyboard)
             case .resizeLeft, .resizeRight, .move, .leftButton, .rightButton, .none:
                 break
             }
@@ -427,18 +442,26 @@ final class VirtualInputController {
         guard rect.width >= 40, rect.height >= 40 else { return nil }
         if panel == .keyboard {
             let height = max(VirtualKeyboardLayout.minimumHeight, rect.height)
-            return CGRect(
-                x: rect.minX,
-                y: rect.minY,
-                width: height * VirtualKeyboardLayout.aspectRatio,
-                height: height
+            // Growing the height keeps the origin, which can push the bottom
+            // edge past the display; pull the whole panel back inside.
+            return VirtualPanelResize.sanitizedForRestore(
+                frame: CGRect(
+                    x: rect.minX,
+                    y: rect.minY,
+                    width: height * VirtualKeyboardLayout.aspectRatio,
+                    height: height
+                ),
+                minimumSize: CGSize(width: VirtualKeyboardLayout.minimumHeight * VirtualKeyboardLayout.aspectRatio,
+                                    height: VirtualKeyboardLayout.minimumHeight),
+                visibleBounds: placementBounds()
             )
         }
         // A frame saved before the panel grew may be smaller than the current
         // minimum; grow it so the pointer surface stays usable.
-        return VirtualPanelResize.clampedToMinimum(
+        return VirtualPanelResize.sanitizedForRestore(
             frame: rect,
-            minimumSize: VirtualTrackpadLayout.minimumSize
+            minimumSize: VirtualTrackpadLayout.minimumSize,
+            visibleBounds: placementBounds()
         )
     }
 
@@ -449,9 +472,12 @@ final class VirtualInputController {
     }
 
     private func persistKeyboardFrame() {
-        if let frame = keyboardWindow?.frame {
-            defaults.set(NSStringFromRect(frame), forKey: Keys.keyboardFrame)
-        }
+        // An auto-placed frame is deliberately allowed to be smaller than the
+        // manual minimum; saving it would come back grown and off-screen, so it
+        // is never written. Only a frame the user placed is theirs to keep.
+        guard !keyboardFrameIsAutoPlaced else { return }
+        guard let frame = keyboardWindow?.frame else { return }
+        defaults.set(NSStringFromRect(frame), forKey: Keys.keyboardFrame)
     }
 
     private func saveVisibility() {

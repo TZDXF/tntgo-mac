@@ -53,6 +53,30 @@ public enum VirtualPanelResize {
         )
     }
 
+    /// Restores a persisted frame safely: grows it to the current minimum (a
+    /// frame saved while the panel was allowed to shrink is smaller than the
+    /// manual minimum), then keeps the whole panel inside `visibleBounds`.
+    ///
+    /// Growing only the height while keeping the origin would push the bottom
+    /// edge off-screen — on a 1080×720 display an auto-shrunk frame stored at
+    /// y=490 becomes 520×260 and ends at 750. Clamping the origin afterwards is
+    /// what keeps the bottom row reachable.
+    public static func sanitizedForRestore(
+        frame: CGRect,
+        minimumSize: CGSize,
+        visibleBounds: CGRect
+    ) -> CGRect {
+        var frame = clampedToMinimum(frame: frame, minimumSize: minimumSize)
+        guard !visibleBounds.isNull, !visibleBounds.isEmpty else { return frame }
+        // Wider/taller than the display: pin to the display's origin, matching
+        // how a drag pins an oversized panel.
+        let maxX = max(visibleBounds.minX, visibleBounds.maxX - frame.width)
+        let maxY = max(visibleBounds.minY, visibleBounds.maxY - frame.height)
+        frame.origin.x = min(max(frame.origin.x, visibleBounds.minX), maxX)
+        frame.origin.y = min(max(frame.origin.y, visibleBounds.minY), maxY)
+        return frame
+    }
+
     /// Moves the panel by a drag delta. The panel is kept fully inside
     /// `visibleBounds` so its drag handle can always be grabbed again; a panel
     /// larger than the display is pinned to the visible origin instead.

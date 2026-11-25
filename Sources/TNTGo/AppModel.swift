@@ -246,7 +246,10 @@ final class AppModel: ObservableObject {
         autoKeyboard.onStatusChange = { [weak self] status in
             self?.autoKeyboardStatus = status
         }
-        virtual.onUserMovedPanels = { [weak self] in
+        virtual.onUserMovedPanels = { [weak self] panel in
+            // Dragging the keyboard is a manual placement decision; dragging the
+            // trackpad is unrelated to the auto-popup logic.
+            guard panel == .keyboard else { return }
             self?.autoKeyboard.noteUserMovedKeyboard()
         }
         autoKeyboard.isEnabled = autoKeyboardEnabled

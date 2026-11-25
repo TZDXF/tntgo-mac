@@ -247,6 +247,106 @@ final class AutoKeyboardTests: XCTestCase {
         XCTAssertEqual(first, second)
     }
 
+    // MARK: - Persisted-frame restore
+
+    private var keyboardMinimumSize: CGSize {
+        CGSize(
+            width: VirtualKeyboardLayout.minimumHeight * VirtualKeyboardLayout.aspectRatio,
+            height: VirtualKeyboardLayout.minimumHeight
+        )
+    }
+
+    /// Bottom row fully inside the panel: the top of the last row is above the
+    /// frame's bottom edge, so nothing is clipped by the grip or the screen.
+    private func bottomRowIsFullyVisible(in frame: CGRect) -> Bool {
+        let layout = VirtualKeyboardLayout(
+            bounds: CGRect(origin: .zero, size: frame.size),
+            mode: .letters,
+            isShifted: false
+        )
+        guard let lastRowTop = layout.keys.map(\.frame.minY).max() else { return false }
+        return lastRowTop < frame.height - VirtualKeyboardLayout.resizeGrip
+    }
+
+    func testRestoredFrameIsPulledBackInsideWhenGrowingTheHeight() {
+        // The defect: an auto-shrunk frame was persisted, restored at the manual
+        // minimum with its origin untouched, and the bottom edge then hung
+        // 18-60 pt past a 1080×720 screen. The geometry below is the environment
+        // report's real cases.
+        let cases: [(String, CGRect)] = [
+            ("760×240", field(x: 160, y: 240, width: 760, height: 240)),
+            ("760×300", field(x: 160, y: 210, width: 760, height: 300)),
+            ("TextEdit 656×384", field(x: 88, y: 84, width: 656, height: 384)),
+        ]
+        for (label, fieldFrame) in cases {
+            let placement = AutoKeyboardPlacement.solve(
+                fieldFrame: fieldFrame,
+                keyboardSize: keyboardSize,
+                displayBounds: tntGoDisplay
+            )
+            let grownHeight = max(VirtualKeyboardLayout.minimumHeight, placement.frame.height)
+            let grown = CGRect(
+                x: placement.frame.minX,
+                y: placement.frame.minY,
+                width: grownHeight * VirtualKeyboardLayout.aspectRatio,
+                height: grownHeight
+            )
+            let restored = VirtualPanelResize.sanitizedForRestore(
+                frame: grown,
+                minimumSize: keyboardMinimumSize,
+                visibleBounds: tntGoDisplay
+            )
+            XCTAssertLessThanOrEqual(restored.maxY, tntGoDisplay.maxY, "\(label): restored panel hangs off the bottom")
+            XCTAssertLessThanOrEqual(restored.maxX, tntGoDisplay.maxX, "\(label): restored panel hangs off the right")
+            XCTAssertGreaterThanOrEqual(restored.minY, tntGoDisplay.minY)
+            XCTAssertTrue(tntGoDisplay.contains(restored), "\(label): restored frame escapes the screen")
+            XCTAssertTrue(bottomRowIsFullyVisible(in: restored), "\(label): the bottom row is clipped")
+        }
+    }
+
+    func testRestoreKeepsAnAlreadyFittingFrame() {
+        let alreadyFine = CGRect(x: 120, y: 380, width: 520, height: 260)
+        let restored = VirtualPanelResize.sanitizedForRestore(
+            frame: alreadyFine,
+            minimumSize: keyboardMinimumSize,
+            visibleBounds: tntGoDisplay
+        )
+        XCTAssertEqual(restored, alreadyFine)
+    }
+
+    func testRestoreGrowsASmallerThanMinimumFrameThenClamps() {
+        // A frame saved before the shrink path existed, sitting low on screen.
+        let tooSmallAndLow = CGRect(x: 300, y: 520, width: 320, height: 160)
+        let restored = VirtualPanelResize.sanitizedForRestore(
+            frame: tooSmallAndLow,
+            minimumSize: keyboardMinimumSize,
+            visibleBounds: tntGoDisplay
+        )
+        XCTAssertEqual(restored.width, keyboardMinimumSize.width, accuracy: 0.5)
+        XCTAssertEqual(restored.height, keyboardMinimumSize.height, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(restored.maxY, tntGoDisplay.maxY)
+        XCTAssertGreaterThanOrEqual(restored.minY, tntGoDisplay.minY)
+    }
+
+    func testRestorePinsAnOversizedFrameToTheScreenOrigin() {
+        let oversized = CGRect(x: 200, y: 500, width: 1600, height: 800)
+        let restored = VirtualPanelResize.sanitizedForRestore(
+            frame: oversized,
+            minimumSize: keyboardMinimumSize,
+            visibleBounds: tntGoDisplay
+        )
+        XCTAssertEqual(restored.origin, tntGoDisplay.origin)
+        XCTAssertEqual(restored.size, oversized.size, "the size is the user's; only the origin is pulled in")
+    }
+
+    func testRestoreWithoutUsableBoundsLeavesTheFrameAlone() {
+        let frame = CGRect(x: 0, y: 0, width: 520, height: 260)
+        XCTAssertEqual(
+            VirtualPanelResize.sanitizedForRestore(frame: frame, minimumSize: keyboardMinimumSize, visibleBounds: .null),
+            frame
+        )
+    }
+
     // MARK: - Trigger state machine
 
     private func textFocus(_ y: CGFloat = 300) -> AutoKeyboardFocus {
