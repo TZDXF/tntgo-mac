@@ -141,3 +141,32 @@ public enum VirtualPanelEdge: Equatable, Sendable {
     case right
     case bottom
 }
+
+/// Delta for a chrome drag/resize, computed from the contact's movement **on the
+/// screen** rather than inside the panel window.
+///
+/// The distinction matters: dragging the handle moves the window itself, so a
+/// delta re-based against the window's local coordinates every step is measured
+/// against an origin that just moved, and the panel travels at half speed —
+/// one step moving, the next not, because the second step's local position
+/// equals the first step's (the window caught up). The finger's global movement
+/// is the only reference that is not being moved by the gesture.
+///
+/// The pointer surface is different: `trackpadEngine.move(to:)` wants the contact
+/// in the panel's local space, and the window does not move while the finger
+/// slides on it, so that path keeps using local points.
+public enum VirtualPanelDragDelta {
+    /// Movement of one contact between two global positions. Push the same
+    /// sequence through `dragged` / `proportionalFromBottomClamped` and the panel
+    /// follows the finger one-to-one, including in the clamped direction.
+    public static func between(_ previous: CGPoint, _ current: CGPoint) -> CGSize {
+        CGSize(width: current.x - previous.x, height: current.y - previous.y)
+    }
+
+    /// Total movement of a global path, for callers that keep the whole stroke
+    /// (tests and probes assert the panel's total against this).
+    public static func total(of points: [CGPoint]) -> CGSize {
+        guard let first = points.first, let last = points.last else { return .zero }
+        return between(first, last)
+    }
+}

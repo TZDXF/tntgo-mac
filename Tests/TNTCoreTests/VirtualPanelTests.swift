@@ -335,6 +335,168 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(draggedBack.minY, bounds.minY)
     }
 
+    // MARK: - Chrome drag delta
+
+    /// The regression this section exists for: a chrome drag was measured in the
+    /// panel window's local coordinates, but the window moves on every step of the
+    /// drag, so the delta was re-based against an origin that had just moved. The
+    /// panel travelled at half speed — one step moving, the next not.
+    func testDragDeltaComesFromGlobalMovementNotLocalRebasing() {
+        let start = CGPoint(x: 445, y: 515)
+        let stroke = (1...6).map { CGPoint(x: 445, y: 515 - Double(10 * $0)) }
+        var frame = CGRect(x: 240, y: 507, width: 410, height: 205)
+        let bounds = CGRect(x: 0, y: 0, width: 1080, height: 720)
+
+        var previous = start
+        var perStep: [CGFloat] = []
+        for point in stroke {
+            let delta = VirtualPanelDragDelta.between(previous, point)
+            XCTAssertEqual(delta.height, -10, accuracy: 0.001, "every frame must move by the finger's own travel")
+            frame = VirtualPanelResize.dragged(
+                frame: frame,
+                delta: delta,
+                handleHeight: VirtualKeyboardLayout.handleHeight,
+                visibleBounds: bounds
+            )
+            perStep.append(frame.minY)
+            previous = point
+        }
+        XCTAssertEqual(perStep, [497, 487, 477, 467, 457, 447], "no step may be a no-op")
+        XCTAssertEqual(
+            frame.minY,
+            start.y + VirtualPanelDragDelta.total(of: [start] + stroke).height - (515 - 507),
+            accuracy: 0.001
+        )
+        XCTAssertEqual(507 - frame.minY, 60, accuracy: 0.001, "6 frames of -10 must total -60")
+    }
+
+    /// The same 1:1 rule downward, on a panel that still has room below it.
+    func testDragDeltaDownwardIsOneToOne() {
+        let start = CGPoint(x: 445, y: 300)
+        let bounds = CGRect(x: 0, y: 0, width: 1080, height: 720)
+        var frame = CGRect(x: 240, y: 300, width: 410, height: 205)
+        var previous = start
+        var steps: [CGFloat] = []
+        for i in 1...6 {
+            let point = CGPoint(x: 445, y: 300 + Double(10 * i))
+            let delta = VirtualPanelDragDelta.between(previous, point)
+            XCTAssertEqual(delta.height, 10, accuracy: 0.001)
+            frame = VirtualPanelResize.dragged(
+                frame: frame,
+                delta: delta,
+                handleHeight: VirtualKeyboardLayout.handleHeight,
+                visibleBounds: bounds
+            )
+            steps.append(frame.minY)
+            previous = point
+        }
+        XCTAssertEqual(steps, [310, 320, 330, 340, 350, 360], "no step may be a no-op or scaled")
+        XCTAssertEqual(frame.minY - 300, 60, accuracy: 0.001, "6 frames of +10 must total +60")
+        XCTAssertLessThanOrEqual(frame.maxY, bounds.maxY)
+    }
+
+    /// Dragging the panel into the bottom edge is still clamped: the clamp absorbs
+    /// the remaining finger travel instead of letting the panel leave the display,
+    /// and it never moves the panel back in the opposite direction.
+    func testDragIsStillClampedAtTheDisplayEdge() {
+        let bounds = CGRect(x: 0, y: 0, width: 1080, height: 720)
+        // The keyboard already sits 8 pt above the bottom edge; its height caps
+        // the lowest legal origin at 720 - 205 = 515.
+        var frame = CGRect(x: 240, y: 507, width: 410, height: 205)
+        var previous = CGPoint(x: 445, y: 300)
+        var steps: [CGFloat] = []
+        for i in 1...6 {
+            let point = CGPoint(x: 445, y: 300 + Double(10 * i))
+            let delta = VirtualPanelDragDelta.between(previous, point)
+            frame = VirtualPanelResize.dragged(
+                frame: frame,
+                delta: delta,
+                handleHeight: VirtualKeyboardLayout.handleHeight,
+                visibleBounds: bounds
+            )
+            steps.append(frame.minY)
+            previous = point
+        }
+        XCTAssertEqual(steps, [515, 515, 515, 515, 515, 515])
+        XCTAssertEqual(frame.maxY, bounds.maxY, accuracy: 0.001)
+        // The clamp never moves back up past where the finger started.
+        XCTAssertGreaterThanOrEqual(frame.minY, 507)
+    }
+
+    /// Bottom-grip resize: the keyboard's height must follow the finger's global
+    /// travel 1:1 (the width follows the aspect ratio).
+    func testBottomResizeDeltaIsOneToOneInHeight() {
+        let bounds = CGRect(x: 0, y: 0, width: 1080, height: 720)
+        var frame = CGRect(x: 240, y: 400, width: 410, height: 205)
+        var previous = CGPoint(x: 445, y: 605)
+        var heights: [CGFloat] = []
+        for i in 1...6 {
+            let point = CGPoint(x: 445, y: 605 + Double(10 * i))
+            let delta = VirtualPanelDragDelta.between(previous, point)
+            XCTAssertEqual(delta.height, 10, accuracy: 0.001)
+            frame = VirtualPanelResize.proportionalFromBottomClamped(
+                frame: frame,
+                deltaHeight: delta.height,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                minimumHeight: AutoKeyboardPlacement.shrinkFloorHeight,
+                visibleBounds: bounds
+            )
+            heights.append(frame.height)
+            previous = point
+        }
+        XCTAssertEqual(heights, [215, 225, 235, 245, 255, 265], "every frame must grow by the finger's own travel")
+        XCTAssertEqual(frame.height - 205, 60, accuracy: 0.001)
+        XCTAssertEqual(frame.width / frame.height, VirtualKeyboardLayout.aspectRatio, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(frame.maxY, bounds.maxY)
+    }
+
+    /// Resizing past the bottom edge is clamped by the room left, and shrinking is
+    /// still stopped by the shrink floor — the resize must not overshoot either way.
+    func testBottomResizeClampsAtTheEdgeAndTheFloor() {
+        let bounds = CGRect(x: 0, y: 0, width: 1080, height: 720)
+        // Growing: the keyboard sits at y=507, so 213 pt is all the room there is.
+        var frame = CGRect(x: 240, y: 507, width: 410, height: 205)
+        var previous = CGPoint(x: 445, y: 712)
+        var heights: [CGFloat] = []
+        for i in 1...6 {
+            let point = CGPoint(x: 445, y: 712 + Double(10 * i))
+            frame = VirtualPanelResize.proportionalFromBottomClamped(
+                frame: frame,
+                deltaHeight: VirtualPanelDragDelta.between(previous, point).height,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                minimumHeight: AutoKeyboardPlacement.shrinkFloorHeight,
+                visibleBounds: bounds
+            )
+            heights.append(frame.height)
+            previous = point
+        }
+        XCTAssertEqual(heights, [213, 213, 213, 213, 213, 213])
+        XCTAssertEqual(frame.maxY, bounds.maxY, accuracy: 0.001)
+        XCTAssertEqual(frame.width / frame.height, VirtualKeyboardLayout.aspectRatio, accuracy: 0.001)
+
+        // Shrinking: the floor stops it at `shrinkFloorHeight`, not at zero.
+        var shrinking = CGRect(x: 240, y: 507, width: 410, height: 205)
+        for _ in 1...6 {
+            shrinking = VirtualPanelResize.proportionalFromBottomClamped(
+                frame: shrinking,
+                deltaHeight: -10,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                minimumHeight: AutoKeyboardPlacement.shrinkFloorHeight,
+                visibleBounds: bounds
+            )
+        }
+        XCTAssertEqual(shrinking.height, AutoKeyboardPlacement.shrinkFloorHeight, accuracy: 0.001)
+        XCTAssertEqual(shrinking.width / shrinking.height, VirtualKeyboardLayout.aspectRatio, accuracy: 0.001)
+    }
+
+    func testDragDeltaOfASingleStationaryFrameIsZero() {
+        let point = CGPoint(x: 445, y: 515)
+        XCTAssertEqual(VirtualPanelDragDelta.between(point, point), .zero)
+        XCTAssertEqual(VirtualPanelDragDelta.total(of: []), .zero)
+        XCTAssertEqual(VirtualPanelDragDelta.total(of: [point]), .zero)
+        XCTAssertEqual(VirtualPanelDragDelta.total(of: [point, CGPoint(x: 445, y: 455)]).height, -60)
+    }
+
     // MARK: - Narrow display width guard
 
     /// The solver only works on the field it was given; the panel's fixed aspect

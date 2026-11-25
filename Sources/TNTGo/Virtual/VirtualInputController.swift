@@ -43,7 +43,16 @@ final class VirtualInputController {
     private struct ActiveTouch {
         let panel: VirtualPanelKind
         let id: UInt8
+        /// Last position **inside the panel window**, in the panel's local
+        /// coordinates. Used by the pointer surface (`trackpadEngine.move(to:)`),
+        /// where a local point is the right space and the window does not move.
         var lastPoint: CGPoint
+        /// Last position **on screen**, in Quartz global coordinates. Drag and resize
+        /// deltas are derived from this, never from `lastPoint`: the window frame
+        /// moves with every step of a drag, so a local delta would be measured
+        /// against an origin that just moved and would come out at half speed
+        /// (one step moving, the next not).
+        var lastGlobalPoint: CGPoint
         var zone: VirtualPanelZone
     }
 
@@ -245,15 +254,15 @@ final class VirtualInputController {
             for action in trackpadEngine.begin(zone: zone, at: local) {
                 onPointerAction(action)
             }
-            activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, zone: zone)
+            activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: zone)
         case .keyboard:
             let layout = keyboardView?.layout
             if layout?.bottomGripRect.contains(local) == true {
-                activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, zone: .resizeBottom)
+                activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: .resizeBottom)
             } else if layout?.handleRect.contains(local) == true {
-                activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, zone: .handle)
+                activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: .handle)
             } else {
-                activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, zone: .none)
+                activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: .none)
                 if let key = layout?.key(at: local) {
                     pressKey(key)
                 }
@@ -265,8 +274,13 @@ final class VirtualInputController {
         guard var touch = activeTouch, touch.id == id else { return }
         let window = window(for: touch.panel)
         let local = localPoint(point.cgPoint, in: window)
-        let delta = CGSize(width: local.x - touch.lastPoint.x, height: local.y - touch.lastPoint.y)
+        // Chrome drags/resizes move the window under the finger, so their delta
+        // must come from the contact's global movement: `lastPoint` is re-based
+        // against a frame that just moved, which halves the travel (one step
+        // moving, the next not). See `VirtualPanelDragDelta`.
+        let delta = VirtualPanelDragDelta.between(touch.lastGlobalPoint, point.cgPoint)
         touch.lastPoint = local
+        touch.lastGlobalPoint = point.cgPoint
         activeTouch = touch
         guard delta != .zero, let window else { return }
 
