@@ -60,10 +60,24 @@ final class VirtualInputController {
     }
 
     func setKeyboardVisible(_ visible: Bool) {
-        guard visible != keyboardVisible else { return }
+        setKeyboardVisible(visible, frame: nil)
+    }
+
+    /// Shows the keyboard, optionally moving it to `frame` first (used by the
+    /// auto-show path, which places the panel under the focused text field).
+    /// A nil frame keeps the stored/default position.
+    func setKeyboardVisible(_ visible: Bool, frame: CGRect?) {
+        if visible, let frame {
+            pendingKeyboardFrame = frame
+        }
+        guard visible != keyboardVisible else {
+            if visible, let frame { applyPendingKeyboardFrame() }
+            return
+        }
         keyboardVisible = visible
         if visible {
             makeKeyboardWindow()
+            applyPendingKeyboardFrame()
             keyboardWindow?.show()
             raise(.keyboard)
         } else {
@@ -71,6 +85,24 @@ final class VirtualInputController {
             keyboardWindow?.hide()
         }
         saveVisibility()
+    }
+
+    /// Position the keyboard is asked to occupy the next time it is shown.
+    private var pendingKeyboardFrame: CGRect?
+
+    private func applyPendingKeyboardFrame() {
+        guard let frame = pendingKeyboardFrame else { return }
+        pendingKeyboardFrame = nil
+        guard let window = keyboardWindow else { return }
+        // Keep the fixed aspect ratio: the placement decided the height, the
+        // width must follow it or the key grid would distort.
+        let height = max(VirtualKeyboardLayout.minimumHeight, frame.height)
+        window.setFrame(CGRect(
+            x: frame.minX,
+            y: frame.minY,
+            width: height * VirtualKeyboardLayout.aspectRatio,
+            height: height
+        ))
     }
 
     func restoreVisibility() {

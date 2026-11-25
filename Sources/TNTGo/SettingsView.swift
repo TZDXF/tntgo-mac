@@ -180,6 +180,33 @@ struct SettingsView: View {
                     .lineSpacing(2)
             }
 
+            SettingsCard("自动弹出虚拟键盘") {
+                settingsToggle(
+                    "聚焦输入框时自动显示",
+                    detail: "前台 App 的文本输入框获得焦点时自动弹出虚拟键盘，并放在输入框下方（下方放不下则放上方）。默认关闭。",
+                    isOn: $model.autoKeyboardEnabled
+                )
+                Divider()
+                settingsToggle(
+                    "失焦后自动隐藏",
+                    detail: "仅在键盘是自动弹出的情况下生效；手动打开的键盘不会被自动隐藏",
+                    isOn: $model.autoKeyboardHideOnFocusLoss
+                )
+                if let status = model.autoKeyboardStatus {
+                    Divider()
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Divider()
+                Text("检测焦点只读控件的角色与位置，不读取输入内容。需要辅助功能权限；检测到外接实体键盘时不会自动弹出（内置键盘不计入）。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+            }
+
             SettingsCard("应用") {
                 settingsToggle(
                     "登录时自动启动",

@@ -11,6 +11,12 @@ final class AppModel: ObservableObject {
     @Published var touchEnabled: Bool {
         didSet {
             defaults.set(touchEnabled, forKey: "touchEnabled")
+            // The panels are touch-driven, so the auto-show logic is inert
+            // without the touchscreen.
+            autoKeyboard.isEnabled = autoKeyboardEnabled && touchEnabled
+            if !touchEnabled, virtualKeyboardVisible {
+                autoKeyboard.noteManualKeyboardToggle(visible: false)
+            }
             if !touchEnabled {
                 // Floating panels are driven by the touchscreen, so they are
                 // useless while touch processing is off; hide them instead of
@@ -90,8 +96,34 @@ final class AppModel: ObservableObject {
             guard virtualKeyboardVisible != oldValue else { return }
             virtual.setKeyboardVisible(virtualKeyboardVisible)
             resetTouch()
+            if !isApplyingAutoKeyboard {
+                autoKeyboard.noteManualKeyboardToggle(visible: virtualKeyboardVisible)
+            }
+            if virtualKeyboardVisible {
+                autoKeyboardHideSuppression = false
+            }
         }
     }
+
+    /// 聚焦文本输入框时自动弹出虚拟键盘。默认关闭。
+    @Published var autoKeyboardEnabled: Bool {
+        didSet {
+            defaults.set(autoKeyboardEnabled, forKey: "autoKeyboardEnabled")
+            autoKeyboard.isEnabled = autoKeyboardEnabled && touchEnabled
+            if !autoKeyboardEnabled { autoKeyboardStatus = nil }
+        }
+    }
+
+    /// 失焦后自动隐藏（仅当键盘是自动弹出的时候）。默认关闭。
+    @Published var autoKeyboardHideOnFocusLoss: Bool {
+        didSet {
+            defaults.set(autoKeyboardHideOnFocusLoss, forKey: "autoKeyboardHideOnFocusLoss")
+            autoKeyboard.hidesOnFocusLoss = autoKeyboardHideOnFocusLoss
+        }
+    }
+
+    /// 自动弹出当前为何不生效（权限、外接键盘等），显示在设置页。
+    @Published private(set) var autoKeyboardStatus: String?
 
     @Published private(set) var touchConnected = false
     @Published private(set) var touchActive = false
@@ -114,6 +146,11 @@ final class AppModel: ObservableObject {
     private let mapper = DisplayMapper()
     private let touchClassifier = TouchInteractionClassifier()
     private let virtual = VirtualInputController()
+    private let autoKeyboard = AutoKeyboardCoordinator()
+    /// True while the auto-show path is driving `virtualKeyboardVisible`, so the
+    /// manual-override bookkeeping does not mistake it for a user action.
+    private var isApplyingAutoKeyboard = false
+    private var autoKeyboardHideSuppression = false
     private var touchEngine = TouchGestureEngine()
     private var trackpadEngine = TrackpadGestureEngine()
     private var touchDragDecision: Bool?
@@ -126,6 +163,10 @@ final class AppModel: ObservableObject {
     private var refreshTimer: Timer?
 
     init() {
+        let storedAutoKeyboard = defaults.object(forKey: "autoKeyboardEnabled") as? Bool ?? false
+        let storedAutoHide = defaults.bool(forKey: "autoKeyboardHideOnFocusLoss")
+        autoKeyboardEnabled = storedAutoKeyboard
+        autoKeyboardHideOnFocusLoss = storedAutoHide
         touchEnabled = defaults.object(forKey: "touchEnabled") as? Bool ?? true
         trackpadEnabled = defaults.object(forKey: "trackpadEnabled") as? Bool ?? true
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
@@ -160,6 +201,43 @@ final class AppModel: ObservableObject {
                 ?? CGDisplayBounds(CGMainDisplayID())
         }
 
+        autoKeyboard.onShow = { [weak self] frame in
+            guard let self else { return }
+            self.isApplyingAutoKeyboard = true
+            self.virtual.setKeyboardVisible(true, frame: frame)
+            self.virtualKeyboardVisible = true
+            self.isApplyingAutoKeyboard = false
+            self.resetTouch()
+        }
+        autoKeyboard.onHide = { [weak self] in
+            guard let self, self.virtualKeyboardVisible else { return }
+            self.isApplyingAutoKeyboard = true
+            self.virtualKeyboardVisible = false
+            self.isApplyingAutoKeyboard = false
+            self.resetTouch()
+        }
+        autoKeyboard.isKeyboardVisible = { [weak self] in self?.virtualKeyboardVisible ?? false }
+        autoKeyboard.keyboardSize = { [weak self] in
+            guard let self else { return VirtualKeyboardLayout.defaultSize }
+            let visible = self.virtual.panelFrames.first { $0.kind == .keyboard }?.frame
+            return visible?.size ?? VirtualKeyboardLayout.defaultSize
+        }
+        autoKeyboard.displayBounds = { [weak self] in
+            guard let self else { return [] }
+            return self.mapper.displays.map(\.bounds)
+        }
+        autoKeyboard.fallbackDisplay = { [weak self] in
+            guard let self else { return CGDisplayBounds(CGMainDisplayID()) }
+            return self.mapper.targetDisplay?.bounds
+                ?? self.mapper.displays.first?.bounds
+                ?? CGDisplayBounds(CGMainDisplayID())
+        }
+        autoKeyboard.onStatusChange = { [weak self] status in
+            self?.autoKeyboardStatus = status
+        }
+        autoKeyboard.isEnabled = autoKeyboardEnabled
+        autoKeyboard.hidesOnFocusLoss = autoKeyboardHideOnFocusLoss
+
         hid.onReport = { [weak self] kind, reportID, report, length in
             self?.handleReport(kind: kind, reportID: reportID, report: report, length: length)
         }
@@ -180,6 +258,7 @@ final class AppModel: ObservableObject {
         pointerActivityMonitor.start()
         battery.start()
         if touchEnabled { virtual.restoreVisibility() }
+        autoKeyboard.applyStoredSettings(touchEnabled: touchEnabled)
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -187,6 +266,7 @@ final class AppModel: ObservableObject {
 
     func shutdown() {
         refreshTimer?.invalidate()
+        autoKeyboard.stop()
         hid.stop()
         pointerActivityMonitor.stop()
         battery.stop()
@@ -198,6 +278,7 @@ final class AppModel: ObservableObject {
 
     func refresh() {
         mapper.refresh()
+        if autoKeyboardEnabled { autoKeyboard.refreshStatus() }
         displays = mapper.displays
         inputMonitoringGranted = permissions.inputMonitoringGranted
         eventPostingGranted = permissions.eventPostingGranted
