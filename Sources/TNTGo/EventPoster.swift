@@ -241,6 +241,12 @@ final class EventPoster {
     /// cursor the native pipeline deliberately keeps hidden.
     func releaseAll() {
         releaseInputs()
+        restorePointer()
+    }
+
+    /// Hands the cursor back to the system, undoing this pipeline's own hide.
+    /// Only the compat pipeline may call this: it is the controller that hid it.
+    func restorePointer() {
         pointerVisibility.restore()
     }
 
