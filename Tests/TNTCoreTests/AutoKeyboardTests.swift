@@ -318,6 +318,118 @@ final class AutoKeyboardTests: XCTestCase {
         XCTAssertEqual(trigger.noteFocus(textFocus()), .none)
     }
 
+    // MARK: - Manual override (user-placed keyboard)
+
+    func testManualShowOnTheSameFieldIsNeverRePositioned() {
+        // The defect: `noteManualVisibility(true)` cleared `autoShown`, so the
+        // next probe on the SAME field returned `.show` again and the coordinator
+        // moved a hand-placed panel back to the solver's frame.
+        var trigger = AutoKeyboardTrigger(isEnabled: true)
+        XCTAssertEqual(trigger.noteFocus(textFocus()), .show)
+        trigger.noteManualVisibility(false)
+        trigger.noteManualVisibility(true)      // user opens it by hand
+        XCTAssertTrue(trigger.isUserPositioned)
+        XCTAssertFalse(trigger.autoShown)
+        // Same field, next poll: the auto logic must stay out of the way.
+        XCTAssertEqual(trigger.noteFocus(textFocus()), .none)
+        XCTAssertEqual(trigger.noteFocus(textFocus()), .none)
+        XCTAssertTrue(trigger.isUserPositioned, "still the user's placement")
+        XCTAssertFalse(trigger.autoShown, "the auto logic must not claim ownership")
+    }
+
+    func testManualDragOnTheSameFieldIsNeverRePositioned() {
+        var trigger = AutoKeyboardTrigger(isEnabled: true)
+        XCTAssertEqual(trigger.noteFocus(textFocus()), .show)
+        // The user drags the panel while this field is focused.
+        trigger.noteUserMovedKeyboard()
+        XCTAssertTrue(trigger.isUserPositioned)
+        XCTAssertEqual(trigger.noteFocus(textFocus()), .none)
+        XCTAssertFalse(trigger.autoShown)
+    }
+
+    func testFocusLeavingTheFieldReleasesTheManualOverride() {
+        var trigger = AutoKeyboardTrigger(isEnabled: true)
+        _ = trigger.noteFocus(textFocus())
+        trigger.noteManualVisibility(true)
+        XCTAssertEqual(trigger.noteFocus(textFocus()), .none)
+        // Focus moves to another text field: different box, so the override on
+        // the old one is released and the new field gets auto-placed.
+        XCTAssertEqual(trigger.noteFocus(textFocus(500)), .show)
+        XCTAssertFalse(trigger.isUserPositioned)
+        // Focus moves to a non-text element, then back to a field.
+        XCTAssertEqual(trigger.noteFocus(plainFocus), .none)
+        XCTAssertEqual(trigger.noteFocus(textFocus()), .show)
+    }
+
+    func testSameFieldIsRecognisedAcrossCaretMovement() {
+        // AX posts a new frame when the caret moves inside one box; a point or
+        // two of drift must not be mistaken for "a different field", or a
+        // hand-placed keyboard would be re-positioned mid-typing.
+        let a = AutoKeyboardFocus(isTextInput: true, fieldFrame: field(x: 200, y: 300, width: 300, height: 24), displayBounds: display)
+        let nudged = AutoKeyboardFocus(isTextInput: true, fieldFrame: field(x: 201, y: 299, width: 300, height: 24), displayBounds: display)
+        XCTAssertTrue(a.isSameField(as: nudged))
+        let elsewhere = AutoKeyboardFocus(isTextInput: true, fieldFrame: field(x: 200, y: 480, width: 300, height: 24), displayBounds: display)
+        XCTAssertFalse(a.isSameField(as: elsewhere))
+
+        var trigger = AutoKeyboardTrigger(isEnabled: true)
+        _ = trigger.noteFocus(a)
+        trigger.noteManualVisibility(true)
+        XCTAssertEqual(trigger.noteFocus(nudged), .none, "caret drift must not trigger a re-placement")
+        XCTAssertTrue(trigger.isUserPositioned)
+    }
+
+    func testManualHideStillSuppressesEvenAfterAUserMove() {
+        // Hiding by hand and moving by hand are different overrides: the hide
+        // still blocks auto-show for this focus.
+        var trigger = AutoKeyboardTrigger(isEnabled: true)
+        _ = trigger.noteFocus(textFocus())
+        trigger.noteUserMovedKeyboard()
+        trigger.noteManualVisibility(false)
+        XCTAssertTrue(trigger.isSuppressed)
+        XCTAssertFalse(trigger.isUserPositioned)
+        XCTAssertEqual(trigger.noteFocus(textFocus()), .none)
+    }
+
+    func testUserMoveIsIgnoredWhenNoTextFieldIsFocused() {
+        var trigger = AutoKeyboardTrigger(isEnabled: true)
+        trigger.noteUserMovedKeyboard()
+        XCTAssertFalse(trigger.isUserPositioned, "nothing to pin when no field is focused")
+    }
+
+    func testManuallyOpenedKeyboardIsReportedAsTheUsersNotAsAHiddenOne() {
+        // The wording defect: `.none + isTextInput` fell through to "hidden by
+        // hand" even when the user had just opened the panel themselves.
+        let focus = textFocus()
+        let reason = AutoKeyboardStatus.reason(
+            decision: .none,
+            focus: focus,
+            autoShown: false,
+            isSuppressed: false,
+            isUserPositioned: true
+        )
+        XCTAssertEqual(reason, .userPositioned)
+        let message = AutoKeyboardStatus.message(for: reason)
+        XCTAssertTrue(message.contains("手动"), message)
+        XCTAssertFalse(message.contains("被手动关闭"), "the user opened it, nothing was hidden")
+    }
+
+    func testNoManualHideWordingWithoutManualHideEvidence() {
+        // Any remaining `.none + text field` combination must never claim a
+        // manual hide unless the trigger really is suppressed.
+        for autoShown in [false, true] {
+            for isUserPositioned in [false, true] {
+                let reason = AutoKeyboardStatus.reason(
+                    decision: .none,
+                    focus: textFocus(),
+                    autoShown: autoShown,
+                    isSuppressed: false,
+                    isUserPositioned: isUserPositioned
+                )
+                XCTAssertNotEqual(reason, .suppressedByManualHide)
+            }
+        }
+    }
+
     func testExternallyHiddenPanelStopsClaimingOwnership() {
         var trigger = AutoKeyboardTrigger(isEnabled: true)
         XCTAssertEqual(trigger.noteFocus(textFocus()), .show)

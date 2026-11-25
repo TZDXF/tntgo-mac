@@ -22,6 +22,9 @@ public enum AutoKeyboardStatusReason: Equatable, Sendable {
     /// Focused a text field, but the user closed the keyboard by hand for this
     /// focus; auto-show stays off until the focus moves.
     case suppressedByManualHide
+    /// Focused a text field and the keyboard is up because the user opened or
+    /// placed it themselves: the auto logic deliberately leaves it alone.
+    case userPositioned
     /// Focus is not a text input.
     case notTextInput
     /// Focus left the text field and the keyboard was hidden.
@@ -36,6 +39,7 @@ public enum AutoKeyboardStatus {
         focus: AutoKeyboardFocus,
         autoShown: Bool,
         isSuppressed: Bool,
+        isUserPositioned: Bool = false,
         placement: AutoKeyboardPlacement? = nil
     ) -> AutoKeyboardStatusReason {
         switch decision {
@@ -54,10 +58,16 @@ public enum AutoKeyboardStatus {
             if focus.isTextInput {
                 // Suppressed wins: the user really did close it by hand.
                 if isSuppressed { return .suppressedByManualHide }
+                // The user opened or placed it themselves: nothing is hidden and
+                // nothing is being overridden, so never claim a manual hide here.
+                if isUserPositioned { return .userPositioned }
                 // Otherwise the common case is "this logic already put it up and
                 // the same field is still focused" — never "hidden by hand".
                 if autoShown { return .alreadyShown }
-                return .suppressedByManualHide
+                // Last remaining case: a text field is focused and this logic is
+                // neither showing nor suppressed — treat it as "already up" too,
+                // because there is no evidence of a manual hide.
+                return .alreadyShown
             }
             return .notTextInput
         }
@@ -82,6 +92,8 @@ public enum AutoKeyboardStatus {
             return "已聚焦文本输入框，键盘已显示。"
         case .suppressedByManualHide:
             return "已聚焦文本输入框，但键盘被手动关闭，本次聚焦不再自动弹出。"
+        case .userPositioned:
+            return "已聚焦文本输入框，键盘是你手动打开或摆放的，自动逻辑不会再移动或缩放它，直到焦点离开该输入框。"
         case .notTextInput:
             return "当前聚焦的不是文本输入框。"
         case .hiddenOnFocusLoss:

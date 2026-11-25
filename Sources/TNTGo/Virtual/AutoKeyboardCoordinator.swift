@@ -93,6 +93,13 @@ final class AutoKeyboardCoordinator {
         trigger.noteManualVisibility(visible)
     }
 
+    /// Called when the user drags or resizes the keyboard panel. While a text
+    /// field is focused this pins the panel where they put it: the next probe
+    /// must not re-place it.
+    func noteUserMovedKeyboard() {
+        trigger.noteUserMovedKeyboard()
+    }
+
     func stop() {
         timer?.invalidate()
         timer = nil
@@ -155,6 +162,7 @@ final class AutoKeyboardCoordinator {
         // snapshot the two flags it just produced.
         let autoShown = trigger.autoShown
         let suppressed = trigger.isSuppressed
+        let userPositioned = trigger.isUserPositioned
 
         let placement: AutoKeyboardPlacement?
         if decision == .show {
@@ -177,6 +185,7 @@ final class AutoKeyboardCoordinator {
             focus: focus,
             autoShown: autoShown,
             isSuppressed: suppressed,
+            isUserPositioned: userPositioned,
             placement: placement
         )
         setStatus(AutoKeyboardStatus.message(for: reason))

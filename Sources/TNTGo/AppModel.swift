@@ -246,6 +246,9 @@ final class AppModel: ObservableObject {
         autoKeyboard.onStatusChange = { [weak self] status in
             self?.autoKeyboardStatus = status
         }
+        virtual.onUserMovedPanels = { [weak self] in
+            self?.autoKeyboard.noteUserMovedKeyboard()
+        }
         autoKeyboard.isEnabled = autoKeyboardEnabled
         autoKeyboard.hidesOnFocusLoss = autoKeyboardHideOnFocusLoss
         autoKeyboard.ignoresExternalKeyboards = autoKeyboardIgnoresExternalKeyboards

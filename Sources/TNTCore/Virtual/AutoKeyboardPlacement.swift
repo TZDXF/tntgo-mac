@@ -22,9 +22,16 @@ public struct AutoKeyboardPlacement: Equatable, Sendable {
     public static let margin: CGFloat = 8
     /// Hard floor for the shrink step, independent of the panel's manual
     /// minimum (`VirtualKeyboardLayout.minimumHeight`). Covering the caret is
-    /// worse than a slightly smaller keyboard, and on a 1080×720 screen a 260 pt
-    /// panel does not fit beside a centred 180 pt field at all. 180 pt still
-    /// leaves ~38 pt tall keys at the panel's 2:1 aspect ratio.
+    /// worse than a small keyboard, and on a 1080×720 screen a 260 pt panel does
+    /// not fit beside a centred 180 pt field at all.
+    ///
+    /// The trade-off is deliberate and measured (see README): at 180 pt the
+    /// panel is 360×180 and the narrowest key is ≈21.7 × 24.4 pt, below Apple's
+    /// 44 pt guidance and even below the 30 pt floor used elsewhere in this
+    /// project. Raising the floor to ≈240 pt (keys ≈30 pt) would put the panel
+    /// back into overlap for fields taller than ~240 pt, reintroducing the bug
+    /// this shrink step exists to fix — so the floor stays at 180 and the
+    /// limitation is documented instead of hidden.
     public static let shrinkFloorHeight: CGFloat = 180
 
     public enum Side: Equatable, Sendable {

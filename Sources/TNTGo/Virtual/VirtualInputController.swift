@@ -17,6 +17,9 @@ final class VirtualInputController {
     /// must be reachable by the touchscreen, so this is the touch target
     /// display rather than the union of every display.
     var placementBounds: () -> CGRect = { .null }
+    /// The user dragged or resized the panels by hand. The auto-show logic uses
+    /// this to stop re-positioning a keyboard the user has placed themselves.
+    var onUserMovedPanels: () -> Void = {}
 
     private(set) var trackpadVisible = false
     private(set) var keyboardVisible = false
@@ -227,6 +230,7 @@ final class VirtualInputController {
                     visibleBounds: placementBounds()
                 )
                 window.setFrame(moved)
+                onUserMovedPanels()
             case .resizeLeft, .resizeRight, .resizeBottom:
                 let resized = VirtualPanelResize.fromEdge(
                     frame: window.frame,
@@ -235,6 +239,7 @@ final class VirtualInputController {
                     minimumSize: VirtualTrackpadLayout.minimumSize
                 )
                 window.setFrame(resized)
+                onUserMovedPanels()
             case .move, .leftButton, .rightButton:
                 for action in trackpadEngine.move(to: local) {
                     onPointerAction(action)
@@ -253,6 +258,7 @@ final class VirtualInputController {
                     visibleBounds: placementBounds()
                 )
                 window.setFrame(moved)
+                onUserMovedPanels()
             case .resizeBottom:
                 let resized = VirtualPanelResize.proportionalFromBottom(
                     frame: window.frame,
@@ -279,6 +285,7 @@ final class VirtualInputController {
                     width: height * VirtualKeyboardLayout.aspectRatio,
                     height: height
                 ))
+                onUserMovedPanels()
             case .resizeLeft, .resizeRight, .move, .leftButton, .rightButton, .none:
                 break
             }
