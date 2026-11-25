@@ -1,0 +1,69 @@
+import CoreGraphics
+
+/// Frame math for the floating virtual panels. Frames are in Quartz global
+/// display coordinates (y grows downwards), the space the touch mapper uses.
+public enum VirtualPanelResize {
+    /// Resizes a free-form panel from one edge, leaving the opposite edge fixed.
+    /// Only left, right and bottom are offered: the top strip is the drag
+    /// handle and must never also act as a resize grip.
+    public static func fromEdge(
+        frame: CGRect,
+        edge: VirtualPanelEdge,
+        delta: CGSize,
+        minimumSize: CGSize
+    ) -> CGRect {
+        var frame = frame
+        switch edge {
+        case .left:
+            // Dragging right (positive dx) shrinks the panel from the right edge.
+            let width = max(minimumSize.width, frame.width - delta.width)
+            frame.origin.x = frame.maxX - width
+            frame.size.width = width
+        case .right:
+            frame.size.width = max(minimumSize.width, frame.width + delta.width)
+        case .bottom:
+            // Top edge stays put, the panel grows downwards.
+            frame.size.height = max(minimumSize.height, frame.height + delta.height)
+        }
+        return frame
+    }
+
+    /// Resizes proportionally from the bottom edge: the top-left corner stays
+    /// fixed, height follows the drag, and the width is derived from the aspect
+    /// ratio so the key grid never distorts.
+    public static func proportionalFromBottom(
+        frame: CGRect,
+        deltaHeight: CGFloat,
+        aspectRatio: CGFloat,
+        minimumHeight: CGFloat
+    ) -> CGRect {
+        let height = max(minimumHeight, frame.height + deltaHeight)
+        return CGRect(x: frame.minX, y: frame.minY, width: height * aspectRatio, height: height)
+    }
+
+    /// Moves the panel by a drag delta. The panel is kept fully inside
+    /// `visibleBounds` so its drag handle can always be grabbed again; a panel
+    /// larger than the display is pinned to the visible origin instead.
+    public static func dragged(
+        frame: CGRect,
+        delta: CGSize,
+        handleHeight: CGFloat,
+        visibleBounds: CGRect
+    ) -> CGRect {
+        var frame = frame
+        frame.origin.x += delta.width
+        frame.origin.y += delta.height
+        guard !visibleBounds.isNull, !visibleBounds.isEmpty else { return frame }
+        let maxX = max(visibleBounds.minX, visibleBounds.maxX - frame.width)
+        frame.origin.x = min(max(frame.origin.x, visibleBounds.minX), maxX)
+        let maxY = max(visibleBounds.minY, visibleBounds.maxY - max(frame.height, handleHeight))
+        frame.origin.y = min(max(frame.origin.y, visibleBounds.minY), maxY)
+        return frame
+    }
+}
+
+public enum VirtualPanelEdge: Equatable, Sendable {
+    case left
+    case right
+    case bottom
+}

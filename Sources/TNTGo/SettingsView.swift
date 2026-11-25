@@ -154,6 +154,32 @@ struct SettingsView: View {
 
     private var generalPage: some View {
         Group {
+            SettingsCard("悬浮虚拟面板") {
+                settingsToggle(
+                    "虚拟触控板",
+                    detail: "在屏幕上显示可拖拽缩放的触控板，用触屏控制指针",
+                    isOn: $model.virtualTrackpadVisible
+                )
+                Divider()
+                settingsToggle(
+                    "虚拟键盘",
+                    detail: "在屏幕上显示 26 键与数字小键盘",
+                    isOn: $model.virtualKeyboardVisible
+                )
+                Divider()
+                HStack(alignment: .center, spacing: 16) {
+                    settingsLabel("重置面板位置", detail: "把两个面板恢复为默认大小和位置")
+                    Spacer()
+                    Button("重置", systemImage: "arrow.uturn.backward") {
+                        model.resetVirtualPanels()
+                    }
+                }
+                Text("面板由 TNT go 触屏直接操作：顶部白条拖拽，左边、右边和下边拖动调整大小；虚拟键盘只支持从底部等比缩放。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+            }
+
             SettingsCard("应用") {
                 settingsToggle(
                     "登录时自动启动",

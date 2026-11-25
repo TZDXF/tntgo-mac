@@ -1,0 +1,435 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import TNTCore
+
+/// Owns the floating virtual trackpad and keyboard: window lifetime, drag and
+/// resize handling, pointer/keyboard event generation and frame persistence.
+///
+/// The panels are driven exclusively by TNT go touches. `AppModel` maps each
+/// touchscreen contact into global Quartz coordinates and hands the ones that
+/// land on a panel to this controller instead of the touch gesture engine.
+@MainActor
+final class VirtualInputController {
+    var onPointerAction: (VirtualPointerAction) -> Void = { _ in }
+    var onKeyStroke: (VirtualKeyStroke) -> Void = { _ in }
+    /// Display bounds in Quartz coordinates that the panels stay inside. They
+    /// must be reachable by the touchscreen, so this is the touch target
+    /// display rather than the union of every display.
+    var placementBounds: () -> CGRect = { .null }
+
+    private(set) var trackpadVisible = false
+    private(set) var keyboardVisible = false
+
+    private var trackpadWindow: VirtualPanelWindow?
+    private var keyboardWindow: VirtualPanelWindow?
+    private var trackpadView: VirtualTrackpadView?
+    private var keyboardView: VirtualKeyboardView?
+
+    private var trackpadEngine = VirtualTrackpadEngine()
+    private var keyboardState = VirtualKeyboardState()
+    private var activeTouch: ActiveTouch?
+    private var deleteRepeatTimer: Timer?
+    /// Window order back to front. Kept in sync with the panels actually shown
+    /// so hit testing agrees with what the user sees on top.
+    private var zOrder: [VirtualPanelKind] = []
+
+    private let defaults = UserDefaults.standard
+
+    private struct ActiveTouch {
+        let panel: VirtualPanelKind
+        let id: UInt8
+        var lastPoint: CGPoint
+        var zone: VirtualPanelZone
+    }
+
+    // MARK: - Visibility
+
+    func setTrackpadVisible(_ visible: Bool) {
+        guard visible != trackpadVisible else { return }
+        trackpadVisible = visible
+        if visible {
+            makeTrackpadWindow()
+            trackpadWindow?.show()
+            raise(.trackpad)
+        } else {
+            endActiveTouch()
+            trackpadWindow?.hide()
+        }
+        saveVisibility()
+    }
+
+    func setKeyboardVisible(_ visible: Bool) {
+        guard visible != keyboardVisible else { return }
+        keyboardVisible = visible
+        if visible {
+            makeKeyboardWindow()
+            keyboardWindow?.show()
+            raise(.keyboard)
+        } else {
+            endActiveTouch()
+            keyboardWindow?.hide()
+        }
+        saveVisibility()
+    }
+
+    func restoreVisibility() {
+        let trackpad = defaults.bool(forKey: Keys.trackpadVisible)
+        let keyboard = defaults.bool(forKey: Keys.keyboardVisible)
+        // The panels are shown in a deliberate order (trackpad first, keyboard
+        // on top) rather than replaying save order, so the keyboard is always
+        // reachable even when the panels overlap.
+        setTrackpadVisible(trackpad)
+        setKeyboardVisible(keyboard)
+    }
+
+    func hideAll() {
+        trackpadVisible = false
+        keyboardVisible = false
+        zOrder.removeAll()
+        endActiveTouch()
+        trackpadWindow?.hide()
+        keyboardWindow?.hide()
+    }
+
+    // MARK: - Hit testing
+
+    /// Panels in hit-test order: the most recently shown panel is on top.
+    var panelFrames: [VirtualPanelFrame] {
+        var frames: [VirtualPanelFrame] = []
+        for kind in zOrder {
+            switch kind {
+            case .trackpad:
+                guard trackpadVisible, let trackpadWindow else { continue }
+                frames.append(VirtualPanelFrame(kind: .trackpad, frame: trackpadWindow.frame))
+            case .keyboard:
+                guard keyboardVisible, let keyboardWindow else { continue }
+                frames.append(VirtualPanelFrame(kind: .keyboard, frame: keyboardWindow.frame))
+            }
+        }
+        return frames
+    }
+
+    func panel(at point: InputPoint) -> VirtualPanelKind? {
+        VirtualPanelHitTesting(frames: panelFrames).panel(at: point.cgPoint)
+    }
+
+    /// Moves a panel that ended up outside the current display layout.
+    func clampToVisibleBounds() {
+        let bounds = placementBounds()
+        guard !bounds.isNull, !bounds.isEmpty else { return }
+        for window in [trackpadWindow, keyboardWindow].compactMap({ $0 }) {
+            var frame = window.frame
+            if frame.maxX > bounds.maxX || frame.minX < bounds.minX || frame.minY < bounds.minY || frame.minY > bounds.maxY {
+                frame.origin.x = min(max(frame.minX, bounds.minX + 16), max(bounds.minX + 16, bounds.maxX - frame.width - 16))
+                frame.origin.y = min(max(frame.minY, bounds.minY + 16), max(bounds.minY + 16, bounds.maxY - 48))
+                window.setFrame(frame)
+            }
+        }
+    }
+
+    /// Puts both panels back at their default size and shelf position, discarding
+    /// any stored drag/resize state.
+    func resetFrames() {
+        defaults.removeObject(forKey: Keys.trackpadFrame)
+        defaults.removeObject(forKey: Keys.keyboardFrame)
+        if trackpadWindow != nil { trackpadWindow?.hide(); trackpadWindow = nil; trackpadView = nil }
+        if keyboardWindow != nil { keyboardWindow?.hide(); keyboardWindow = nil; keyboardView = nil }
+        activeTouch = nil
+        trackpadEngine.reset()
+        if trackpadVisible { makeTrackpadWindow(); trackpadWindow?.show() }
+        if keyboardVisible { makeKeyboardWindow(); keyboardWindow?.show() }
+        zOrder = [.trackpad, .keyboard]
+    }
+
+    // MARK: - Touch driving
+
+    func beginTouch(id: UInt8, panel: VirtualPanelKind, at point: InputPoint) {
+        raise(panel)
+        let window = window(for: panel)
+        let local = localPoint(point.cgPoint, in: window)
+        switch panel {
+        case .trackpad:
+            let zone = trackpadView?.layout.zone(at: local) ?? .none
+            trackpadEngine.reset()
+            trackpadView?.pressedZone = zone
+            for action in trackpadEngine.begin(zone: zone, at: local) {
+                onPointerAction(action)
+            }
+            activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, zone: zone)
+        case .keyboard:
+            let layout = keyboardView?.layout
+            if layout?.bottomGripRect.contains(local) == true {
+                activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, zone: .resizeBottom)
+            } else if layout?.handleRect.contains(local) == true {
+                activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, zone: .handle)
+            } else {
+                activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, zone: .none)
+                if let key = layout?.key(at: local) {
+                    pressKey(key)
+                }
+            }
+        }
+    }
+
+    func continueTouch(id: UInt8, at point: InputPoint) {
+        guard var touch = activeTouch, touch.id == id else { return }
+        let window = window(for: touch.panel)
+        let local = localPoint(point.cgPoint, in: window)
+        let delta = CGSize(width: local.x - touch.lastPoint.x, height: local.y - touch.lastPoint.y)
+        touch.lastPoint = local
+        activeTouch = touch
+        guard delta != .zero, let window else { return }
+
+        switch touch.panel {
+        case .trackpad:
+            switch touch.zone {
+            case .handle:
+                let moved = VirtualPanelResize.dragged(
+                    frame: window.frame,
+                    delta: delta,
+                    handleHeight: VirtualTrackpadLayout.handleHeight,
+                    visibleBounds: placementBounds()
+                )
+                window.setFrame(moved)
+            case .resizeLeft, .resizeRight, .resizeBottom:
+                let resized = VirtualPanelResize.fromEdge(
+                    frame: window.frame,
+                    edge: touch.zone == .resizeLeft ? .left : (touch.zone == .resizeRight ? .right : .bottom),
+                    delta: delta,
+                    minimumSize: VirtualTrackpadLayout.minimumSize
+                )
+                window.setFrame(resized)
+            case .move, .leftButton, .rightButton:
+                for action in trackpadEngine.move(to: local) {
+                    onPointerAction(action)
+                }
+            case .none:
+                break
+            }
+
+        case .keyboard:
+            switch touch.zone {
+            case .handle:
+                let moved = VirtualPanelResize.dragged(
+                    frame: window.frame,
+                    delta: delta,
+                    handleHeight: VirtualKeyboardLayout.handleHeight,
+                    visibleBounds: placementBounds()
+                )
+                window.setFrame(moved)
+            case .resizeBottom:
+                let resized = VirtualPanelResize.proportionalFromBottom(
+                    frame: window.frame,
+                    deltaHeight: delta.height,
+                    aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                    minimumHeight: VirtualKeyboardLayout.minimumHeight
+                )
+                // The panel grows from a fixed top-left corner, so clamp by the
+                // bound that binds first: the bottom edge or the right edge.
+                var height = resized.height
+                let bounds = placementBounds()
+                if !bounds.isNull, !bounds.isEmpty {
+                    if resized.maxY > bounds.maxY {
+                        height = min(height, bounds.maxY - resized.minY)
+                    }
+                    if resized.maxX > bounds.maxX {
+                        height = min(height, (bounds.maxX - resized.minX) / VirtualKeyboardLayout.aspectRatio)
+                    }
+                    height = max(VirtualKeyboardLayout.minimumHeight, height)
+                }
+                window.setFrame(CGRect(
+                    x: resized.minX,
+                    y: resized.minY,
+                    width: height * VirtualKeyboardLayout.aspectRatio,
+                    height: height
+                ))
+            case .resizeLeft, .resizeRight, .move, .leftButton, .rightButton, .none:
+                break
+            }
+        }
+    }
+
+    func endTouch(id: UInt8) {
+        guard let touch = activeTouch, touch.id == id else { return }
+        stopDeleteRepeat()
+        switch touch.panel {
+        case .trackpad:
+            for action in trackpadEngine.end() { onPointerAction(action) }
+            trackpadView?.pressedZone = .none
+            trackpadEngine.reset()
+            persistTrackpadFrame()
+        case .keyboard:
+            if let key = keyboardView?.pressedKey {
+                releaseKey(key)
+            }
+            persistKeyboardFrame()
+        }
+        activeTouch = nil
+    }
+
+    private func endActiveTouch() {
+        guard let touch = activeTouch else { return }
+        endTouch(id: touch.id)
+    }
+
+    // MARK: - Keyboard
+
+    private func pressKey(_ key: VirtualKey) {
+        keyboardView?.pressedKey = key
+        guard let stroke = keyboardState.press(key) else {
+            // State-only key (shift / mode toggle): nothing to type.
+            applyKeyboardState()
+            flashKey(key)
+            return
+        }
+        keyboardView?.mode = keyboardState.mode
+        keyboardView?.isShifted = keyboardState.isShifted
+        onKeyStroke(stroke)
+        if stroke == .delete { startDeleteRepeat() }
+    }
+
+    private func releaseKey(_ key: VirtualKey) {
+        stopDeleteRepeat()
+        keyboardView?.pressedKey = nil
+    }
+
+    private func applyKeyboardState() {
+        keyboardView?.mode = keyboardState.mode
+        keyboardView?.isShifted = keyboardState.isShifted
+    }
+
+    /// State-only keys briefly show as pressed even though no text is typed.
+    private func flashKey(_ key: VirtualKey) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            if self?.keyboardView?.pressedKey == key {
+                self?.keyboardView?.pressedKey = nil
+            }
+        }
+    }
+
+    private func startDeleteRepeat() {
+        stopDeleteRepeat()
+        let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.onKeyStroke(.delete) }
+        }
+        deleteRepeatTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func stopDeleteRepeat() {
+        deleteRepeatTimer?.invalidate()
+        deleteRepeatTimer = nil
+    }
+
+    // MARK: - Windows
+
+    private func makeTrackpadWindow() {
+        guard trackpadWindow == nil else { return }
+        let frame = storedFrame(for: .trackpad) ?? defaultFrame(for: .trackpad)
+        let view = VirtualTrackpadView(frame: CGRect(origin: .zero, size: frame.size))
+        let window = VirtualPanelWindow(kind: .trackpad, frame: frame, contentView: view)
+        trackpadView = view
+        trackpadWindow = window
+        window.show()
+    }
+
+    private func makeKeyboardWindow() {
+        guard keyboardWindow == nil else { return }
+        let frame = storedFrame(for: .keyboard) ?? defaultFrame(for: .keyboard)
+        let view = VirtualKeyboardView(frame: CGRect(origin: .zero, size: frame.size))
+        view.mode = keyboardState.mode
+        view.isShifted = keyboardState.isShifted
+        let window = VirtualPanelWindow(kind: .keyboard, frame: frame, contentView: view)
+        keyboardView = view
+        keyboardWindow = window
+        window.show()
+    }
+
+    private func window(for panel: VirtualPanelKind) -> VirtualPanelWindow? {
+        panel == .trackpad ? trackpadWindow : keyboardWindow
+    }
+
+    /// Puts the panel on top visually and in hit-test order, so what the user
+    /// sees on top is what receives the touch.
+    private func raise(_ panel: VirtualPanelKind) {
+        zOrder.removeAll { $0 == panel }
+        zOrder.append(panel)
+        window(for: panel)?.bringToFront()
+    }
+
+    private func localPoint(_ point: CGPoint, in window: VirtualPanelWindow?) -> CGPoint {
+        guard let window else { return point }
+        // Panel views are flipped, so their local origin is the top-left corner
+        // of the frame, which is exactly Quartz's y-down convention.
+        return CGPoint(x: point.x - window.frame.minX, y: point.y - window.frame.minY)
+    }
+
+    private func defaultFrame(for panel: VirtualPanelKind) -> CGRect {
+        let bounds = placementBounds()
+        let anchor = bounds.isNull || bounds.isEmpty
+            ? CGDisplayBounds(CGMainDisplayID())
+            : bounds
+        switch panel {
+        case .trackpad:
+            let size = VirtualTrackpadLayout.defaultSize
+            return CGRect(
+                x: anchor.minX + 24,
+                y: anchor.maxY - size.height - 24,
+                width: size.width,
+                height: size.height
+            )
+        case .keyboard:
+            let size = VirtualKeyboardLayout.defaultSize
+            return CGRect(
+                x: anchor.midX - size.width / 2,
+                y: anchor.maxY - size.height - 24,
+                width: size.width,
+                height: size.height
+            )
+        }
+    }
+
+    private func storedFrame(for panel: VirtualPanelKind) -> CGRect? {
+        guard let string = defaults.string(forKey: panel == .trackpad ? Keys.trackpadFrame : Keys.keyboardFrame) else {
+            return nil
+        }
+        let rect = NSRectFromString(string)
+        guard rect.width >= 40, rect.height >= 40 else { return nil }
+        if panel == .keyboard {
+            let height = max(VirtualKeyboardLayout.minimumHeight, rect.height)
+            return CGRect(
+                x: rect.minX,
+                y: rect.minY,
+                width: height * VirtualKeyboardLayout.aspectRatio,
+                height: height
+            )
+        }
+        return rect
+    }
+
+    private func persistTrackpadFrame() {
+        if let frame = trackpadWindow?.frame {
+            defaults.set(NSStringFromRect(frame), forKey: Keys.trackpadFrame)
+        }
+    }
+
+    private func persistKeyboardFrame() {
+        if let frame = keyboardWindow?.frame {
+            defaults.set(NSStringFromRect(frame), forKey: Keys.keyboardFrame)
+        }
+    }
+
+    private func saveVisibility() {
+        defaults.set(trackpadVisible, forKey: Keys.trackpadVisible)
+        defaults.set(keyboardVisible, forKey: Keys.keyboardVisible)
+    }
+
+    private enum Keys {
+        static let trackpadVisible = "virtualTrackpadVisible"
+        static let keyboardVisible = "virtualKeyboardVisible"
+        static let trackpadFrame = "virtualTrackpadFrame"
+        static let keyboardFrame = "virtualKeyboardFrame"
+    }
+}

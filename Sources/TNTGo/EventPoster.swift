@@ -145,12 +145,59 @@ final class EventPoster {
         }
     }
 
+    /// Moves and clicks produced by the on-screen virtual trackpad. The pointer
+    /// stays visible: it is a trackpad, not direct manipulation.
+    func postVirtualPointer(_ action: VirtualPointerAction) {
+        prepareForPointerInput()
+        switch action {
+        case .movePointer(let delta):
+            cancelMomentum()
+            postRelativeMove(delta: InputPoint(delta), gain: 0.9 * pointerSpeed)
+        case .button(let button, let down):
+            if down { cancelMomentum() }
+            if button == .left {
+                postLeft(down: down, at: cursorLocation(), owner: .virtual)
+            } else {
+                if down {
+                    rightButtonDown = true
+                    buttonDownOwner = .virtual
+                } else {
+                    guard buttonDownOwner == .virtual else { break }
+                    rightButtonDown = false
+                    buttonDownOwner = nil
+                }
+                postMouse(
+                    type: down ? .rightMouseDown : .rightMouseUp,
+                    button: .right,
+                    at: cursorLocation()
+                )
+            }
+        }
+    }
+
+    /// Types one key from the on-screen keyboard. Printable keys carry a
+    /// Unicode payload so the result does not depend on the active keyboard
+    /// layout; editing keys use their standard virtual key codes.
+    func postVirtualKey(_ stroke: VirtualKeyStroke) {
+        // Typing never moves the pointer, so the pointer-visibility bookkeeping
+        // that touch and trackpad input needs is deliberately skipped here.
+        switch stroke {
+        case .text(let text):
+            postUnicode(text)
+        case .delete:
+            postVirtualKeyCode(51)
+        case .returnKey:
+            postVirtualKeyCode(36)
+        }
+    }
+
     func releaseAll() {
         cancelMomentum()
         let point = cursorLocation()
         if let leftButtonOwner { postLeft(down: false, at: point, owner: leftButtonOwner) }
         if rightButtonDown {
             rightButtonDown = false
+            buttonDownOwner = nil
             postMouse(type: .rightMouseUp, button: .right, at: point)
         }
         mouseButtons = 0
@@ -403,6 +450,37 @@ final class EventPoster {
         case touch
         case trackpad
         case mouse
+        case virtual
+    }
+
+    private var buttonDownOwner: ButtonOwner?
+
+    private func postUnicode(_ text: String) {
+        // Text insertion is driven by the key-down event. Repeating the Unicode
+        // payload on key-up would double-insert in apps that act on it.
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true) else { return }
+        let units = Array(text.utf16)
+        units.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: base)
+        }
+        down.flags = []
+        down.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
+        down.post(tap: .cghidEventTap)
+        markAndPost(CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false))
+    }
+
+    private func postVirtualKeyCode(_ key: CGKeyCode) {
+        markAndPost(CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true))
+        markAndPost(CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false))
+    }
+
+    /// Tags synthetic events with the app's source marker, so
+    /// `PointerActivityMonitor` never mistakes them for hardware input.
+    private func markAndPost(_ event: CGEvent?) {
+        guard let event else { return }
+        event.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
+        event.post(tap: .cghidEventTap)
     }
 
     private enum HotkeyModifier {

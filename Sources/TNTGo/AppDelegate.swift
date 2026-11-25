@@ -83,6 +83,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pad.tag = 11
         menu.addItem(pad)
         menu.addItem(.separator())
+        let virtualTrackpad = NSMenuItem(title: "虚拟触控板", action: #selector(toggleVirtualTrackpad), keyEquivalent: "")
+        virtualTrackpad.target = self
+        virtualTrackpad.tag = 12
+        menu.addItem(virtualTrackpad)
+        let virtualKeyboard = NSMenuItem(title: "虚拟键盘", action: #selector(toggleVirtualKeyboard), keyEquivalent: "")
+        virtualKeyboard.target = self
+        virtualKeyboard.tag = 13
+        menu.addItem(virtualKeyboard)
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "退出 TNT go", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
         updateStatusIcon()
@@ -96,6 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : "TNT go 电量：未连接"
         menu.item(withTag: 10)?.state = model.touchEnabled ? .on : .off
         menu.item(withTag: 11)?.state = model.trackpadEnabled ? .on : .off
+        menu.item(withTag: 12)?.state = model.virtualTrackpadVisible ? .on : .off
+        menu.item(withTag: 13)?.state = model.virtualKeyboardVisible ? .on : .off
     }
 
     private func updateStatusIcon() {
@@ -123,5 +134,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleTrackpad() {
         model?.trackpadEnabled.toggle()
+    }
+
+    @objc private func toggleVirtualTrackpad() {
+        model?.virtualTrackpadVisible.toggle()
+    }
+
+    @objc private func toggleVirtualKeyboard() {
+        model?.virtualKeyboardVisible.toggle()
     }
 }

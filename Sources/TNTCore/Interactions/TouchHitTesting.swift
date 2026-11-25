@@ -62,6 +62,3 @@ public enum TouchHitTesting {
     }
 }
 
-private extension InputPoint {
-    var cgPoint: CGPoint { CGPoint(x: x, y: y) }
-}

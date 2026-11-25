@@ -11,7 +11,14 @@ final class AppModel: ObservableObject {
     @Published var touchEnabled: Bool {
         didSet {
             defaults.set(touchEnabled, forKey: "touchEnabled")
-            if !touchEnabled { resetTouch() }
+            if !touchEnabled {
+                // Floating panels are driven by the touchscreen, so they are
+                // useless while touch processing is off; hide them instead of
+                // leaving an inert panel on screen.
+                virtualTrackpadVisible = false
+                virtualKeyboardVisible = false
+                resetTouch()
+            }
         }
     }
     @Published var trackpadEnabled: Bool {
@@ -61,11 +68,27 @@ final class AppModel: ObservableObject {
             defaults.set(selectedDisplayID, forKey: "selectedDisplayID")
             mapper.selectedDisplayID = selectedDisplayID
             resetTouch()
+            virtual.clampToVisibleBounds()
         }
     }
     @Published var touchDragMode: Int {
         didSet {
             defaults.set(touchDragMode, forKey: "touchDragMode")
+            resetTouch()
+        }
+    }
+
+    @Published var virtualTrackpadVisible: Bool {
+        didSet {
+            guard virtualTrackpadVisible != oldValue else { return }
+            virtual.setTrackpadVisible(virtualTrackpadVisible)
+            resetTouch()
+        }
+    }
+    @Published var virtualKeyboardVisible: Bool {
+        didSet {
+            guard virtualKeyboardVisible != oldValue else { return }
+            virtual.setKeyboardVisible(virtualKeyboardVisible)
             resetTouch()
         }
     }
@@ -90,11 +113,16 @@ final class AppModel: ObservableObject {
     private let pointerActivityMonitor = PointerActivityMonitor()
     private let mapper = DisplayMapper()
     private let touchClassifier = TouchInteractionClassifier()
+    private let virtual = VirtualInputController()
     private var touchEngine = TouchGestureEngine()
     private var trackpadEngine = TrackpadGestureEngine()
     private var touchDragDecision: Bool?
     private var touchOffset = InputPoint.zero
     private var touchInProgress = false
+    /// Contact currently driving a floating virtual panel. While set, every
+    /// other contact is ignored so a second finger cannot interleave with a
+    /// panel drag or key press.
+    private var virtualTouch: (id: UInt8, panel: VirtualPanelKind)?
     private var refreshTimer: Timer?
 
     init() {
@@ -108,6 +136,11 @@ final class AppModel: ObservableObject {
         touchReverseScroll = defaults.bool(forKey: "touchReverseScroll")
         selectedDisplayID = CGDirectDisplayID(defaults.integer(forKey: "selectedDisplayID"))
         touchDragMode = defaults.integer(forKey: "touchDragMode")
+        // The panels are driven by the touchscreen only, so they stay hidden
+        // while touch processing is disabled.
+        let touchOn = defaults.object(forKey: "touchEnabled") as? Bool ?? true
+        virtualTrackpadVisible = touchOn && defaults.bool(forKey: "virtualTrackpadVisible")
+        virtualKeyboardVisible = touchOn && defaults.bool(forKey: "virtualKeyboardVisible")
         loginItemEnabled = SMAppService.mainApp.status == .enabled
 
         mapper.selectedDisplayID = selectedDisplayID
@@ -118,6 +151,14 @@ final class AppModel: ObservableObject {
         poster.tapToClick = tapToClick
         poster.gesturesEnabled = gesturesEnabled
         poster.displayBounds = { [weak self] in self?.mapper.unitedBounds ?? .null }
+        virtual.onPointerAction = { [weak self] action in self?.poster.postVirtualPointer(action) }
+        virtual.onKeyStroke = { [weak self] stroke in self?.poster.postVirtualKey(stroke) }
+        virtual.placementBounds = { [weak self] in
+            guard let self else { return .null }
+            return mapper.targetDisplay?.bounds
+                ?? mapper.displays.first?.bounds
+                ?? CGDisplayBounds(CGMainDisplayID())
+        }
 
         hid.onReport = { [weak self] kind, reportID, report, length in
             self?.handleReport(kind: kind, reportID: reportID, report: report, length: length)
@@ -138,6 +179,7 @@ final class AppModel: ObservableObject {
         hid.start()
         pointerActivityMonitor.start()
         battery.start()
+        if touchEnabled { virtual.restoreVisibility() }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -149,6 +191,7 @@ final class AppModel: ObservableObject {
         pointerActivityMonitor.stop()
         battery.stop()
         media.shutdown()
+        virtual.hideAll()
         resetTouch()
         resetTrackpad()
     }
@@ -161,7 +204,14 @@ final class AppModel: ObservableObject {
         if inputMonitoringGranted { pointerActivityMonitor.start() }
         loginItemEnabled = SMAppService.mainApp.status == .enabled
         media.refresh()
+        virtual.clampToVisibleBounds()
         refreshDeviceState()
+    }
+
+    /// Restores both panels to their default size and position.
+    func resetVirtualPanels() {
+        virtual.resetFrames()
+        resetTouch()
     }
 
     func requestInputMonitoring() {
@@ -204,11 +254,18 @@ final class AppModel: ObservableObject {
     }
 
     private func resetTouch() {
+        endVirtualTouch()
         touchEngine.reset()
         touchDragDecision = nil
         touchOffset = .zero
         touchInProgress = false
         poster.releaseAll()
+    }
+
+    private func endVirtualTouch() {
+        guard let virtualTouch else { return }
+        self.virtualTouch = nil
+        virtual.endTouch(id: virtualTouch.id)
     }
 
     private func resetTrackpad() {
@@ -237,6 +294,21 @@ final class AppModel: ObservableObject {
                     guard let point = mapper.point(for: contact) else { return nil }
                     return (contact.id, point)
                 }
+
+                // A floating panel owns the whole touch stream while a finger is
+                // on it: moving that one contact drives the panel, and every other
+                // contact is dropped so a stray finger cannot type or drag too.
+                if let owned = virtualTouch {
+                    if let contact = rawContacts.first(where: { $0.id == owned.id }) {
+                        virtual.continueTouch(id: owned.id, at: contact.point)
+                    } else {
+                        // The owning finger lifted or was lost: release the panel
+                        // and return the touch pipeline to a clean state.
+                        resetTouch()
+                    }
+                    return
+                }
+
                 if rawContacts.isEmpty {
                     // Release actions are posted below; showing the cursor here
                     // guarantees tap/drag completion cannot leave it hidden.
@@ -245,6 +317,23 @@ final class AppModel: ObservableObject {
                     touchOffset = .zero
                     touchInProgress = false
                 } else {
+                    // Panel ownership is decided once, on the report that starts
+                    // the contact. A finger that begins elsewhere and slides onto
+                    // a panel keeps driving the app underneath, exactly like a
+                    // real overlay would not be touched by accident.
+                    if !touchInProgress, rawContacts.count == 1, let first = rawContacts.first,
+                       let panel = virtual.panel(at: first.point) {
+                        virtualTouch = (first.id, panel)
+                        // Anything the touch pipeline already started (a direct
+                        // drag, a pan, inertia) must end before the panel takes
+                        // over, otherwise it would be left hanging.
+                        poster.releaseAll()
+                        touchEngine.reset()
+                        touchDragDecision = nil
+                        touchOffset = .zero
+                        virtual.beginTouch(id: first.id, panel: panel, at: first.point)
+                        return
+                    }
                     poster.touchBeganOrContinued()
                     if !touchInProgress {
                         touchInProgress = true
