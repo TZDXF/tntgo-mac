@@ -46,6 +46,22 @@ final class EventPoster {
         prepareForPointerInput()
     }
 
+    func revealDock(in bounds: CGRect) {
+        // Keep the pointer hidden and park it just past the bottom display
+        // edge, matching the pointer condition used by Dock auto-reveal.
+        let point = CGPoint(x: bounds.midX, y: bounds.maxY + 8)
+        guard let event = CGEvent(
+            mouseEventSource: source,
+            mouseType: .mouseMoved,
+            mouseCursorPosition: point,
+            mouseButton: .left
+        ) else { return }
+        event.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
+        InputEventTag.mark(event)
+        event.post(tap: .cghidEventTap)
+    }
+
     func post(_ action: TouchAction) {
         switch action {
         case .tap(let point, let clickCount):

@@ -96,6 +96,7 @@ final class AppModel: ObservableObject {
     private let mapper = DisplayMapper()
     private let touchClassifier = TouchInteractionClassifier()
     private var touchEngine = TouchGestureEngine()
+    private var nativeEdgeGesture = NativeTouchEdgeGestureTracker()
     private var trackpadEngine = TrackpadGestureEngine()
     private var touchDragDecision: Bool?
     private var touchOffset = InputPoint.zero
@@ -253,6 +254,7 @@ final class AppModel: ObservableObject {
 
     private func resetTouch() {
         nativePointerVisibility.restore()
+        nativeEdgeGesture.reset()
         touchEngine.reset()
         touchDragDecision = nil
         touchOffset = .zero
@@ -303,7 +305,11 @@ final class AppModel: ObservableObject {
             case .touchScreen:
                 guard let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
                 if nativeTouchActive {
-                    if touch.contacts.contains(where: \.isActive) {
+                    let activeContacts = touch.contacts.filter(\.isActive)
+                    if nativeEdgeGesture.process(contacts: activeContacts) {
+                        poster.revealDock(in: mapper.targetDisplay?.bounds ?? CGDisplayBounds(CGMainDisplayID()))
+                    }
+                    if !activeContacts.isEmpty {
                         nativePointerVisibility.touchBeganOrContinued(pointerDeviceCanOverride: false)
                     } else {
                         nativePointerVisibility.touchEnded(restorePointer: false)
