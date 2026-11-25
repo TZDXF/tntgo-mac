@@ -115,6 +115,16 @@ final class VirtualInputController {
         window.setFrame(storedFrame(for: .keyboard) ?? defaultFrame(for: .keyboard))
     }
 
+    /// The keyboard frame currently on screen, or `.zero` when hidden.
+    var keyboardFrame: CGRect { keyboardWindow?.frame ?? .zero }
+
+    /// The size the user prefers: the frame they last placed, or the default.
+    /// The auto-popup solver works from this so an auto-shrunk panel cannot
+    /// shrink itself further on the next field.
+    var preferredKeyboardSize: CGSize {
+        (storedFrame(for: .keyboard) ?? defaultFrame(for: .keyboard)).size
+    }
+
     /// Position the keyboard is asked to occupy the next time it is shown.
     private var pendingKeyboardFrame: CGRect?
 
@@ -133,7 +143,16 @@ final class VirtualInputController {
         // clamped back up to `minimumHeight`: the auto-placement deliberately
         // shrinks below the manual minimum to keep clear of the focused field,
         // and re-clamping here would undo that and cover the caret again.
-        let height = max(AutoKeyboardPlacement.shrinkFloorHeight, frame.height)
+        var height = max(AutoKeyboardPlacement.shrinkFloorHeight, frame.height)
+        // The width follows the height (the layout must stay un-distorted), so a
+        // narrow / portrait display has to cap the height first — otherwise the
+        // panel overflows to the right even though the solver fits it.
+        let bounds = placementBounds()
+        if !bounds.isNull, !bounds.isEmpty {
+            let availableWidth = max(0, bounds.maxX - frame.minX)
+            height = min(height, availableWidth / VirtualKeyboardLayout.aspectRatio)
+            height = max(AutoKeyboardPlacement.shrinkFloorHeight, height)
+        }
         window.setFrame(CGRect(
             x: frame.minX,
             y: frame.minY,
@@ -299,11 +318,19 @@ final class VirtualInputController {
                 keyboardFrameIsAutoPlaced = false
                 onUserMovedPanels(.keyboard)
             case .resizeBottom:
+                // The floor depends on where the panel started: an auto-shrunk
+                // panel must grow from its own height instead of jumping back to
+                // the manual minimum on the first pixel of drag.
+                let startHeight = window.frame.height
+                let floor = max(
+                    AutoKeyboardPlacement.shrinkFloorHeight,
+                    min(startHeight, VirtualKeyboardLayout.minimumHeight)
+                )
                 let resized = VirtualPanelResize.proportionalFromBottom(
                     frame: window.frame,
                     deltaHeight: delta.height,
                     aspectRatio: VirtualKeyboardLayout.aspectRatio,
-                    minimumHeight: VirtualKeyboardLayout.minimumHeight
+                    minimumHeight: floor
                 )
                 // The panel grows from a fixed top-left corner, so clamp by the
                 // bound that binds first: the bottom edge or the right edge.
@@ -316,7 +343,7 @@ final class VirtualInputController {
                     if resized.maxX > bounds.maxX {
                         height = min(height, (bounds.maxX - resized.minX) / VirtualKeyboardLayout.aspectRatio)
                     }
-                    height = max(VirtualKeyboardLayout.minimumHeight, height)
+                    height = max(floor, height)
                 }
                 window.setFrame(CGRect(
                     x: resized.minX,

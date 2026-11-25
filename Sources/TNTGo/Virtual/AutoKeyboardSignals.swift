@@ -62,6 +62,16 @@ final class FocusedTextInputProbe {
             let subrole = Self.string(kAXSubroleAttribute, of: element) ?? ""
             let isTextInput = AutoKeyboardFocusRoles.isTextInputRole(role)
                 || Self.textInputSubroles.contains(subrole)
+            // Identity comes from the element handle, so it survives a scroll,
+            // an AX frame that is momentarily unavailable, and a field moving
+            // by a few points. Geometry alone cannot do that job.
+            var pid: pid_t = 0
+            AXUIElementGetPid(element, &pid)
+            let identity = AutoKeyboardFieldIdentity(
+                pid: Int32(pid),
+                role: role.isEmpty ? subrole : role,
+                token: Int(CFHash(element))
+            )
             let frame = Self.frame(of: element).flatMap { Self.visibleRect(of: $0) }
             let display = frame.map {
                 AutoKeyboardPlacement.display(
@@ -75,7 +85,8 @@ final class FocusedTextInputProbe {
                     AutoKeyboardFocus(
                         isTextInput: isTextInput,
                         fieldFrame: frame,
-                        displayBounds: display ?? fallbackDisplay
+                        displayBounds: display ?? fallbackDisplay,
+                        identity: identity
                     ),
                     token: token,
                     completion: completion

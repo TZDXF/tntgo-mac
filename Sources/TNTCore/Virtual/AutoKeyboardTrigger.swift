@@ -7,6 +7,26 @@ public enum AutoKeyboardDecision: Equatable, Sendable {
     case hide
 }
 
+/// Identity of the focused accessibility element, independent of where it
+/// happens to be on screen. Geometry is a poor identity: scrolling shifts a
+/// field by a few points and AX does not always expose a frame at all, so
+/// comparing frames both breaks suppression (a 3 pt scroll re-shows the
+/// keyboard) and merges distinct fields that sit at the same place.
+public struct AutoKeyboardFieldIdentity: Equatable, Sendable {
+    /// Process that owns the element.
+    public let pid: Int32
+    /// AX role, so two elements in the same app never collide by hash alone.
+    public let role: String
+    /// `CFHash` of the `AXUIElement` — a handle for the element, not its frame.
+    public let token: Int
+
+    public init(pid: Int32, role: String, token: Int) {
+        self.pid = pid
+        self.role = role
+        self.token = token
+    }
+}
+
 /// A focus snapshot the trigger reasons about.
 public struct AutoKeyboardFocus: Equatable, Sendable {
     /// True when the focused element accepts typed text.
@@ -15,25 +35,36 @@ public struct AutoKeyboardFocus: Equatable, Sendable {
     public let fieldFrame: CGRect?
     /// The display the field lives on.
     public let displayBounds: CGRect?
+    /// Stable identity of the focused element, when the AX layer could read one.
+    public let identity: AutoKeyboardFieldIdentity?
 
-    public init(isTextInput: Bool, fieldFrame: CGRect?, displayBounds: CGRect?) {
+    public init(
+        isTextInput: Bool,
+        fieldFrame: CGRect?,
+        displayBounds: CGRect?,
+        identity: AutoKeyboardFieldIdentity? = nil
+    ) {
         self.isTextInput = isTextInput
         self.fieldFrame = fieldFrame
         self.displayBounds = displayBounds
+        self.identity = identity
     }
 
     public static let none = AutoKeyboardFocus(isTextInput: false, fieldFrame: nil, displayBounds: nil)
 
-    /// True when both snapshots point at the same input box. A caret moving
-    /// inside one field changes the frame by a point or two, so the comparison
-    /// is tolerant; a genuinely different field differs by far more.
+    /// True when both snapshots point at the same input element.
+    ///
+    /// Identity first: when both sides carry one, only an exact match counts, so
+    /// a scroll inside the field keeps the previous decision while a genuinely
+    /// different field does not. When identity is unavailable on either side the
+    /// answer is conservatively "same" — the two snapshots cannot be told apart,
+    /// and wrongly re-showing (which also releases the user's touch) is worse
+    /// than keeping a keyboard up or staying suppressed.
     public func isSameField(as other: AutoKeyboardFocus) -> Bool {
-        guard let lhs = fieldFrame, let rhs = other.fieldFrame else { return false }
-        let tolerance: CGFloat = 2
-        return abs(lhs.minX - rhs.minX) <= tolerance
-            && abs(lhs.minY - rhs.minY) <= tolerance
-            && abs(lhs.width - rhs.width) <= tolerance
-            && abs(lhs.height - rhs.height) <= tolerance
+        if let lhs = identity, let rhs = other.identity {
+            return lhs == rhs
+        }
+        return true
     }
 }
 
@@ -83,7 +114,10 @@ public struct AutoKeyboardTrigger: Sendable {
     /// field is focused this marks the placement as theirs, so the next probe
     /// neither re-shows nor re-positions it.
     public mutating func noteUserMovedKeyboard() {
-        guard isEnabled, lastFocus?.isTextInput == true else { return }
+        guard isEnabled else { return }
+        // A drag is a placement decision regardless of what is focused: if a text
+        // field happens to gain focus later, the panel must not be moved out from
+        // under the user's chosen spot.
         isUserPositioned = true
         autoShown = false
     }
@@ -97,9 +131,13 @@ public struct AutoKeyboardTrigger: Sendable {
         guard isEnabled else { return }
         if visible {
             // The user opened it themselves: the size and place they choose are
-            // theirs, so the auto logic must not fight them on this field.
+            // theirs, so the auto logic must not fight them on this field. This
+            // holds whether or not a text field happens to be focused right now
+            // — "the user put it there" is not conditional on focus, and tying it
+            // to focus silently dropped the placement when the panel was opened
+            // while nothing was focused.
             isSuppressed = false
-            if lastFocus?.isTextInput == true { isUserPositioned = true }
+            isUserPositioned = true
         } else if lastFocus?.isTextInput == true {
             isSuppressed = true
             isUserPositioned = false
@@ -113,20 +151,24 @@ public struct AutoKeyboardTrigger: Sendable {
         guard isEnabled else { return .none }
 
         if focus.isTextInput {
-            let stayedOnSameField = previous?.isTextInput == true && previous?.isSameField(as: focus) == true
-            if !stayedOnSameField {
-                // Focus really moved (another text field counts as a move): the
-                // overrides applied to the old field no longer hold.
+            let previousWasTextInput = previous?.isTextInput == true
+            let movedToAnotherField = previousWasTextInput && previous?.isSameField(as: focus) == false
+            if movedToAnotherField {
+                // Focus really moved to a different element: the overrides that
+                // applied to the old one no longer hold, and the new field is
+                // allowed to be auto-placed again.
                 isUserPositioned = false
                 isSuppressed = false
+                autoShown = false
             }
             // A manual hide while this field stayed focused must not be undone
             // by AX re-posting the same notification.
             if isSuppressed { return .none }
-            // The user placed the panel on this field by hand: leave it exactly
-            // where it is, including its size.
-            if stayedOnSameField, isUserPositioned { return .none }
-            if stayedOnSameField, autoShown { _ = focus; return .none }
+            // The user placed the panel by hand (possibly before this field got
+            // focus): leave it exactly where it is, including its size.
+            if isUserPositioned { return .none }
+            // This logic already put it up for this same field.
+            if autoShown { return .none }
             autoShown = true
             return .show
         }

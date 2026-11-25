@@ -382,11 +382,26 @@ final class AutoKeyboardTests: XCTestCase {
 
     // MARK: - Trigger state machine
 
-    private func textFocus(_ y: CGFloat = 300) -> AutoKeyboardFocus {
+    /// A focused text field. `token` is the element identity the AX layer reads;
+    /// nil means "this snapshot has no identity", which the trigger must treat
+    /// conservatively (see `isSameField`).
+    private func textFocus(_ y: CGFloat = 300, token: Int? = nil) -> AutoKeyboardFocus {
         AutoKeyboardFocus(
             isTextInput: true,
             fieldFrame: field(x: 200, y: y, width: 300, height: 24),
-            displayBounds: display
+            displayBounds: display,
+            identity: token.map { AutoKeyboardFieldIdentity(pid: 4242, role: "AXTextArea", token: $0) }
+        )
+    }
+
+    /// A focused text field whose identity is known but whose frame is not (AX
+    /// did not expose one on this probe).
+    private func framelessFocus(token: Int = 7) -> AutoKeyboardFocus {
+        AutoKeyboardFocus(
+            isTextInput: true,
+            fieldFrame: nil,
+            displayBounds: display,
+            identity: AutoKeyboardFieldIdentity(pid: 4242, role: "AXTextArea", token: token)
         )
     }
 
@@ -482,33 +497,109 @@ final class AutoKeyboardTests: XCTestCase {
 
     func testFocusLeavingTheFieldReleasesTheManualOverride() {
         var trigger = AutoKeyboardTrigger(isEnabled: true)
-        _ = trigger.noteFocus(textFocus())
+        _ = trigger.noteFocus(textFocus(token: 1))
         trigger.noteManualVisibility(true)
-        XCTAssertEqual(trigger.noteFocus(textFocus()), .none)
-        // Focus moves to another text field: different box, so the override on
-        // the old one is released and the new field gets auto-placed.
-        XCTAssertEqual(trigger.noteFocus(textFocus(500)), .show)
+        XCTAssertEqual(trigger.noteFocus(textFocus(token: 1)), .none)
+        // Focus moves to another text field: a different element identity, so the
+        // override on the old one is released and the new field gets auto-placed.
+        XCTAssertEqual(trigger.noteFocus(textFocus(500, token: 2)), .show)
         XCTAssertFalse(trigger.isUserPositioned)
         // Focus moves to a non-text element, then back to a field.
         XCTAssertEqual(trigger.noteFocus(plainFocus), .none)
-        XCTAssertEqual(trigger.noteFocus(textFocus()), .show)
+        XCTAssertEqual(trigger.noteFocus(textFocus(token: 1)), .show)
     }
 
-    func testSameFieldIsRecognisedAcrossCaretMovement() {
-        // AX posts a new frame when the caret moves inside one box; a point or
-        // two of drift must not be mistaken for "a different field", or a
-        // hand-placed keyboard would be re-positioned mid-typing.
-        let a = AutoKeyboardFocus(isTextInput: true, fieldFrame: field(x: 200, y: 300, width: 300, height: 24), displayBounds: display)
-        let nudged = AutoKeyboardFocus(isTextInput: true, fieldFrame: field(x: 201, y: 299, width: 300, height: 24), displayBounds: display)
-        XCTAssertTrue(a.isSameField(as: nudged))
-        let elsewhere = AutoKeyboardFocus(isTextInput: true, fieldFrame: field(x: 200, y: 480, width: 300, height: 24), displayBounds: display)
-        XCTAssertFalse(a.isSameField(as: elsewhere))
+    func testSameFieldIsDecidedByIdentityNotGeometry() {
+        // Identity present on both sides: an exact match is the same field no
+        // matter how far it scrolled; a different element is not the same field
+        // even if it sits at the identical frame.
+        let a = textFocus(token: 1)
+        let scrolledFar = textFocus(120, token: 1)
+        XCTAssertTrue(a.isSameField(as: scrolledFar), "scrolling must not change the element")
+        let otherAtSamePlace = textFocus(300, token: 2)
+        XCTAssertFalse(a.isSameField(as: otherAtSamePlace), "a different element at the same frame is a different field")
+        // No identity on one side: conservative "same", because the two
+        // snapshots cannot be told apart and re-showing would also drop the
+        // user's in-flight touch.
+        XCTAssertTrue(framelessFocus(token: 1).isSameField(as: textFocus(token: 1)))
+        XCTAssertTrue(a.isSameField(as: AutoKeyboardFocus(isTextInput: true, fieldFrame: nil, displayBounds: display)))
+    }
 
+    // MARK: - Element identity (P2-1 / P2-2 regressions)
+
+    func testFramelessFieldShowsOnceAcrossSixPolls() {
+        // Regression: with no AX frame on either side `isSameField` used to
+        // return false, so every poll looked like "a new field" and re-showed the
+        // keyboard (6 shows in 6 polls), each show also releasing the user's
+        // in-flight touch.
+        var trigger = AutoKeyboardTrigger(isEnabled: true, hidesOnFocusLoss: true)
+        var decisions: [AutoKeyboardDecision] = []
+        for _ in 0..<6 {
+            decisions.append(trigger.noteFocus(framelessFocus()))
+        }
+        XCTAssertEqual(decisions.filter { $0 == .show }.count, 1, "must show exactly once, got \(decisions)")
+        XCTAssertEqual(Array(decisions.dropFirst()), Array(repeating: .none, count: 5))
+        XCTAssertTrue(trigger.autoShown)
+    }
+
+    func testFramelessFieldStaysSuppressedForEightPollsAfterManualHide() {
+        // Regression: the same geometric fallback cleared the manual-hide
+        // suppression on the very next poll (8 shows in 8 polls).
         var trigger = AutoKeyboardTrigger(isEnabled: true)
-        _ = trigger.noteFocus(a)
-        trigger.noteManualVisibility(true)
-        XCTAssertEqual(trigger.noteFocus(nudged), .none, "caret drift must not trigger a re-placement")
-        XCTAssertTrue(trigger.isUserPositioned)
+        XCTAssertEqual(trigger.noteFocus(framelessFocus()), .show)
+        trigger.noteManualVisibility(false)
+        XCTAssertTrue(trigger.isSuppressed)
+        var decisions: [AutoKeyboardDecision] = []
+        for _ in 0..<8 {
+            decisions.append(trigger.noteFocus(framelessFocus()))
+        }
+        XCTAssertEqual(decisions, Array(repeating: .none, count: 8), "got \(decisions)")
+        XCTAssertTrue(trigger.isSuppressed, "suppression must hold for the whole focus")
+        XCTAssertFalse(trigger.autoShown)
+    }
+
+    func testScrollInsideTheFieldKeepsTheManualHide() {
+        // A scroll moves the frame by a few points. With geometry as identity a
+        // 3 pt move re-showed the keyboard; with element identity it must not.
+        for offset in [CGFloat(1), 3, 8, 40] {
+            var trigger = AutoKeyboardTrigger(isEnabled: true)
+            _ = trigger.noteFocus(textFocus(token: 1))
+            trigger.noteManualVisibility(false)
+            let moved = textFocus(300 + offset, token: 1)
+            XCTAssertEqual(
+                trigger.noteFocus(moved),
+                .none,
+                "a \(offset) pt scroll must not lift the manual-hide suppression"
+            )
+            XCTAssertTrue(trigger.isSuppressed)
+        }
+    }
+
+    func testScrollInsideTheFieldKeepsTheUserPlacement() {
+        for offset in [CGFloat(3), 8] {
+            var trigger = AutoKeyboardTrigger(isEnabled: true)
+            _ = trigger.noteFocus(textFocus(token: 1))
+            trigger.noteUserMovedKeyboard()
+            XCTAssertEqual(trigger.noteFocus(textFocus(300 + offset, token: 1)), .none)
+            XCTAssertTrue(trigger.isUserPositioned)
+            XCTAssertFalse(trigger.autoShown)
+        }
+    }
+
+    func testFrameAppearingLaterIsTheSameField() {
+        // AX may fail to expose a frame on the first probe and succeed on the
+        // next one; that must not count as a field change (which would re-show
+        // and re-place the keyboard).
+        var trigger = AutoKeyboardTrigger(isEnabled: true)
+        XCTAssertEqual(trigger.noteFocus(framelessFocus()), .show)
+        XCTAssertEqual(trigger.noteFocus(textFocus(token: 7)), .none, "a frame appearing later is not a new field")
+
+        // And the other way round: the frame disappears (window scrolled away).
+        var second = AutoKeyboardTrigger(isEnabled: true)
+        _ = second.noteFocus(textFocus(token: 7))
+        second.noteManualVisibility(false)
+        XCTAssertEqual(second.noteFocus(framelessFocus(token: 7)), .none)
+        XCTAssertTrue(second.isSuppressed)
     }
 
     func testManualHideStillSuppressesEvenAfterAUserMove() {
@@ -523,10 +614,22 @@ final class AutoKeyboardTests: XCTestCase {
         XCTAssertEqual(trigger.noteFocus(textFocus()), .none)
     }
 
-    func testUserMoveIsIgnoredWhenNoTextFieldIsFocused() {
+    func testUserMovePinsThePanelEvenWithNoFieldFocused() {
+        // "The user put it there" is not conditional on focus (P3-4): a panel
+        // dragged while nothing was focused must stay put if a text field gains
+        // focus afterwards.
         var trigger = AutoKeyboardTrigger(isEnabled: true)
         trigger.noteUserMovedKeyboard()
-        XCTAssertFalse(trigger.isUserPositioned, "nothing to pin when no field is focused")
+        XCTAssertTrue(trigger.isUserPositioned)
+        XCTAssertEqual(trigger.noteFocus(textFocus(token: 1)), .none, "the user's placement must not be overridden")
+        XCTAssertFalse(trigger.autoShown)
+    }
+
+    func testManualOpenPinsThePanelEvenWithNoFieldFocused() {
+        var trigger = AutoKeyboardTrigger(isEnabled: true)
+        trigger.noteManualVisibility(true)
+        XCTAssertTrue(trigger.isUserPositioned, "opening it by hand is a placement decision regardless of focus")
+        XCTAssertEqual(trigger.noteFocus(textFocus(token: 1)), .none)
     }
 
     func testManuallyOpenedKeyboardIsReportedAsTheUsersNotAsAHiddenOne() {

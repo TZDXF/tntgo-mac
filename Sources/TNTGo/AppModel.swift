@@ -214,11 +214,15 @@ final class AppModel: ObservableObject {
 
         autoKeyboard.onShow = { [weak self] frame in
             guard let self else { return }
+            // Only a frame that actually moved the panel may drop the user's
+            // in-flight touch. Without this guard every 0.5 s probe on a field
+            // with no AX frame released a drag mid-gesture.
+            let moved = self.virtual.keyboardFrame != frame
             self.isApplyingAutoKeyboard = true
             self.virtual.setKeyboardVisible(true, frame: frame)
             self.virtualKeyboardVisible = true
             self.isApplyingAutoKeyboard = false
-            self.resetTouch()
+            if moved { self.resetTouch() }
         }
         autoKeyboard.onHide = { [weak self] in
             guard let self, self.virtualKeyboardVisible else { return }
@@ -229,9 +233,11 @@ final class AppModel: ObservableObject {
         }
         autoKeyboard.isKeyboardVisible = { [weak self] in self?.virtualKeyboardVisible ?? false }
         autoKeyboard.keyboardSize = { [weak self] in
+            // Solve against the *user's* preferred size, not whatever the panel
+            // currently shows: an auto-shrunk panel would otherwise feed its
+            // shrunken size back in and keep shrinking on every field change.
             guard let self else { return VirtualKeyboardLayout.defaultSize }
-            let visible = self.virtual.panelFrames.first { $0.kind == .keyboard }?.frame
-            return visible?.size ?? VirtualKeyboardLayout.defaultSize
+            return self.virtual.preferredKeyboardSize
         }
         autoKeyboard.displayBounds = { [weak self] in
             guard let self else { return [] }

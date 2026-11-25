@@ -899,6 +899,12 @@ final class VirtualPanelTests: XCTestCase {
         // Even with ⇧ (which has no shifted space) it stays a plain space.
         var shifted = VirtualKeyboardState(mode: .letters, isShifted: true)
         XCTAssertEqual(shifted.press(.space), VirtualKeyStroke.text(" "))
+
+        // But ⇧ must reach the flags when a chord is armed: ⌘⇧␣ is a shortcut.
+        var commandShift = VirtualKeyboardState()
+        _ = commandShift.press(.modifier(.command, .left))
+        _ = commandShift.press(.shift)
+        XCTAssertEqual(commandShift.press(.space), .key(VirtualKeyCode.space, [.command, .shift]))
     }
 
     func testSpaceChordInARealLayoutPress() {

@@ -241,8 +241,9 @@ public struct VirtualKeyboardState: Equatable, Sendable {
         case .space:
             // " " is in the key-code table, so with ⌘/⌥/⌃ armed this becomes
             // `key(49, flags)` and forms a real chord; plain typing stays a
-            // Unicode space.
-            return characterKey(" ", applyShift: false)
+            // Unicode space. `⇧` carries no character of its own on the space
+            // bar, but a chord still has to report `maskShift` (⌘⇧␣).
+            return characterKey(" ")
         case .digit(let digit):
             // Digits only have a shift layer on the letters layout; the numpad
             // shows its own shifted characters as separate keys.
