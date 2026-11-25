@@ -172,6 +172,42 @@ public struct AutoKeyboardPlacement: Equatable, Sendable {
         )
     }
 
+    /// Final width guard between the solver and the window: the panel keeps its
+    /// fixed aspect ratio, so the height decides the width, and a display too
+    /// narrow for even `shrinkFloorHeight` would push the right edge off-screen.
+    ///
+    /// **Width wins over the floor.** The order is deliberate: cap the height by
+    /// the room actually left *before* raising it to the floor. Raising first and
+    /// capping after cancels the cap — the floor lifts the height back to 180, the
+    /// width follows to 360, and a 320 or 360 pt wide display overflows by 48 / 8
+    /// pt. With width first the panel may be shorter than the floor, which is the
+    /// lesser evil: a small keyboard is usable, one hanging off the display loses
+    /// its right-hand column entirely.
+    ///
+    /// Never taller than the solver asked, never below the floor unless the width
+    /// leaves no choice, never negative. A null/empty `bounds` (display unknown)
+    /// keeps the old behaviour: floor the height, derive the width from it.
+    public static func fittedToDisplay(
+        frame: CGRect,
+        aspectRatio: CGFloat,
+        bounds: CGRect,
+        floorHeight: CGFloat = shrinkFloorHeight
+    ) -> CGRect {
+        let hasBounds = !bounds.isNull && !bounds.isEmpty
+        let availableWidth = hasBounds ? max(0, bounds.maxX - frame.minX) : .infinity
+        let allowedHeight = aspectRatio > 0 ? availableWidth / aspectRatio : frame.height
+        // `wanted` is what the height would be if the width were not binding; the
+        // width cap is applied to it last (and wins) — see the note above.
+        let wanted = max(floorHeight, frame.height)
+        let height = max(0, min(wanted, allowedHeight))
+        return CGRect(
+            x: frame.minX,
+            y: frame.minY,
+            width: height * aspectRatio,
+            height: height
+        )
+    }
+
     /// Which display a frame belongs to: the one with the largest overlap, or
     /// `fallback` when the frame overlaps no display at all.
     public static func display(containing frame: CGRect, among displays: [CGRect], fallback: CGRect) -> CGRect {

@@ -143,21 +143,15 @@ final class VirtualInputController {
         // clamped back up to `minimumHeight`: the auto-placement deliberately
         // shrinks below the manual minimum to keep clear of the focused field,
         // and re-clamping here would undo that and cover the caret again.
-        var height = max(AutoKeyboardPlacement.shrinkFloorHeight, frame.height)
-        // The width follows the height (the layout must stay un-distorted), so a
-        // narrow / portrait display has to cap the height first — otherwise the
-        // panel overflows to the right even though the solver fits it.
-        let bounds = placementBounds()
-        if !bounds.isNull, !bounds.isEmpty {
-            let availableWidth = max(0, bounds.maxX - frame.minX)
-            height = min(height, availableWidth / VirtualKeyboardLayout.aspectRatio)
-            height = max(AutoKeyboardPlacement.shrinkFloorHeight, height)
-        }
-        window.setFrame(CGRect(
-            x: frame.minX,
-            y: frame.minY,
-            width: height * VirtualKeyboardLayout.aspectRatio,
-            height: height
+        //
+        // The width, not the floor, is the last word: a display narrower than
+        // `shrinkFloorHeight * aspectRatio` cannot hold the panel at the floor,
+        // and letting the floor lift the height again would push the right edge
+        // off-screen (320 / 360 pt wide displays overflow by 48 / 8 pt).
+        window.setFrame(AutoKeyboardPlacement.fittedToDisplay(
+            frame: frame,
+            aspectRatio: VirtualKeyboardLayout.aspectRatio,
+            bounds: placementBounds()
         ))
         keyboardFrameIsAutoPlaced = true
     }

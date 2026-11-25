@@ -258,6 +258,89 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(draggedBack.minY, bounds.minY)
     }
 
+    // MARK: - Narrow display width guard
+
+    /// The solver only works on the field it was given; the panel's fixed aspect
+    /// ratio means the height decides the width, so a display too narrow for the
+    /// shrink floor must lose height rather than hang off the right edge. Before
+    /// the fix the floor was applied after the width cap, undoing it: a 320 pt
+    /// wide display got a 360 pt wide panel (48 pt off-screen), 360 pt got 8 pt.
+    func testNarrowDisplayCapsTheWidthEvenBelowTheShrinkFloor() {
+        let cases: [(name: String, display: CGRect, field: CGRect)] = [
+            ("320×240", CGRect(x: 0, y: 0, width: 320, height: 240), CGRect(x: 60, y: 100, width: 200, height: 40)),
+            ("360×240", CGRect(x: 0, y: 0, width: 360, height: 240), CGRect(x: 80, y: 100, width: 200, height: 40)),
+        ]
+        for testCase in cases {
+            let solved = AutoKeyboardPlacement.solve(
+                fieldFrame: testCase.field,
+                keyboardSize: VirtualKeyboardLayout.defaultSize,
+                displayBounds: testCase.display
+            )
+            let applied = AutoKeyboardPlacement.fittedToDisplay(
+                frame: solved.frame,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                bounds: testCase.display
+            )
+            XCTAssertLessThanOrEqual(
+                applied.maxX,
+                testCase.display.maxX,
+                "\(testCase.name): applied \(applied) escapes the display on the right"
+            )
+            XCTAssertTrue(testCase.display.contains(applied), "\(testCase.name): \(applied) is not fully on-screen")
+            XCTAssertEqual(applied.minX, solved.frame.minX, accuracy: 0.001)
+            XCTAssertEqual(applied.minY, solved.frame.minY, accuracy: 0.001)
+            XCTAssertEqual(
+                applied.width / applied.height,
+                VirtualKeyboardLayout.aspectRatio,
+                accuracy: 0.001,
+                "\(testCase.name): the grid must stay un-distorted"
+            )
+            XCTAssertLessThan(
+                applied.height,
+                AutoKeyboardPlacement.shrinkFloorHeight,
+                "\(testCase.name): width must win over the floor on a display this narrow"
+            )
+        }
+    }
+
+    /// Regression guard: displays wide enough for the floor keep the solver's
+    /// frame untouched, so the 1080×720 device screen and the 400×300 portrait
+    /// case keep the sizes measured in the previous round.
+    func testWidthGuardLeavesRoomierDisplaysUnchanged() {
+        let cases: [(name: String, display: CGRect, field: CGRect)] = [
+            ("400×300", CGRect(x: 0, y: 0, width: 400, height: 300), CGRect(x: 100, y: 210, width: 200, height: 40)),
+            ("1080×720", CGRect(x: 0, y: 0, width: 1080, height: 720), CGRect(x: 160, y: 270, width: 760, height: 180)),
+        ]
+        for testCase in cases {
+            let solved = AutoKeyboardPlacement.solve(
+                fieldFrame: testCase.field,
+                keyboardSize: VirtualKeyboardLayout.defaultSize,
+                displayBounds: testCase.display
+            )
+            let applied = AutoKeyboardPlacement.fittedToDisplay(
+                frame: solved.frame,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                bounds: testCase.display
+            )
+            XCTAssertEqual(applied, solved.frame, "\(testCase.name): the width guard must not change a frame that already fits")
+            XCTAssertTrue(testCase.display.contains(applied), "\(testCase.name): \(applied) is not fully on-screen")
+        }
+    }
+
+    /// The floor is still the floor: with no display bounds there is no width to
+    /// respect, and a solver frame below it is lifted back up as before.
+    func testWidthGuardKeepsTheFloorWhenTheDisplayIsUnknown() {
+        let short = CGRect(x: 40, y: 20, width: 300, height: 150)
+        let applied = AutoKeyboardPlacement.fittedToDisplay(
+            frame: short,
+            aspectRatio: VirtualKeyboardLayout.aspectRatio,
+            bounds: .null
+        )
+        XCTAssertEqual(applied.height, AutoKeyboardPlacement.shrinkFloorHeight)
+        XCTAssertEqual(applied.width, AutoKeyboardPlacement.shrinkFloorHeight * VirtualKeyboardLayout.aspectRatio)
+        XCTAssertEqual(applied.origin, short.origin)
+    }
+
     // MARK: - Default placement
 
     func testDefaultTrackpadPlacementFitsTheDisplay() {
