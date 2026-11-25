@@ -94,6 +94,10 @@ public struct VirtualKeyCode: Equatable, Hashable, Sendable {
         "k": VirtualKeyCode(40), ";": VirtualKeyCode(41), "\\": VirtualKeyCode(42),
         ",": VirtualKeyCode(43), "/": VirtualKeyCode(44), "n": VirtualKeyCode(45),
         "m": VirtualKeyCode(46), ".": VirtualKeyCode(47), "`": VirtualKeyCode(50),
+        // The space bar is a normal ANSI key (49) as well as a named constant:
+        // without this entry `⌘` + space fell through to the Unicode payload and
+        // typed a space instead of firing ⌘␣ (Spotlight / input switching).
+        " ": space,
         // Shifted variants.
         "~": VirtualKeyCode(50, requiresShift: true),
         "!": VirtualKeyCode(18, requiresShift: true),
@@ -235,7 +239,10 @@ public struct VirtualKeyboardState: Equatable, Sendable {
         case .returnKey:
             return editingKey(.returnKey)
         case .space:
-            return produce(typed: " ", base: " ", shift: false)
+            // " " is in the key-code table, so with ⌘/⌥/⌃ armed this becomes
+            // `key(49, flags)` and forms a real chord; plain typing stays a
+            // Unicode space.
+            return characterKey(" ", applyShift: false)
         case .digit(let digit):
             // Digits only have a shift layer on the letters layout; the numpad
             // shows its own shifted characters as separate keys.

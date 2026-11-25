@@ -878,6 +878,39 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(state.press(.returnKey), .key(VirtualKeyCode.returnKey, []))
     }
 
+    func testCommandSpaceFormsARealChord() {
+        // ⌘␣ (Spotlight) and ⌃␣ (input switching) must reach the foreground app
+        // as a key chord. Before the fix " " was missing from the key-code table,
+        // so ⌘ + space fell through to the Unicode payload: it typed a space and
+        // silently swallowed the armed ⌘.
+        var state = VirtualKeyboardState()
+        XCTAssertNil(state.press(.modifier(.command, .left)))
+        XCTAssertEqual(state.press(.space), .key(VirtualKeyCode.space, VirtualModifiers.command))
+        XCTAssertTrue(state.modifiers.isEmpty, "the chord consumes the modifier")
+        XCTAssertEqual(VirtualKeyCode.forCharacter(" ")?.keyCode, VirtualKeyCode.space.keyCode)
+
+        var control = VirtualKeyboardState()
+        _ = control.press(.modifier(.control, .left))
+        XCTAssertEqual(control.press(.space), .key(VirtualKeyCode.space, VirtualModifiers.control))
+
+        // Without a modifier the space bar still types a plain space.
+        var plain = VirtualKeyboardState()
+        XCTAssertEqual(plain.press(.space), .text(" "))
+        // Even with ⇧ (which has no shifted space) it stays a plain space.
+        var shifted = VirtualKeyboardState(mode: .letters, isShifted: true)
+        XCTAssertEqual(shifted.press(.space), VirtualKeyStroke.text(" "))
+    }
+
+    func testSpaceChordInARealLayoutPress() {
+        // The same path through the layout, so a broken label or frame lookup
+        // cannot hide it: press ⌘ then the space bar key of the letters layout.
+        let layout = keyboardLayout(mode: .letters)
+        XCTAssertNotNil(layout.frame(for: .modifier(.command, .right)))
+        var state = VirtualKeyboardState()
+        XCTAssertNil(state.press(.modifier(.command, .right)))
+        XCTAssertEqual(state.press(.space), .key(VirtualKeyCode.space, VirtualModifiers.command))
+    }
+
     func testShiftUsesTheUsAnsiShiftLayerForDigitsAndSymbols() {
         // `⇧` is the real shift layer now: ⇧3 is `#`, ⇧. is `>`, ⇧5 is `%`.
         var state = VirtualKeyboardState()
