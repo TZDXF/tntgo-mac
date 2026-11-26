@@ -1,6 +1,8 @@
 import CoreFoundation
+import CoreGraphics
 import Foundation
 import IOKit.hid
+import OSLog
 import TNTCore
 
 final class HIDController {
@@ -16,6 +18,7 @@ final class HIDController {
         let buffer: UnsafeMutablePointer<UInt8>
         let capacity: Int
         var isOpen = false
+        var isKeyboardExclusive = false
 
         init(device: IOHIDDevice, kind: InterfaceKind) {
             self.device = device
@@ -30,8 +33,21 @@ final class HIDController {
     }
 
     var onReport: (InterfaceKind, UInt32, UnsafePointer<UInt8>, Int) -> Void = { _, _, _, _ in }
+    /// Exclusive mode replays a complete keyboard. Otherwise this stream drives
+    /// only unsupported Fn actions while macOS keeps ordinary typing and volume.
+    var onKeyboardReport: (UInt32, UnsafePointer<UInt8>, Int) -> Void = { _, _, _ in }
+    var onKeyboardReset: () -> Void = {}
     var onChange: () -> Void = {}
     var onError: (String) -> Void = { _ in }
+
+    /// Changing this after authorization reopens the composite interface so a
+    /// running app never leaves a seized keyboard without event-posting access.
+    var keyboardEventPostingGranted = false {
+        didSet {
+            guard keyboardEventPostingGranted != oldValue else { return }
+            reconfigureKeyboardCapture()
+        }
+    }
 
     private var manager: IOHIDManager?
     private var peers: [ObjectIdentifier: Peer] = [:]
@@ -91,6 +107,10 @@ final class HIDController {
         peers.values.contains { $0.kind == kind && $0.isOpen }
     }
 
+    var keyboardShortcutsActive: Bool {
+        peers.values.contains { $0.kind == .touchpad && $0.isKeyboardExclusive }
+    }
+
     private func attach(_ device: IOHIDDevice) {
         let key = ObjectIdentifier(device)
         guard peers[key] == nil,
@@ -120,7 +140,19 @@ final class HIDController {
 
     private func open(_ peer: Peer) {
         guard !peer.isOpen else { return }
-        let status = IOHIDDeviceOpen(peer.device, IOOptionBits(kIOHIDOptionsTypeNone))
+        peer.isKeyboardExclusive = false
+        var status = kIOReturnError
+        var seizeStatus = kIOReturnSuccess
+        if peer.kind == .touchpad && keyboardEventPostingGranted {
+            status = IOHIDDeviceOpen(peer.device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
+            seizeStatus = status
+            peer.isKeyboardExclusive = status == kIOReturnSuccess
+        }
+        // Seizing is optional. If another client or a system policy rejects it,
+        // preserve the existing touchpad and native keyboard behavior.
+        if status != kIOReturnSuccess {
+            status = IOHIDDeviceOpen(peer.device, IOOptionBits(kIOHIDOptionsTypeNone))
+        }
         guard status == kIOReturnSuccess else {
             if peer.kind == .touchpad {
                 onError("触控板接口暂时无法打开（0x\(String(UInt32(bitPattern: status), radix: 16))）。请检查“输入监控”权限；应用会自动重试。")
@@ -129,6 +161,14 @@ final class HIDController {
             }
             return
         }
+        if peer.kind == .touchpad && keyboardEventPostingGranted {
+            if peer.isKeyboardExclusive {
+                os_log("TNT go keyboard shortcut capture enabled")
+            } else {
+                let code = UInt32(bitPattern: seizeStatus)
+                os_log("TNT go keyboard capture unavailable: 0x%x; using non-exclusive shortcut fallback", code)
+            }
+        }
 
         peer.isOpen = true
         let context = Unmanaged.passUnretained(peer).toOpaque()
@@ -136,6 +176,9 @@ final class HIDController {
             guard let context, result == kIOReturnSuccess else { return }
             let peer = Unmanaged<Peer>.fromOpaque(context).takeUnretainedValue()
             guard let owner = peer.owner else { return }
+            if peer.kind == .touchpad {
+                owner.onKeyboardReport(reportID, UnsafePointer(report), length)
+            }
             owner.onReport(peer.kind, reportID, UnsafePointer(report), length)
         }, context)
         IOHIDDeviceScheduleWithRunLoop(peer.device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue as CFString)
@@ -144,14 +187,27 @@ final class HIDController {
 
     private func close(_ peer: Peer) {
         guard peer.isOpen else { return }
+        let hadKeyboard = peer.kind == .touchpad
         IOHIDDeviceRegisterInputReportCallback(peer.device, peer.buffer, peer.capacity, nil, nil)
         IOHIDDeviceUnscheduleFromRunLoop(peer.device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue as CFString)
         IOHIDDeviceClose(peer.device, IOOptionBits(kIOHIDOptionsTypeNone))
         peer.isOpen = false
+        peer.isKeyboardExclusive = false
+        if hadKeyboard { onKeyboardReset() }
     }
 
     private func retryClosedPeers() {
         for peer in peers.values where !peer.isOpen { open(peer) }
+    }
+
+    private func reconfigureKeyboardCapture() {
+        for peer in peers.values where peer.kind == .touchpad {
+            let shouldCapture = keyboardEventPostingGranted
+            guard peer.isOpen, peer.isKeyboardExclusive != shouldCapture else { continue }
+            close(peer)
+            open(peer)
+        }
+        onChange()
     }
 
     private static func property<T>(_ device: IOHIDDevice, _ key: String) -> T? {

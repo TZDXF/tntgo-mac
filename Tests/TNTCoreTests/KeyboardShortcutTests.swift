@@ -1,0 +1,154 @@
+import XCTest
+@testable import TNTCore
+
+final class KeyboardShortcutTests: XCTestCase {
+    func testOrdinaryTypingAndModifiersAreForwarded() {
+        var translator = TNTGoKeyboardTranslator()
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x04]), [
+            .key(keyCode: 0, isDown: true, modifiers: 0),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [
+            .key(keyCode: 0, isDown: false, modifiers: 0),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0x02, keys: []), [
+            .key(keyCode: 56, isDown: true, modifiers: 0x02),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0x02, keys: [0x06]), [
+            .key(keyCode: 8, isDown: true, modifiers: 0x02),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [
+            .key(keyCode: 8, isDown: false, modifiers: 0),
+            .key(keyCode: 56, isDown: false, modifiers: 0),
+        ])
+    }
+
+    func testLoneCommandNeverBecomesSpotlight() {
+        var translator = TNTGoKeyboardTranslator()
+        XCTAssertEqual(translator.process(modifiers: 0x08, keys: []), [
+            .key(keyCode: 55, isDown: true, modifiers: 0x08),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [
+            .key(keyCode: 55, isDown: false, modifiers: 0),
+        ])
+    }
+
+    func testCommandTabRemainsNativeApplicationSwitcher() {
+        var translator = TNTGoKeyboardTranslator()
+        _ = translator.process(modifiers: 0x08, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0x08, keys: [0x2B]), [
+            .key(keyCode: 48, isDown: true, modifiers: 0x08),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0x08, keys: []), [
+            .key(keyCode: 48, isDown: false, modifiers: 0x08),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [
+            .key(keyCode: 55, isDown: false, modifiers: 0),
+        ])
+    }
+
+    func testCommandSpaceDoesNotProduceExtraSpotlight() {
+        var translator = TNTGoKeyboardTranslator()
+        _ = translator.process(modifiers: 0x08, keys: [])
+        _ = translator.process(modifiers: 0x08, keys: [0x2C])
+        _ = translator.process(modifiers: 0x08, keys: [])
+        let output = translator.process(modifiers: 0, keys: [])
+        XCTAssertFalse(output.contains(.action(.spotlight)))
+    }
+
+    func testPrintScreenBecomesMacScreenshot() {
+        var translator = TNTGoKeyboardTranslator()
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x46]), [
+            .action(.screenshot),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [])
+    }
+
+    func testFnOffF1UsageBecomesSpotlight() {
+        var translator = TNTGoKeyboardTranslator()
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0xA6]), [
+            .action(.spotlight),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [])
+    }
+
+    func testStandardEscapeIsPreservedAndFnOffF2SwitchesApplications() {
+        var translator = TNTGoKeyboardTranslator()
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x29]), [
+            .key(keyCode: 53, isDown: true, modifiers: 0),
+        ])
+        _ = translator.process(modifiers: 0, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0xA5]), [
+            .action(.back),
+        ])
+        _ = translator.process(modifiers: 0, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0xA7]), [
+            .action(.applicationSwitcher),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [])
+    }
+
+    func testFnLampOnFunctionKeysUseTheSameActions() {
+        var translator = TNTGoKeyboardTranslator()
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x3A]), [
+            .action(.spotlight),
+        ])
+        _ = translator.process(modifiers: 0, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x3B]), [
+            .action(.applicationSwitcher),
+        ])
+        _ = translator.process(modifiers: 0, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x43]), [
+            .action(.brightnessDown),
+        ])
+        _ = translator.process(modifiers: 0, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x40]), [
+            .action(.mute),
+        ])
+        _ = translator.process(modifiers: 0, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x41]), [
+            .action(.volumeDown),
+        ])
+        _ = translator.process(modifiers: 0, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x42]), [
+            .action(.volumeUp),
+        ])
+        _ = translator.process(modifiers: 0, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x44]), [
+            .action(.brightnessUp),
+        ])
+        _ = translator.process(modifiers: 0, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x45]), [
+            .action(.screenshot),
+        ])
+    }
+
+    func testConsumerControlsAndAlternateBrightnessKeys() {
+        var translator = TNTGoKeyboardTranslator()
+        XCTAssertEqual(translator.processConsumerUsage(0x00E9), [.action(.volumeUp)])
+        XCTAssertEqual(translator.processConsumerUsage(0x00EA), [.action(.volumeDown)])
+        XCTAssertEqual(translator.processConsumerUsage(0x006F), [.action(.brightnessUp)])
+        XCTAssertEqual(translator.processConsumerUsage(0x0070), [.action(.brightnessDown)])
+        XCTAssertEqual(translator.processConsumerUsage(0), [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x69]), [.action(.brightnessDown)])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [])
+    }
+
+    func testResetReleasesOnlyForwardedKeys() {
+        var translator = TNTGoKeyboardTranslator()
+        _ = translator.process(modifiers: 0x0A, keys: [0x46, 0x04])
+        let output = translator.reset()
+        XCTAssertEqual(output, [
+            .key(keyCode: 0, isDown: false, modifiers: 0x0A),
+            .key(keyCode: 56, isDown: false, modifiers: 0),
+            .key(keyCode: 55, isDown: false, modifiers: 0),
+        ])
+        XCTAssertEqual(translator.reset(), [])
+    }
+
+    func testResetThenCommandReleaseDoesNotProduceAction() {
+        var translator = TNTGoKeyboardTranslator()
+        _ = translator.process(modifiers: 0x08, keys: [])
+        _ = translator.reset()
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [])
+    }
+}

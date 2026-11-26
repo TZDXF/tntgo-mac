@@ -152,6 +152,41 @@ struct SettingsView: View {
 
     private var generalPage: some View {
         Group {
+            SettingsCard("TNT go 实体键盘") {
+                settingsToggle(
+                    "Fn 快捷键",
+                    detail: "灯灭 Esc 返回 · F1 Spotlight · F2 切换应用 · F7–F9 音量 · F12 截图；灯亮时使用 Fn+按键",
+                    isOn: $model.keyboardShortcutsEnabled
+                )
+                Divider()
+                HStack(alignment: .center, spacing: 16) {
+                    settingsLabel(
+                        "键盘接入模式",
+                        detail: model.keyboardShortcutsActive
+                            ? model.keyboardShortcutsExclusive
+                                ? "已独占接管 TNT go 键盘；普通输入、组合键与长按重复保持可用"
+                                : "兼容模式：普通输入和音量由 macOS 处理，其余 Fn 动作由 TNT Go 转换"
+                            : !model.keyboardShortcutsEnabled
+                                ? "快捷键已关闭，键盘由 macOS 原生驱动处理"
+                                : !model.eventPostingGranted
+                                    ? "需要辅助功能权限，授权后自动接管；当前使用 macOS 原生键盘"
+                                    : "系统未允许独占键盘，当前保留 macOS 原生键盘"
+                    )
+                    Spacer()
+                    StatusBadge(
+                        model.keyboardShortcutsActive
+                            ? model.keyboardShortcutsExclusive ? "快捷键已启用" : "兼容模式"
+                            : "原生模式",
+                        color: model.keyboardShortcutsActive ? .green : .secondary,
+                        systemImage: model.keyboardShortcutsActive ? "checkmark.circle.fill" : "keyboard"
+                    )
+                }
+                Text("灯亮时单击 Esc 保持标准 Esc，Fn+F10/F11 可调亮度；灯灭时这两键没有有效 HID 报告。F3–F6 不绑定动作。键盘不上报 Fn 按住状态，其他 F 键开启后优先执行图标功能；需要标准键时关闭开关。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+            }
+
             SettingsCard("悬浮虚拟面板") {
                 settingsToggle(
                     "虚拟触控板",

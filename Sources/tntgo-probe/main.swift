@@ -65,8 +65,18 @@ private final class DeviceProbe {
         let timestamp = String(format: "%.3f", Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000)
         let hex = bytes.map { String(format: "%02x", $0) }.joined(separator: " ")
         var decoded = ""
+        let payload = bytes.first == id ? Array(bytes.dropFirst()) : bytes
 
-        if usagePage == 0x0D, usage == 0x04, let touch = TouchScreenReport(bytes: report, count: length) {
+        if usagePage == 0x01, usage == 0x06, id == 1, payload.count >= 8 {
+            let modifiers = String(format: "%02x", payload[0])
+            let usages = payload.dropFirst(2).filter { $0 != 0 }.map {
+                String(format: "%02x", $0)
+            }.joined(separator: ",")
+            decoded = " KEYBOARD modifiers=0x\(modifiers) usages=[\(usages)]"
+        } else if usagePage == 0x01, usage == 0x06, id == 9, payload.count >= 2 {
+            let usage = UInt16(payload[0]) | (UInt16(payload[1]) << 8)
+            decoded = " CONSUMER usage=0x\(String(usage, radix: 16))"
+        } else if usagePage == 0x0D, usage == 0x04, let touch = TouchScreenReport(bytes: report, count: length) {
             let active = touch.contacts.filter(\.isActive).map {
                 "#\($0.id)@(\($0.x),\($0.y))"
             }.joined(separator: " ")

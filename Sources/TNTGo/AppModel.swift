@@ -77,6 +77,14 @@ final class AppModel: ObservableObject {
             if !trackpadEnabled { resetTrackpad() }
         }
     }
+    @Published var keyboardShortcutsEnabled: Bool {
+        didSet {
+            defaults.set(keyboardShortcutsEnabled, forKey: "keyboardShortcutsEnabled")
+            resetKeyboard()
+            hid.keyboardEventPostingGranted = eventPostingGranted && keyboardShortcutsEnabled
+            refreshDeviceState()
+        }
+    }
     @Published var tapToClick: Bool {
         didSet {
             defaults.set(tapToClick, forKey: "tapToClick")
@@ -189,6 +197,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var penSample: PenInputSample?
     @Published private(set) var trackpadConnected = false
     @Published private(set) var trackpadActive = false
+    @Published private(set) var keyboardShortcutsActive = false
+    @Published private(set) var keyboardShortcutsExclusive = false
     @Published private(set) var inputMonitoringGranted = false
     @Published private(set) var eventPostingGranted = false
     @Published private(set) var displays: [DisplayInfo] = []
@@ -219,6 +229,7 @@ final class AppModel: ObservableObject {
     private var touchEngine = TouchGestureEngine()
     private var nativeEdgeGesture = NativeTouchEdgeGestureTracker()
     private var trackpadEngine = TrackpadGestureEngine()
+    private var keyboardTranslator = TNTGoKeyboardTranslator()
     private var touchDragDecision: Bool?
     private var touchOffset = InputPoint.zero
     private var touchInProgress = false
@@ -277,6 +288,7 @@ final class AppModel: ObservableObject {
         pencilTopDoubleClickAction = Self.pencilAction(forKey: "pencilTopDoubleClickAction", defaults: defaults)
         pencilTopLongPressAction = Self.pencilAction(forKey: "pencilTopLongPressAction", defaults: defaults)
         trackpadEnabled = defaults.object(forKey: "trackpadEnabled") as? Bool ?? true
+        keyboardShortcutsEnabled = defaults.object(forKey: "keyboardShortcutsEnabled") as? Bool ?? true
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
         gesturesEnabled = defaults.object(forKey: "gesturesEnabled") as? Bool ?? true
         pointerSpeed = defaults.object(forKey: "pointerSpeed") as? Double ?? 1.0
@@ -375,6 +387,10 @@ final class AppModel: ObservableObject {
         hid.onReport = { [weak self] kind, reportID, report, length in
             self?.handleReport(kind: kind, reportID: reportID, report: report, length: length)
         }
+        hid.onKeyboardReport = { [weak self] reportID, report, length in
+            self?.handleKeyboardReport(reportID: reportID, report: report, length: length)
+        }
+        hid.onKeyboardReset = { [weak self] in self?.resetKeyboard() }
         hid.onChange = { [weak self] in self?.refreshDeviceState() }
         hid.onError = { [weak self] error in self?.lastError = error }
         nativeTouchState = nativeDriver.state
@@ -411,6 +427,7 @@ final class AppModel: ObservableObject {
     func shutdown() {
         refreshTimer?.invalidate()
         autoKeyboard.stop()
+        resetKeyboard()
         hid.stop()
         pointerActivityMonitor.stop()
         battery.stop()
@@ -425,8 +442,11 @@ final class AppModel: ObservableObject {
         mapper.refresh()
         if autoKeyboardEnabled { autoKeyboard.refreshStatus() }
         displays = mapper.displays
+        let wasEventPostingGranted = eventPostingGranted
         inputMonitoringGranted = permissions.inputMonitoringGranted
         eventPostingGranted = permissions.eventPostingGranted
+        if wasEventPostingGranted != eventPostingGranted { resetKeyboard() }
+        hid.keyboardEventPostingGranted = eventPostingGranted && keyboardShortcutsEnabled
         if inputMonitoringGranted { pointerActivityMonitor.start() }
         loginItemEnabled = SMAppService.mainApp.status == .enabled
         nativeDriver.refresh()
@@ -466,6 +486,7 @@ final class AppModel: ObservableObject {
     func resetGestures() {
         resetTouch()
         resetTrackpad()
+        resetKeyboard()
     }
 
     func setNativeTouchEnabled(_ enabled: Bool) {
@@ -479,6 +500,9 @@ final class AppModel: ObservableObject {
         touchActive = nativeTouchActive || hid.isActive(.touchScreen)
         trackpadConnected = hid.isConnected(.touchpad)
         trackpadActive = hid.isActive(.touchpad)
+        keyboardShortcutsExclusive = hid.keyboardShortcutsActive
+        keyboardShortcutsActive = keyboardShortcutsExclusive
+            || (trackpadActive && keyboardShortcutsEnabled && eventPostingGranted)
         if wasTouchActive && !touchActive { resetTouch() }
         if wasTrackpadActive && !trackpadActive { resetTrackpad() }
         if touchActive && trackpadActive { lastError = nil }
@@ -505,6 +529,51 @@ final class AppModel: ObservableObject {
         penTiltX = 0
         penTiltY = 0
         poster.releaseAll()
+    }
+
+    private func handleKeyboardReport(reportID: UInt32, report: UnsafePointer<UInt8>, length: Int) {
+        guard keyboardShortcutsEnabled, eventPostingGranted || keyboardShortcutsExclusive else { return }
+        var bytes = Array(UnsafeBufferPointer(start: report, count: length))
+        let id = UInt8(truncatingIfNeeded: reportID)
+        let payloadLength = id == UInt8(TNTGoKeyboardTranslator.bootReportID) ? 8 : 2
+        if bytes.count == payloadLength || (id != 0 && bytes.first != id) {
+            bytes.insert(id, at: 0)
+        }
+
+        switch reportID {
+        case TNTGoKeyboardTranslator.bootReportID:
+            guard bytes.count >= 9 else { return }
+            let events = keyboardTranslator.process(
+                modifiers: bytes[1],
+                keys: Array(bytes[3...8])
+            )
+            postKeyboardEventsForCurrentMode(events, isConsumerControl: false)
+        case TNTGoKeyboardTranslator.consumerReportID:
+            guard bytes.count >= 3 else { return }
+            let usage = UInt16(bytes[1]) | (UInt16(bytes[2]) << 8)
+            guard usage != 0 else { return }
+            postKeyboardEventsForCurrentMode(keyboardTranslator.processConsumerUsage(usage), isConsumerControl: true)
+        default:
+            return
+        }
+    }
+
+    private func postKeyboardEventsForCurrentMode(_ events: [TNTGoKeyboardOutput], isConsumerControl: Bool) {
+        poster.postKeyboardEvents(
+            events,
+            forwardingKeys: keyboardShortcutsExclusive,
+            // Native Consumer Control volume must not be emitted twice. An F7–F9
+            // usage from the boot keyboard is a different report and needs the
+            // synthetic media action in both modes.
+            includeNativeMedia: keyboardShortcutsExclusive || !isConsumerControl
+        )
+    }
+
+    private func resetKeyboard() {
+        poster.postKeyboardEvents(
+            keyboardTranslator.reset(),
+            forwardingKeys: keyboardShortcutsExclusive
+        )
     }
 
     private func endVirtualTouch() {

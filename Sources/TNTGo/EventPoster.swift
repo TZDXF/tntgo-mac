@@ -19,6 +19,9 @@ final class EventPoster {
     private var rightButtonDown = false
     private var mouseButtons: UInt8 = 0
     private var scrollResidual = InputPoint.zero
+    private var keyboardRepeatTimer: Timer?
+    private var keyboardRepeatKey: (key: CGKeyCode, modifiers: UInt8)?
+    private var keyboardRepeatTime = TimeInterval(0)
 
     private var penLocation = InputPoint.zero
     private var penTabletX: Int64 = 0
@@ -300,6 +303,40 @@ final class EventPoster {
             postUnicode(text)
         case .key(let code, let modifiers):
             postVirtualKeyCode(code, modifiers: modifiers)
+        }
+    }
+
+    /// Replays a seized keyboard, or emits only unsupported shortcut actions in
+    /// non-exclusive mode. Reports from other keyboards never pass here.
+    func postKeyboardEvents(
+        _ events: [TNTGoKeyboardOutput],
+        forwardingKeys: Bool = true,
+        includeNativeMedia: Bool = true
+    ) {
+        for event in events {
+            switch event {
+            case .key(let keyCode, let isDown, let modifiers):
+                guard forwardingKeys else { continue }
+                let key = CGKeyCode(keyCode)
+                if isDown {
+                    if Self.keyboardKeyRepeats(key) {
+                        scheduleKeyboardRepeat(key: key, modifiers: modifiers)
+                    } else {
+                        cancelKeyboardRepeat()
+                    }
+                } else if keyboardRepeatKey?.key == key {
+                    cancelKeyboardRepeat()
+                }
+                postSyntheticKeyCode(
+                    key,
+                    keyDown: isDown,
+                    flags: Self.keyboardFlags(from: modifiers)
+                )
+            case .action(let action):
+                guard includeNativeMedia || !Self.isNativeMediaAction(action) else { continue }
+                cancelKeyboardRepeat()
+                performKeyboardAction(action)
+            }
         }
     }
 
@@ -630,6 +667,106 @@ final class EventPoster {
         }
     }
 
+    private static func keyboardFlags(from modifiers: UInt8) -> CGEventFlags {
+        var flags: CGEventFlags = []
+        if (modifiers & 0x11) != 0 { flags.insert(.maskControl) }
+        if (modifiers & 0x22) != 0 { flags.insert(.maskShift) }
+        if (modifiers & 0x44) != 0 { flags.insert(.maskAlternate) }
+        if (modifiers & 0x88) != 0 { flags.insert(.maskCommand) }
+        return flags
+    }
+
+    private static func keyboardKeyRepeats(_ key: CGKeyCode) -> Bool {
+        // Modifier and lock keys never auto-repeat. All other forwarded keys
+        // use the last-pressed-key rule, matching the native HID driver.
+        ![54, 55, 56, 57, 58, 59, 60, 61, 62].contains(key)
+    }
+
+    private static func isNativeMediaAction(_ action: TNTGoKeyboardAction) -> Bool {
+        switch action {
+        case .volumeUp, .volumeDown, .mute, .playPause, .nextTrack, .previousTrack:
+            return true
+        case .back, .spotlight, .applicationSwitcher, .screenshot, .brightnessUp, .brightnessDown:
+            return false
+        }
+    }
+
+    private func scheduleKeyboardRepeat(key: CGKeyCode, modifiers: UInt8) {
+        cancelKeyboardRepeat()
+        keyboardRepeatKey = (key, modifiers)
+        keyboardRepeatTime = ProcessInfo.processInfo.systemUptime + 0.45
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] timer in
+            guard let self, let repeating = self.keyboardRepeatKey else {
+                timer.invalidate()
+                return
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now >= self.keyboardRepeatTime else { return }
+            self.keyboardRepeatTime = now + 1.0 / 30.0
+            self.postSyntheticKeyCode(
+                repeating.key,
+                keyDown: true,
+                flags: Self.keyboardFlags(from: repeating.modifiers),
+                autorepeat: true
+            )
+        }
+        keyboardRepeatTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func cancelKeyboardRepeat() {
+        keyboardRepeatTimer?.invalidate()
+        keyboardRepeatTimer = nil
+        keyboardRepeatKey = nil
+    }
+
+    private func performKeyboardAction(_ action: TNTGoKeyboardAction) {
+        switch action {
+        case .back:
+            postHotkey(33, modifiers: [.command])
+        case .spotlight:
+            postSystemAction(.spotlight)
+        case .applicationSwitcher:
+            postSystemAction(.switchApplication(.right))
+        case .screenshot:
+            postHotkey(21, modifiers: [.command, .shift])
+        case .brightnessUp:
+            postAuxiliaryKey(2)
+        case .brightnessDown:
+            postAuxiliaryKey(3)
+        case .volumeUp:
+            postAuxiliaryKey(0)
+        case .volumeDown:
+            postAuxiliaryKey(1)
+        case .mute:
+            postAuxiliaryKey(7)
+        case .playPause:
+            postAuxiliaryKey(16)
+        case .nextTrack:
+            postAuxiliaryKey(17)
+        case .previousTrack:
+            postAuxiliaryKey(18)
+        }
+    }
+
+    private func postAuxiliaryKey(_ key: Int) {
+        for down in [true, false] {
+            let state = down ? 0x0A00 : 0x0B00
+            guard let nsEvent = NSEvent.otherEvent(
+                with: .systemDefined,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                subtype: 8,
+                data1: (key << 16) | state,
+                data2: -1
+            ), let event = nsEvent.cgEvent else { continue }
+            markAndPost(event)
+        }
+    }
+
     private enum ButtonOwner {
         case touch
         case pen
@@ -666,9 +803,10 @@ final class EventPoster {
         }
     }
 
-    private func postSyntheticKeyCode(_ key: CGKeyCode, keyDown: Bool, flags: CGEventFlags) {
+    private func postSyntheticKeyCode(_ key: CGKeyCode, keyDown: Bool, flags: CGEventFlags, autorepeat: Bool = false) {
         guard let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: keyDown) else { return }
         event.flags = flags
+        if autorepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         markAndPost(event)
     }
 
