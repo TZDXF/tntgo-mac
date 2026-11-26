@@ -68,7 +68,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         .top: PencilButtonGestureTracker(),
     ]
     private var topButtonLongPressActive = false
-    private var lastPhysicalButton: PencilPhysicalButton?
     private var lastDoubleClick: (button: PencilPhysicalButton, timestamp: TimeInterval)?
     private var shouldStayConnected = false
     private var hasReportedNoMatch = false
@@ -506,8 +505,10 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
                 switch event {
                 case .clickConfirmed:
                     appendLog("顶端按钮单击确认")
-                case .doubleClick:
-                    handleAuxiliaryDoubleClick()
+                case .barrelDoubleClick:
+                    handleAuxiliaryDoubleClick(button: .barrel, code: 0x80)
+                case .topDoubleClick:
+                    handleAuxiliaryDoubleClick(button: .top, code: 0x91)
                 case .longPressBegan:
                     beginTopButtonLongPress()
                 case .longPressEnded:
@@ -538,7 +539,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
             let gestures = buttonTrackers[button]?.handlePress(
                 at: ProcessInfo.processInfo.systemUptime
             ) ?? []
-            lastPhysicalButton = button
             appendLog(button == .barrel ? "识别到笔身按钮" : "识别到顶端按钮")
             emitButtonGestures(gestures, button: button)
             scheduleSingleClickExpirationIfNeeded(for: button)
@@ -573,20 +573,16 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         emitButtonGestures([.longPress], button: .top)
     }
 
-    private func handleAuxiliaryDoubleClick() {
+    private func handleAuxiliaryDoubleClick(button: PencilPhysicalButton, code: UInt8) {
         let now = ProcessInfo.processInfo.systemUptime
         if let lastDoubleClick, now - lastDoubleClick.timestamp < 0.75 {
-            appendLog("确认 \(lastDoubleClick.button.rawValue) 双击（2088:91）")
-            return
-        }
-        guard let button = lastPhysicalButton else {
-            appendLog("收到双击 2088:91，但尚无对应物理按钮")
+            appendLog("确认 \(lastDoubleClick.button.rawValue) 双击（2088:\(String(format: "%02X", code))）")
             return
         }
         singleClickTimers[button]?.invalidate()
         singleClickTimers.removeValue(forKey: button)
         buttonTrackers[button]?.reset()
-        appendLog("识别到 \(button.rawValue) 双击（2088:91）")
+        appendLog("识别到 \(button.rawValue) 双击（2088:\(String(format: "%02X", code))）")
         emitButtonGestures([.doubleClick], button: button)
     }
 
@@ -610,7 +606,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         buttonTrackers[.barrel]?.reset()
         buttonTrackers[.top]?.reset()
         topButtonLongPressActive = false
-        lastPhysicalButton = nil
         lastDoubleClick = nil
     }
 

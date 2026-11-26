@@ -17,9 +17,10 @@ final class PencilButtonTests: XCTestCase {
 
     func testDecodesAuxiliaryButtonEvents() {
         XCTAssertEqual(decodeAuxiliary([0x90]), .clickConfirmed)
+        XCTAssertEqual(decodeAuxiliary([0x80]), .barrelDoubleClick)
+        XCTAssertEqual(decodeAuxiliary([0x91]), .topDoubleClick)
         XCTAssertEqual(decodeAuxiliary([0x93]), .longPressBegan)
         XCTAssertEqual(decodeAuxiliary([0x94]), .longPressEnded)
-        XCTAssertEqual(decodeAuxiliary([0x91]), .doubleClick)
         XCTAssertEqual(decodeAuxiliary([0x92]), .other(0x92))
         XCTAssertNil(decodeAuxiliary([0x90, 0x00]))
     }

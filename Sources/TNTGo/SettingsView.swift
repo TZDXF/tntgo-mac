@@ -512,7 +512,7 @@ struct SettingsView: View {
                 pencilActionRow("单击", selection: $model.pencilBarrelClickAction)
                 Divider()
                 pencilActionRow("双击", selection: $model.pencilBarrelDoubleClickAction)
-                Text("按住笔身按钮并用笔尖点击屏幕会直接执行右键。短按和长按发送相同蓝牙报文，因此不另设长按映射；双击由 2088:91 识别。")
+                Text("按住笔身按钮并用笔尖点击屏幕会直接执行右键。短按和长按发送相同蓝牙报文，因此不另设长按映射；双击由 2088:80 识别。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Divider()

@@ -32,11 +32,11 @@ public enum PencilButtonEvent: Equatable, Sendable {
     }
 }
 
-/// Auxiliary button events delivered by characteristic 2088. The double-click
-/// event belongs to the most recently reported physical button.
+/// Auxiliary button events delivered by characteristic 2088.
 public enum PencilAuxiliaryButtonEvent: Equatable, Sendable {
     case clickConfirmed
-    case doubleClick
+    case barrelDoubleClick
+    case topDoubleClick
     case longPressBegan
     case longPressEnded
     case other(UInt8)
@@ -44,8 +44,9 @@ public enum PencilAuxiliaryButtonEvent: Equatable, Sendable {
     public init?(bytes: UnsafePointer<UInt8>, count: Int) {
         guard count == 1 else { return nil }
         switch bytes[0] {
+        case 0x80: self = .barrelDoubleClick
         case 0x90: self = .clickConfirmed
-        case 0x91: self = .doubleClick
+        case 0x91: self = .topDoubleClick
         case 0x93: self = .longPressBegan
         case 0x94: self = .longPressEnded
         default: self = .other(bytes[0])
