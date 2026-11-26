@@ -8,7 +8,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
     private var cancellation: AnyCancellable?
-    private var batteryMenuItem: NSMenuItem?
+    private var pencilCancellation: AnyCancellable?
+    private var batteryPercentageMenuItem: NSMenuItem?
+    private var batteryStateMenuItem: NSMenuItem?
+    private var pencilBatteryMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let model = AppModel()
@@ -16,6 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupStatusItem(model)
         cancellation = model.objectWillChange.sink { [weak self] in
             DispatchQueue.main.async { self?.updateStatusIcon() }
+        }
+        pencilCancellation = model.pencil.objectWillChange.sink { [weak self] in
+            DispatchQueue.main.async { self?.updateStatusMenu() }
         }
         if CommandLine.arguments.contains("--show-settings") ||
             !model.eventPostingGranted || !model.inputMonitoringGranted {
@@ -68,11 +74,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let menu = NSMenu()
         menu.delegate = self
-        menu.addItem(NSMenuItem(title: "TNT go", action: nil, keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "设备状态", action: nil, keyEquivalent: ""))
-        let battery = NSMenuItem(title: "TNT go 电量：读取中…", action: nil, keyEquivalent: "")
-        batteryMenuItem = battery
-        menu.addItem(battery)
+        let batteryPercentage = NSMenuItem(title: "电池电量：读取中…", action: nil, keyEquivalent: "")
+        batteryPercentageMenuItem = batteryPercentage
+        menu.addItem(batteryPercentage)
+        let batteryState = NSMenuItem(title: "电池状态：未连接", action: nil, keyEquivalent: "")
+        batteryStateMenuItem = batteryState
+        menu.addItem(batteryState)
         menu.addItem(.separator())
         let settings = NSMenuItem(title: "设置与权限…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
@@ -101,12 +108,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        updateStatusMenu()
+    }
+
+    private func updateStatusMenu() {
         guard let model else { return }
-        let touchState = model.nativeTouchActive ? "原生运行中" : (model.touchActive ? "运行中" : "不可用")
-        menu.item(at: 1)?.title = "触屏：\(touchState)　触控板：\(model.trackpadActive ? "运行中" : "不可用")"
-        batteryMenuItem?.title = model.batteryConnected
-            ? "TNT go 电池：\(model.batteryPercentage.map { "\($0)%" } ?? "读取中…") · \(model.batteryStateText)"
-            : "TNT go 电池：未连接"
+        batteryPercentageMenuItem?.title = model.batteryConnected
+            ? "电池电量：\(model.batteryPercentage.map { "\($0)%" } ?? "读取中…")"
+            : "电池电量：未连接"
+        batteryStateMenuItem?.title = "电池状态：\(model.batteryStateText)"
+
+        let menu = statusItem?.menu
+        if model.pencil.isConnected {
+            pencilBatteryMenuItem?.title = "手写笔电量：\(model.pencil.batteryLevel.map { "\($0)%" } ?? "读取中…")"
+            if pencilBatteryMenuItem == nil {
+                let pencilBattery = NSMenuItem(title: "手写笔电量：读取中…", action: nil, keyEquivalent: "")
+                menu?.insertItem(pencilBattery, at: 2)
+                pencilBatteryMenuItem = pencilBattery
+            }
+        } else if let pencilBatteryMenuItem {
+            menu?.removeItem(pencilBatteryMenuItem)
+            self.pencilBatteryMenuItem = nil
+        }
+
+        guard let menu else { return }
         menu.item(withTag: 10)?.state = model.nativeTouchActive || model.touchEnabled ? .on : .off
         menu.item(withTag: 11)?.state = model.trackpadEnabled ? .on : .off
         menu.item(withTag: 12)?.state = model.virtualTrackpadVisible ? .on : .off
@@ -115,22 +140,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatusIcon() {
         let active = model?.touchActive == true || model?.trackpadActive == true
-        let name: String
-        if let model, model.batteryConnected {
-            name = model.batterySymbolName
+        if let model, model.batteryConnected, let percentage = model.batteryPercentage {
+            statusItem?.button?.image = Self.batteryImage(percentage: percentage)
+        } else if let model, model.batteryConnected {
+            statusItem?.button?.image = NSImage(
+                systemSymbolName: model.batterySymbolName,
+                accessibilityDescription: "TNT go"
+            )
         } else {
-            name = active ? "hand.draw" : "exclamationmark.triangle"
+            let name = active ? "hand.draw" : "exclamationmark.triangle"
+            statusItem?.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "TNT go")
         }
-        statusItem?.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "TNT go")
         statusItem?.button?.image?.isTemplate = true
-        statusItem?.button?.imagePosition = .imageLeading
-        statusItem?.button?.title = model?.batteryPercentage.map { " \($0)%" } ?? ""
+        statusItem?.button?.imagePosition = .imageOnly
+        statusItem?.button?.title = ""
         if let model, model.batteryConnected {
             let percentage = model.batteryPercentage.map { "\($0)%" } ?? "读取中…"
             statusItem?.button?.toolTip = "TNT go 电池：\(percentage) · \(model.batteryStateText)"
         } else {
             statusItem?.button?.toolTip = "TNT go"
         }
+    }
+
+    private static func batteryImage(percentage: Int) -> NSImage {
+        let size = NSSize(width: 30, height: 18)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setStroke()
+            NSColor.black.setFill()
+
+            let body = NSRect(x: 1, y: 2, width: 25, height: 14)
+            let outline = NSBezierPath(roundedRect: body, xRadius: 3.5, yRadius: 3.5)
+            outline.lineWidth = 1.4
+            outline.stroke()
+
+            let terminal = NSRect(x: 27, y: 6, width: 2, height: 6)
+            NSBezierPath(roundedRect: terminal, xRadius: 1, yRadius: 1).fill()
+
+            let fontSize: CGFloat = percentage == 100 ? 8 : 9.5
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold),
+                .foregroundColor: NSColor.black,
+            ]
+            let text = NSAttributedString(string: "\(percentage)", attributes: attributes)
+            let textSize = text.size()
+            let textRect = NSRect(
+                x: body.midX - textSize.width / 2,
+                y: body.midY - textSize.height / 2,
+                width: textSize.width,
+                height: textSize.height
+            )
+            text.draw(in: textRect)
+            return true
+        }
+        image.accessibilityDescription = "TNT go 电池电量 \(percentage)%"
+        return image
     }
 
     @objc private func toggleTouch() {
