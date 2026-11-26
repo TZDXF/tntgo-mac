@@ -22,6 +22,7 @@ struct PenInputSample: Equatable {
 @MainActor
 final class AppModel: ObservableObject {
     let media = MediaDeviceModel()
+    let virtualAudioRouter = VirtualAudioRouter()
     let pencil = PencilBluetoothModel()
     /// Synchronous stream for the drawing board. Unlike `@Published`, this does
     /// not coalesce adjacent pen reports before SwiftUI renders the next frame.
@@ -439,12 +440,14 @@ final class AppModel: ObservableObject {
         battery.stop()
         pencil.stop()
         media.shutdown()
+        virtualAudioRouter.shutdown()
         virtual.hideAll()
         resetTouch()
         resetTrackpad()
     }
 
     func refresh() {
+        virtualAudioRouter.refresh()
         mapper.refresh()
         if autoKeyboardEnabled { autoKeyboard.refreshStatus() }
         displays = mapper.displays

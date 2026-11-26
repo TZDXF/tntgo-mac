@@ -11,6 +11,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "TNTCore"),
+        .target(name: "TNTAudioRouterC"),
         .executableTarget(
             name: "tntgo-probe",
             dependencies: ["TNTCore"],
@@ -18,11 +19,12 @@ let package = Package(
         ),
         .executableTarget(
             name: "TNTGo",
-            dependencies: ["TNTCore"],
+            dependencies: ["TNTCore", "TNTAudioRouterC"],
             linkerSettings: [
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreBluetooth"),
+                .linkedFramework("CoreAudio"),
                 .linkedFramework("IOBluetooth"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("ServiceManagement"),

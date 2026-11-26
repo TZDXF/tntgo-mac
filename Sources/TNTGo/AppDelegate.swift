@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var cancellation: AnyCancellable?
     private var pencilCancellation: AnyCancellable?
+    private var systemControls: SystemControlModel?
     private var batteryPercentageMenuItem: NSMenuItem?
     private var batteryStateMenuItem: NSMenuItem?
     private var pencilBatteryMenuItem: NSMenuItem?
@@ -16,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let model = AppModel()
         self.model = model
+        systemControls = SystemControlModel(virtualAudioRouter: model.virtualAudioRouter)
         setupStatusItem(model)
         cancellation = model.objectWillChange.sink { [weak self] in
             DispatchQueue.main.async { self?.updateStatusIcon() }
@@ -33,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        systemControls?.shutdown()
         model?.shutdown()
     }
 
@@ -74,13 +77,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let menu = NSMenu()
         menu.delegate = self
+        // SwiftUI sliders live in a custom item without a menu action. Keep
+        // that item interactive instead of letting AppKit disable it.
+        menu.autoenablesItems = false
         let batteryPercentage = NSMenuItem(title: "电池电量：读取中…", action: nil, keyEquivalent: "")
+        batteryPercentage.isEnabled = false
         batteryPercentageMenuItem = batteryPercentage
         menu.addItem(batteryPercentage)
         let batteryState = NSMenuItem(title: "电池状态：未连接", action: nil, keyEquivalent: "")
+        batteryState.isEnabled = false
         batteryStateMenuItem = batteryState
         menu.addItem(batteryState)
         menu.addItem(.separator())
+        if let systemControls {
+            let controlsItem = NSMenuItem()
+            let controlsView = NSHostingView(rootView: SystemControlView(model: systemControls))
+            controlsView.frame = NSRect(origin: .zero, size: controlsView.fittingSize)
+            controlsItem.view = controlsView
+            controlsItem.isEnabled = true
+            menu.addItem(controlsItem)
+            menu.addItem(.separator())
+        }
         let settings = NSMenuItem(title: "设置与权限…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
@@ -109,6 +126,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         updateStatusMenu()
+        systemControls?.refresh()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        systemControls?.beginUpdates()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        systemControls?.endUpdates()
     }
 
     private func updateStatusMenu() {
@@ -123,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             pencilBatteryMenuItem?.title = "手写笔电量：\(model.pencil.batteryLevel.map { "\($0)%" } ?? "读取中…")"
             if pencilBatteryMenuItem == nil {
                 let pencilBattery = NSMenuItem(title: "手写笔电量：读取中…", action: nil, keyEquivalent: "")
+                pencilBattery.isEnabled = false
                 menu?.insertItem(pencilBattery, at: 2)
                 pencilBatteryMenuItem = pencilBattery
             }
