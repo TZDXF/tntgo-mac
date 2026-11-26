@@ -387,13 +387,17 @@ final class EventPoster {
         )
         guard let event else { return }
         event.setIntegerValueField(.mouseEventSubtype, value: 1)
-        event.setDoubleValueField(.mouseEventPressure, value: pressure)
         event.setDoubleValueField(.tabletEventPointPressure, value: pressure)
         event.setDoubleValueField(.tabletEventTiltX, value: penTiltX)
         event.setDoubleValueField(.tabletEventTiltY, value: penTiltY)
         event.setIntegerValueField(.tabletEventPointX, value: penTabletX)
         event.setIntegerValueField(.tabletEventPointY, value: penTabletY)
-        let buttons: Int64 = (type == .leftMouseDown || type == .leftMouseDragged) ? 1 : 0
+        let isDown = type == .leftMouseDown || type == .leftMouseDragged
+        let buttons: Int64 = isDown ? 1 : 0
+        // Mouse pressure describes the button state: zero means up. Keep the
+        // actual stylus pressure in the tablet field so light contact still
+        // clicks without flattening pressure-sensitive drawing.
+        event.setDoubleValueField(.mouseEventPressure, value: isDown ? 1 : 0)
         event.setIntegerValueField(.tabletEventPointButtons, value: buttons)
         event.setIntegerValueField(.tabletEventDeviceID, value: 1)
         event.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
