@@ -612,6 +612,7 @@ final class AppModel: ObservableObject {
                 case .native:
                     let activeContacts = touch.contacts.filter(\.isActive)
                     if nativeEdgeGesture.process(contacts: activeContacts) {
+                        NSLog("TNT go native bottom-edge swipe recognized")
                         poster.revealDock(in: mapper.targetDisplay?.bounds ?? CGDisplayBounds(CGMainDisplayID()))
                     }
                     if !activeContacts.isEmpty {

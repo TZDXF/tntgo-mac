@@ -119,15 +119,35 @@ final class EventPoster {
     }
 
     func revealDock(in bounds: CGRect) {
-        // Keep the pointer hidden and park it just past the bottom display
-        // edge, matching the pointer condition used by Dock auto-reveal.
-        let point = CGPoint(x: bounds.midX, y: bounds.maxY + 8)
+        // The Dock requires both an actual cursor-position change and a downward
+        // delta at the bottom edge. Merely posting an absolute event beyond the
+        // display is ignored. Stay at the far left so no icon is selected or
+        // hovered; unlike Control-F3 this never gives the Dock keyboard focus.
+        let x = bounds.minX + 1
+        let approach = CGPoint(x: x, y: bounds.maxY - 30)
+        let edge = CGPoint(x: x, y: bounds.maxY - 1)
+        CGWarpMouseCursorPosition(approach)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            CGWarpMouseCursorPosition(edge)
+            self?.postDockPointer(at: edge)
+        }
+        // A second push preserves the auto-reveal when the first event arrives
+        // during the Dock's hide animation.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self] in
+            self?.postDockPointer(at: edge)
+        }
+    }
+
+    private func postDockPointer(at point: CGPoint) {
         guard let event = CGEvent(
             mouseEventSource: source,
             mouseType: .mouseMoved,
             mouseCursorPosition: point,
             mouseButton: .left
         ) else { return }
+        event.setIntegerValueField(.mouseEventDeltaX, value: 0)
+        event.setIntegerValueField(.mouseEventDeltaY, value: 60)
         event.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
         event.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
         InputEventTag.mark(event)
