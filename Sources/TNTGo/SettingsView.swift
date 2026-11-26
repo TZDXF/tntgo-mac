@@ -148,6 +148,65 @@ struct SettingsView: View {
 
     private var generalPage: some View {
         Group {
+            SettingsCard("悬浮虚拟面板") {
+                settingsToggle(
+                    "虚拟触控板",
+                    detail: "在屏幕上显示可拖拽缩放的触控板，用触屏控制指针",
+                    isOn: $model.virtualTrackpadVisible
+                )
+                Divider()
+                settingsToggle(
+                    "虚拟键盘",
+                    detail: "在屏幕上显示字母、数字、符号三种布局，含 ⌘ ⌥ ⌃ 修饰键",
+                    isOn: $model.virtualKeyboardVisible
+                )
+                Divider()
+                HStack(alignment: .center, spacing: 16) {
+                    settingsLabel("重置面板位置", detail: "把两个面板恢复为默认大小和位置")
+                    Spacer()
+                    Button("重置", systemImage: "arrow.uturn.backward") {
+                        model.resetVirtualPanels()
+                    }
+                }
+                Text("面板由 TNT go 触屏直接操作：顶部白条拖拽，左边、右边和下边拖动调整大小（左右两侧无视觉手柄但可缩放）；虚拟键盘只支持从底部等比缩放。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+            }
+
+            SettingsCard("自动弹出虚拟键盘") {
+                settingsToggle(
+                    "聚焦输入框时自动显示",
+                    detail: "前台 App 的文本输入框获得焦点时自动弹出虚拟键盘，并放在输入框下方（下方放不下则放上方）。默认关闭。",
+                    isOn: $model.autoKeyboardEnabled
+                )
+                Divider()
+                settingsToggle(
+                    "失焦后自动隐藏",
+                    detail: "仅在键盘是自动弹出的情况下生效；手动打开的键盘不会被自动隐藏",
+                    isOn: $model.autoKeyboardHideOnFocusLoss
+                )
+                Divider()
+                settingsToggle(
+                    "忽略外接键盘检查",
+                    detail: "接收器还在、实体键盘已关机时，系统仍会认为有键盘。打开后自动弹出不再被该检查拦住（内置键盘本来就不计入）",
+                    isOn: $model.autoKeyboardIgnoresExternalKeyboards
+                )
+                if let status = model.autoKeyboardStatus {
+                    Divider()
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Divider()
+                Text("检测焦点只读控件的角色与位置，不读取输入内容。需要辅助功能权限；检测到外接实体键盘时默认不自动弹出，可在上面打开「忽略外接键盘检查」。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+            }
+
             SettingsCard("应用") {
                 settingsToggle(
                     "登录时自动启动",

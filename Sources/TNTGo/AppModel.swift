@@ -11,7 +11,20 @@ final class AppModel: ObservableObject {
     @Published var touchEnabled: Bool {
         didSet {
             defaults.set(touchEnabled, forKey: "touchEnabled")
-            if !touchEnabled { resetTouch() }
+            // The panels are touch-driven, so the auto-show logic is inert
+            // without the touchscreen.
+            autoKeyboard.isEnabled = autoKeyboardEnabled && touchEnabled
+            if !touchEnabled, virtualKeyboardVisible {
+                autoKeyboard.noteManualKeyboardToggle(visible: false)
+            }
+            if !touchEnabled {
+                // Floating panels are driven by the touchscreen, so they are
+                // useless while touch processing is off; hide them instead of
+                // leaving an inert panel on screen.
+                virtualTrackpadVisible = false
+                virtualKeyboardVisible = false
+                resetTouch()
+            }
         }
     }
     @Published var trackpadEnabled: Bool {
@@ -61,6 +74,7 @@ final class AppModel: ObservableObject {
             defaults.set(selectedDisplayID, forKey: "selectedDisplayID")
             mapper.selectedDisplayID = selectedDisplayID
             resetTouch()
+            virtual.clampToVisibleBounds()
         }
     }
     @Published var touchDragMode: Int {
@@ -69,6 +83,56 @@ final class AppModel: ObservableObject {
             resetTouch()
         }
     }
+
+    @Published var virtualTrackpadVisible: Bool {
+        didSet {
+            guard virtualTrackpadVisible != oldValue else { return }
+            virtual.setTrackpadVisible(virtualTrackpadVisible)
+            resetTouch()
+        }
+    }
+    @Published var virtualKeyboardVisible: Bool {
+        didSet {
+            guard virtualKeyboardVisible != oldValue else { return }
+            virtual.setKeyboardVisible(virtualKeyboardVisible)
+            resetTouch()
+            if !isApplyingAutoKeyboard {
+                autoKeyboard.noteManualKeyboardToggle(visible: virtualKeyboardVisible)
+            }
+            if virtualKeyboardVisible {
+                autoKeyboardHideSuppression = false
+            }
+        }
+    }
+
+    /// 聚焦文本输入框时自动弹出虚拟键盘。默认关闭。
+    @Published var autoKeyboardEnabled: Bool {
+        didSet {
+            defaults.set(autoKeyboardEnabled, forKey: "autoKeyboardEnabled")
+            autoKeyboard.isEnabled = autoKeyboardEnabled && touchEnabled
+            if !autoKeyboardEnabled { autoKeyboardStatus = nil }
+        }
+    }
+
+    /// 失焦后自动隐藏（仅当键盘是自动弹出的时候）。默认关闭。
+    @Published var autoKeyboardHideOnFocusLoss: Bool {
+        didSet {
+            defaults.set(autoKeyboardHideOnFocusLoss, forKey: "autoKeyboardHideOnFocusLoss")
+            autoKeyboard.hidesOnFocusLoss = autoKeyboardHideOnFocusLoss
+        }
+    }
+
+    /// 忽略「有外接实体键盘」检查。接收器还在、键盘已关机是常见状态，系统
+    /// 无法区分，所以把最终决定权交给用户。默认关闭。
+    @Published var autoKeyboardIgnoresExternalKeyboards: Bool {
+        didSet {
+            defaults.set(autoKeyboardIgnoresExternalKeyboards, forKey: "autoKeyboardIgnoresExternalKeyboards")
+            autoKeyboard.ignoresExternalKeyboards = autoKeyboardIgnoresExternalKeyboards
+        }
+    }
+
+    /// 自动弹出当前为何不生效（权限、外接键盘等），显示在设置页。
+    @Published private(set) var autoKeyboardStatus: String?
 
     @Published private(set) var touchConnected = false
     @Published private(set) var touchActive = false
@@ -95,12 +159,25 @@ final class AppModel: ObservableObject {
     private let pointerActivityMonitor = PointerActivityMonitor()
     private let mapper = DisplayMapper()
     private let touchClassifier = TouchInteractionClassifier()
+    private let virtual = VirtualInputController()
+    private let autoKeyboard = AutoKeyboardCoordinator()
+    /// True while the auto-show path is driving `virtualKeyboardVisible`, so the
+    /// manual-override bookkeeping does not mistake it for a user action.
+    private var isApplyingAutoKeyboard = false
+    private var autoKeyboardHideSuppression = false
     private var touchEngine = TouchGestureEngine()
     private var nativeEdgeGesture = NativeTouchEdgeGestureTracker()
     private var trackpadEngine = TrackpadGestureEngine()
     private var touchDragDecision: Bool?
     private var touchOffset = InputPoint.zero
     private var touchInProgress = false
+    /// Contact currently driving a floating virtual panel. While set, every
+    /// other contact is ignored so a second finger cannot interleave with a
+    /// panel drag or key press.
+    private var virtualTouch: (id: UInt8, panel: VirtualPanelKind)?
+    /// Set by the native touch pipeline (a Dock-reveal edge gesture or a
+    /// suppressed contact): the remaining reports of that contact are ignored
+    /// until it lifts, so a gesture is not reinterpreted as a drag.
     private var touchSuppressedUntilRelease = false
     private var refreshTimer: Timer?
 
@@ -133,6 +210,12 @@ final class AppModel: ObservableObject {
     var nativeTouchCanRequest: Bool { nativeDriver.canRequestActivation }
 
     init() {
+        let storedAutoKeyboard = defaults.object(forKey: "autoKeyboardEnabled") as? Bool ?? false
+        let storedAutoHide = defaults.bool(forKey: "autoKeyboardHideOnFocusLoss")
+        let storedIgnoreKeyboards = defaults.bool(forKey: "autoKeyboardIgnoresExternalKeyboards")
+        autoKeyboardEnabled = storedAutoKeyboard
+        autoKeyboardHideOnFocusLoss = storedAutoHide
+        autoKeyboardIgnoresExternalKeyboards = storedIgnoreKeyboards
         touchEnabled = defaults.object(forKey: "touchEnabled") as? Bool ?? true
         trackpadEnabled = defaults.object(forKey: "trackpadEnabled") as? Bool ?? true
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
@@ -143,6 +226,11 @@ final class AppModel: ObservableObject {
         touchReverseScroll = defaults.bool(forKey: "touchReverseScroll")
         selectedDisplayID = CGDirectDisplayID(defaults.integer(forKey: "selectedDisplayID"))
         touchDragMode = defaults.integer(forKey: "touchDragMode")
+        // The panels are driven by the touchscreen only, so they stay hidden
+        // while touch processing is disabled.
+        let touchOn = defaults.object(forKey: "touchEnabled") as? Bool ?? true
+        virtualTrackpadVisible = touchOn && defaults.bool(forKey: "virtualTrackpadVisible")
+        virtualKeyboardVisible = touchOn && defaults.bool(forKey: "virtualKeyboardVisible")
         loginItemEnabled = SMAppService.mainApp.status == .enabled
 
         mapper.selectedDisplayID = selectedDisplayID
@@ -153,6 +241,74 @@ final class AppModel: ObservableObject {
         poster.tapToClick = tapToClick
         poster.gesturesEnabled = gesturesEnabled
         poster.displayBounds = { [weak self] in self?.mapper.unitedBounds ?? .null }
+        virtual.onPointerAction = { [weak self] action in
+            guard let self else { return }
+            // The pointer surface is the one panel that needs the cursor visible:
+            // its whole job is to show where the pointer is. That request belongs
+            // to the panel's own path — a real mouse would make the same
+            // `pointerDeviceUsed()` call — so the native pipeline yields instead of
+            // keeping a cursor hidden while the user drags the trackpad. Nothing
+            // else in panel handling touches cursor visibility.
+            if self.nativeTouchActive { self.nativePointerVisibility.pointerDeviceUsed() }
+            self.poster.postVirtualPointer(action)
+        }
+        virtual.onKeyStroke = { [weak self] stroke in self?.poster.postVirtualKey(stroke) }
+        virtual.placementBounds = { [weak self] in
+            guard let self else { return .null }
+            return mapper.targetDisplay?.bounds
+                ?? mapper.displays.first?.bounds
+                ?? CGDisplayBounds(CGMainDisplayID())
+        }
+
+        autoKeyboard.onShow = { [weak self] frame in
+            guard let self else { return }
+            // Only a frame that actually moved the panel may drop the user's
+            // in-flight touch. Without this guard every 0.5 s probe on a field
+            // with no AX frame released a drag mid-gesture.
+            let moved = self.virtual.keyboardFrame != frame
+            self.isApplyingAutoKeyboard = true
+            self.virtual.setKeyboardVisible(true, frame: frame)
+            self.virtualKeyboardVisible = true
+            self.isApplyingAutoKeyboard = false
+            if moved { self.resetTouch() }
+        }
+        autoKeyboard.onHide = { [weak self] in
+            guard let self, self.virtualKeyboardVisible else { return }
+            self.isApplyingAutoKeyboard = true
+            self.virtualKeyboardVisible = false
+            self.isApplyingAutoKeyboard = false
+            self.resetTouch()
+        }
+        autoKeyboard.isKeyboardVisible = { [weak self] in self?.virtualKeyboardVisible ?? false }
+        autoKeyboard.keyboardSize = { [weak self] in
+            // Solve against the *user's* preferred size, not whatever the panel
+            // currently shows: an auto-shrunk panel would otherwise feed its
+            // shrunken size back in and keep shrinking on every field change.
+            guard let self else { return VirtualKeyboardLayout.defaultSize }
+            return self.virtual.preferredKeyboardSize
+        }
+        autoKeyboard.displayBounds = { [weak self] in
+            guard let self else { return [] }
+            return self.mapper.displays.map(\.bounds)
+        }
+        autoKeyboard.fallbackDisplay = { [weak self] in
+            guard let self else { return CGDisplayBounds(CGMainDisplayID()) }
+            return self.mapper.targetDisplay?.bounds
+                ?? self.mapper.displays.first?.bounds
+                ?? CGDisplayBounds(CGMainDisplayID())
+        }
+        autoKeyboard.onStatusChange = { [weak self] status in
+            self?.autoKeyboardStatus = status
+        }
+        virtual.onUserMovedPanels = { [weak self] panel in
+            // Dragging the keyboard is a manual placement decision; dragging the
+            // trackpad is unrelated to the auto-popup logic.
+            guard panel == .keyboard else { return }
+            self?.autoKeyboard.noteUserMovedKeyboard()
+        }
+        autoKeyboard.isEnabled = autoKeyboardEnabled
+        autoKeyboard.hidesOnFocusLoss = autoKeyboardHideOnFocusLoss
+        autoKeyboard.ignoresExternalKeyboards = autoKeyboardIgnoresExternalKeyboards
 
         hid.onReport = { [weak self] kind, reportID, report, length in
             self?.handleReport(kind: kind, reportID: reportID, report: report, length: length)
@@ -182,6 +338,8 @@ final class AppModel: ObservableObject {
         hid.start()
         pointerActivityMonitor.start()
         battery.start()
+        if touchEnabled { virtual.restoreVisibility() }
+        autoKeyboard.applyStoredSettings(touchEnabled: touchEnabled)
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -189,16 +347,19 @@ final class AppModel: ObservableObject {
 
     func shutdown() {
         refreshTimer?.invalidate()
+        autoKeyboard.stop()
         hid.stop()
         pointerActivityMonitor.stop()
         battery.stop()
         media.shutdown()
+        virtual.hideAll()
         resetTouch()
         resetTrackpad()
     }
 
     func refresh() {
         mapper.refresh()
+        if autoKeyboardEnabled { autoKeyboard.refreshStatus() }
         displays = mapper.displays
         inputMonitoringGranted = permissions.inputMonitoringGranted
         eventPostingGranted = permissions.eventPostingGranted
@@ -206,7 +367,14 @@ final class AppModel: ObservableObject {
         loginItemEnabled = SMAppService.mainApp.status == .enabled
         nativeDriver.refresh()
         media.refresh()
+        virtual.clampToVisibleBounds()
         refreshDeviceState()
+    }
+
+    /// Restores both panels to their default size and position.
+    func resetVirtualPanels() {
+        virtual.resetFrames()
+        resetTouch()
     }
 
     func requestInputMonitoring() {
@@ -253,6 +421,11 @@ final class AppModel: ObservableObject {
     }
 
     private func resetTouch() {
+        // Both owners are released, in this order: end the panel contact first
+        // (it posts its own release), then hand the pointer back to the system
+        // and clear the native edge-gesture state, so the native pipeline never
+        // inherits a cursor the panel was still hiding.
+        endVirtualTouch()
         nativePointerVisibility.restore()
         nativeEdgeGesture.reset()
         touchEngine.reset()
@@ -261,6 +434,12 @@ final class AppModel: ObservableObject {
         touchInProgress = false
         touchSuppressedUntilRelease = false
         poster.releaseAll()
+    }
+
+    private func endVirtualTouch() {
+        guard let virtualTouch else { return }
+        self.virtualTouch = nil
+        virtual.endTouch(id: virtualTouch.id)
     }
 
     private func resetTrackpad() {
@@ -304,7 +483,46 @@ final class AppModel: ObservableObject {
             switch kind {
             case .touchScreen:
                 guard let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
-                if nativeTouchActive {
+                // Routing is decided from pure logic in `TNTCore.TouchRouting`: the
+                // panel hit test, the native driver branch and the compat
+                // suppression flag all compete for this report, and the order
+                // between them is the thing that matters. Two rules come out of
+                // it that a reader would not guess from the code below:
+                //
+                // 1. A contact that lands on a visible panel owns the whole
+                //    stream, and the owning frame must run **no** native side
+                //    effect at all. The auto-shown keyboard's bottom row sits in
+                //    the Dock reveal band on the device's own 1080×720 screen,
+                //    so feeding that contact to the native edge tracker drags the
+                //    Dock out instead of moving the panel.
+                // 2. `touchEnabled` is checked before the native branch: turning
+                //    the touchscreen feature off must silence revealDock even
+                //    while a native driver is still active.
+                let rawContacts = touch.contacts.filter(\.isActive).compactMap { contact -> TouchRouting.Contact? in
+                    guard let point = mapper.point(for: contact) else { return nil }
+                    return TouchRouting.Contact(id: contact.id, point: point)
+                }
+                let routed = TouchRouting.decide(
+                    contacts: rawContacts,
+                    panels: virtual.panelFrames,
+                    touchEnabled: touchEnabled,
+                    nativeTouchActive: nativeTouchActive,
+                    pipelineInProgress: touchInProgress,
+                    state: TouchRouting.State(
+                        owner: virtualTouch.map { .panel(id: $0.id, panel: $0.panel) } ?? .none,
+                        suppressedUntilRelease: touchSuppressedUntilRelease
+                    )
+                )
+                switch routed.state.owner {
+                case .none: virtualTouch = nil
+                case .panel(let id, let panel): virtualTouch = (id, panel)
+                }
+                touchSuppressedUntilRelease = routed.state.suppressedUntilRelease
+
+                switch routed.decision {
+                case .ignored:
+                    return
+                case .native:
                     let activeContacts = touch.contacts.filter(\.isActive)
                     if nativeEdgeGesture.process(contacts: activeContacts) {
                         poster.revealDock(in: mapper.targetDisplay?.bounds ?? CGDisplayBounds(CGMainDisplayID()))
@@ -315,19 +533,49 @@ final class AppModel: ObservableObject {
                         nativePointerVisibility.touchEnded(restorePointer: false)
                     }
                     return
-                }
-                guard touchEnabled else { return }
-                let rawContacts = touch.contacts.filter(\.isActive).compactMap { contact -> (id: UInt8, point: InputPoint)? in
-                    guard let point = mapper.point(for: contact) else { return nil }
-                    return (contact.id, point)
-                }
-                if touchSuppressedUntilRelease {
-                    if rawContacts.isEmpty {
-                        touchSuppressedUntilRelease = false
-                        poster.touchEnded()
-                    }
+                case .panelContinue(let id):
+                    guard let contact = rawContacts.first(where: { $0.id == id }) else { return }
+                    virtual.continueTouch(id: id, at: contact.point)
                     return
+                case .panelBegin(let id, let panel):
+                    // Anything the compat pipeline already started (a direct drag,
+                    // a pan, inertia) must end before the panel takes over,
+                    // otherwise it would be left hanging.
+                    //
+                    // `releaseInputs()` and not `releaseAll()`: the latter also
+                    // restores the cursor through the compat pipeline's own
+                    // `PointerVisibilityController`, which in native mode would
+                    // show a pointer the native pipeline deliberately keeps
+                    // hidden. A panel contact owns neither cursor: native mode has
+                    // `nativePointerVisibility`, compat mode has `poster`'s
+                    // controller, and the panel leaves both alone. A panel that
+                    // needs a visible pointer (dragging the trackpad) asks for it
+                    // on its own path, not as a side effect of this cleanup.
+                    poster.releaseInputs()
+                    touchEngine.reset()
+                    touchDragDecision = nil
+                    touchOffset = .zero
+                    virtual.beginTouch(id: id, panel: panel, at: rawContacts.first(where: { $0.id == id })?.point ?? .zero)
+                    return
+                case .panelRelease(let id):
+                    // Directed cleanup only: end the panel contact and stop
+                    // owning the stream. `virtualTouch` is already cleared above
+                    // from the routed state, so this ends the panel side directly.
+                    // Deliberately NOT `resetTouch()`, which would also restore the
+                    // native pointer and reset the edge tracker — state this panel
+                    // contact never touched — and could suppress the next frame on
+                    // the compat path.
+                    virtual.endTouch(id: id)
+                    return
+                case .suppressed:
+                    return
+                case .suppressedRelease:
+                    poster.touchEnded()
+                    return
+                case .pipeline:
+                    break
                 }
+
                 if rawContacts.isEmpty {
                     // Release actions are posted below; showing the cursor here
                     // guarantees tap/drag completion cannot leave it hidden.

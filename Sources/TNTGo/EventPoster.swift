@@ -166,19 +166,101 @@ final class EventPoster {
         }
     }
 
-    func releaseAll() {
+    /// Moves and clicks produced by the on-screen virtual trackpad. The pointer
+    /// stays visible: it is a trackpad, not direct manipulation.
+    func postVirtualPointer(_ action: VirtualPointerAction) {
+        prepareForPointerInput()
+        switch action {
+        case .movePointer(let delta):
+            cancelMomentum()
+            postRelativeMove(delta: InputPoint(delta), gain: 0.9 * pointerSpeed)
+        case .button(let button, let down):
+            if down { cancelMomentum() }
+            if button == .left {
+                postLeft(down: down, at: cursorLocation(), owner: .virtual)
+            } else {
+                if down {
+                    rightButtonDown = true
+                    buttonDownOwner = .virtual
+                } else {
+                    guard buttonDownOwner == .virtual else { break }
+                    rightButtonDown = false
+                    buttonDownOwner = nil
+                }
+                postMouse(
+                    type: down ? .rightMouseDown : .rightMouseUp,
+                    button: .right,
+                    at: cursorLocation()
+                )
+            }
+        }
+    }
+
+    /// Types one key from the on-screen keyboard. Printable keys without a
+    /// modifier carry a Unicode payload so the result does not depend on the
+    /// active keyboard layout; chords and editing keys are posted as real key
+    /// codes with `CGEventFlags`, which is what the foreground app reads.
+    func postVirtualKey(_ stroke: VirtualKeyStroke) {
+        // Typing never moves the pointer, so the pointer-visibility bookkeeping
+        // that touch and trackpad input needs is deliberately skipped here.
+        switch stroke {
+        case .text(let text):
+            postUnicode(text)
+        case .key(let code, let modifiers):
+            postVirtualKeyCode(code, modifiers: modifiers)
+        }
+    }
+
+    /// Ends everything the compat input pipeline still has in flight: a held left
+    /// or right button, momentum from a finished scroll/drag, and the scroll
+    /// accumulator. Deliberately **not** pointer visibility — see `releaseAll`.
+    ///
+    /// Used when a virtual panel takes over the touch stream: the panel is neither
+    /// the compat pipeline nor the native one, so it must not change the cursor
+    /// state either side owns.
+    func releaseInputs() {
         cancelMomentum()
         let point = cursorLocation()
         if let leftButtonOwner { postLeft(down: false, at: point, owner: leftButtonOwner) }
         if rightButtonDown {
             rightButtonDown = false
+            buttonDownOwner = nil
             postMouse(type: .rightMouseUp, button: .right, at: point)
         }
         mouseButtons = 0
         scrollResidual = .zero
         scrollSamples.removeAll()
+    }
+
+    /// Full teardown for the compat pipeline: the in-flight inputs above plus
+    /// handing the cursor back to the system.
+    ///
+    /// The pointer restore belongs here and only here, because this controller is
+    /// the one that hid it (`scope = compatibility`). In native mode the cursor is
+    /// owned by `nativePointerVisibility`, so calling this there would show a
+    /// cursor the native pipeline deliberately keeps hidden.
+    func releaseAll() {
+        releaseInputs()
+        restorePointer()
+    }
+
+    /// Hands the cursor back to the system, undoing this pipeline's own hide.
+    /// Only the compat pipeline may call this: it is the controller that hid it.
+    func restorePointer() {
         pointerVisibility.restore()
     }
+
+    /// Whether this (compat) pipeline is currently hiding the cursor. Exposed so a
+    /// probe can assert that a panel contact leaves the state untouched.
+    var isHidingPointer: Bool { pointerVisibility.isHiddenForTouch }
+
+    /// Whether the compat pipeline still has a button or drag in flight. Exposed so
+    /// a probe can assert that `releaseInputs()` really ends it.
+    var hasPendingInputs: Bool { leftButtonOwner != nil || rightButtonDown || mouseButtons != 0 }
+
+    /// Sub-pixel scroll carry-over left by the last scroll gesture, exposed for the
+    /// same reason: `releaseInputs()` has to zero it.
+    var pendingScrollResidual: InputPoint { scrollResidual }
 
     private func prepareForPointerInput() {
         pointerVisibility.pointerDeviceUsed()
@@ -426,6 +508,49 @@ final class EventPoster {
         case touch
         case trackpad
         case mouse
+        case virtual
+    }
+
+    private var buttonDownOwner: ButtonOwner?
+
+    private func postUnicode(_ text: String) {
+        // Text insertion is driven by the key-down event. Repeating the Unicode
+        // payload on key-up would double-insert in apps that act on it.
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true) else { return }
+        let units = Array(text.utf16)
+        units.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: base)
+        }
+        down.flags = []
+        down.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
+        down.post(tap: .cghidEventTap)
+        markAndPost(CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false))
+    }
+
+    private func postVirtualKeyCode(_ key: VirtualKeyCode, modifiers: VirtualModifiers) {
+        // The chord is laid out in `TNTCore` so the ordering is unit tested:
+        // hold the physical modifier keys, press the character key with the
+        // full flag set, then release in reverse. Emitting both the modifier
+        // key stream and the flags covers apps that read either.
+        for event in VirtualKeyChord.events(keyCode: key.keyCode, modifiers: modifiers) {
+            postSyntheticKeyCode(event.keyCode, keyDown: event.isDown, flags: event.flags)
+            usleep(1_500)
+        }
+    }
+
+    private func postSyntheticKeyCode(_ key: CGKeyCode, keyDown: Bool, flags: CGEventFlags) {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: keyDown) else { return }
+        event.flags = flags
+        markAndPost(event)
+    }
+
+    /// Tags synthetic events with the app's source marker, so
+    /// `PointerActivityMonitor` never mistakes them for hardware input.
+    private func markAndPost(_ event: CGEvent?) {
+        guard let event else { return }
+        event.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
+        event.post(tap: .cghidEventTap)
     }
 
     private enum HotkeyModifier {

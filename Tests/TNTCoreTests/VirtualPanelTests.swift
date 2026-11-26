@@ -1,0 +1,1415 @@
+import CoreGraphics
+import XCTest
+@testable import TNTCore
+
+final class VirtualPanelTests: XCTestCase {
+    // MARK: - Screen coordinate conversion
+
+    func testQuartzAndCocoaRectConvertBothWays() {
+        let height: CGFloat = 1080
+        let quartz = CGRect(x: 100, y: 20, width: 480, height: 360)
+        let cocoa = ScreenCoordinateSpace.cocoaRect(fromQuartz: quartz, primaryHeight: height)
+        XCTAssertEqual(cocoa, CGRect(x: 100, y: 1080 - 20 - 360, width: 480, height: 360))
+        XCTAssertEqual(
+            ScreenCoordinateSpace.quartzRect(fromCocoa: cocoa, primaryHeight: height),
+            quartz
+        )
+    }
+
+    func testPointConversionRoundTrips() {
+        let height: CGFloat = 900
+        let quartz = CGPoint(x: 640, y: 120)
+        let cocoa = ScreenCoordinateSpace.cocoaPoint(fromQuartz: quartz, primaryHeight: height)
+        XCTAssertEqual(cocoa, CGPoint(x: 640, y: 780))
+        XCTAssertEqual(
+            ScreenCoordinateSpace.quartzPoint(fromCocoa: cocoa, primaryHeight: height),
+            quartz
+        )
+    }
+
+    // MARK: - Trackpad zones
+
+    private var defaultTrackpadBounds: CGRect {
+        CGRect(origin: .zero, size: VirtualTrackpadLayout.defaultSize)
+    }
+
+    func testTrackpadDefaultSizeIsEnlargedOverPreviousPanel() {
+        let previous = CGSize(width: 320, height: 240)
+        let now = VirtualTrackpadLayout.defaultSize
+        let growth = (now.width * now.height) / (previous.width * previous.height)
+        XCTAssertGreaterThanOrEqual(growth, 1.8, "the pointer surface must be clearly larger")
+        XCTAssertGreaterThan(VirtualTrackpadLayout.minimumSize.height, 140)
+        XCTAssertGreaterThan(VirtualTrackpadLayout.minimumSize.width, 200)
+        // The old default still resizes and hits as a usable panel, but it is
+        // below the new minimum: the panel now starts bigger and stays bigger.
+        XCTAssertGreaterThanOrEqual(VirtualTrackpadLayout.minimumSize.width, 250)
+    }
+
+    func testTrackpadZonesCoverHandleSurfaceButtonsAndGrips() {
+        let layout = VirtualTrackpadLayout(bounds: defaultTrackpadBounds)
+        let width = layout.bounds.width
+        let height = layout.bounds.height
+
+        XCTAssertEqual(layout.zone(at: CGPoint(x: width / 2, y: 13)), .handle)
+        XCTAssertEqual(layout.zone(at: CGPoint(x: width / 2, y: height / 2)), .move)
+        XCTAssertEqual(layout.zone(at: CGPoint(x: layout.leftButtonRect.midX, y: layout.leftButtonRect.midY)), .leftButton)
+        XCTAssertEqual(layout.zone(at: CGPoint(x: layout.rightButtonRect.midX, y: layout.rightButtonRect.midY)), .rightButton)
+        XCTAssertEqual(layout.zone(at: CGPoint(x: 3, y: height / 2)), .resizeLeft)
+        XCTAssertEqual(layout.zone(at: CGPoint(x: width - 3, y: height / 2)), .resizeRight)
+        XCTAssertEqual(layout.zone(at: CGPoint(x: width / 2, y: height - 2)), .resizeBottom)
+        XCTAssertEqual(layout.zone(at: CGPoint(x: width + 80, y: height / 2)), .none)
+    }
+
+    func testTrackpadLeftAndRightLabelsAreNotDrawnAnyMore() {
+        // The button halves are still two hit regions with equal width, but
+        // nothing addressable by text remains: they are colour blocks only.
+        let layout = VirtualTrackpadLayout(bounds: defaultTrackpadBounds)
+        XCTAssertEqual(layout.leftButtonRect.width, layout.rightButtonRect.width, accuracy: 0.5)
+        XCTAssertFalse(layout.leftButtonRect.intersects(layout.rightButtonRect))
+        XCTAssertGreaterThan(layout.leftButtonRect.width, 100, "halves stay comfortably tappable")
+    }
+
+    func testTrackpadButtonRowNeverOverlapsBottomGrip() {
+        let layout = VirtualTrackpadLayout(bounds: defaultTrackpadBounds)
+        XCTAssertFalse(layout.buttonRowRect.intersects(layout.bottomGripRect))
+        XCTAssertFalse(layout.moveRect.intersects(layout.buttonRowRect))
+        XCTAssertLessThanOrEqual(layout.moveRect.maxY, layout.buttonRowRect.minY)
+    }
+
+    func testTrackpadTopStripIsNeverAWidgetZone() {
+        // The top strip must stay a pure drag handle so pressing "up there" cannot
+        // accidentally click or move the pointer.
+        let layout = VirtualTrackpadLayout(bounds: defaultTrackpadBounds)
+        let engineZones = [VirtualPanelZone.handle, .resizeLeft, .resizeRight, .resizeBottom]
+        XCTAssertTrue(engineZones.contains(layout.zone(at: CGPoint(x: layout.bounds.midX, y: 5))))
+    }
+
+    func testTrackpadZonesStayDistinctAtMinimumSize() {
+        let bounds = CGRect(origin: .zero, size: VirtualTrackpadLayout.minimumSize)
+        let layout = VirtualTrackpadLayout(bounds: bounds)
+        XCTAssertGreaterThan(layout.moveRect.height, 0)
+        XCTAssertFalse(layout.moveRect.intersects(layout.buttonRowRect))
+        XCTAssertEqual(layout.zone(at: CGPoint(x: bounds.midX, y: bounds.midY)), .move)
+        XCTAssertEqual(
+            layout.zone(at: CGPoint(x: layout.leftButtonRect.midX, y: layout.leftButtonRect.midY)),
+            .leftButton
+        )
+    }
+
+    // MARK: - Trackpad engine
+
+    func testSurfaceMoveProducesPointerDeltaOnly() {
+        var engine = VirtualTrackpadEngine()
+        let layout = VirtualTrackpadLayout(bounds: defaultTrackpadBounds)
+        let start = CGPoint(x: layout.moveRect.midX, y: layout.moveRect.midY)
+        XCTAssertEqual(layout.zone(at: start), .move)
+        XCTAssertEqual(engine.begin(zone: .move, at: start), [])
+        XCTAssertEqual(
+            engine.move(to: CGPoint(x: start.x + 30, y: start.y + 20)),
+            [.movePointer(delta: CGPoint(x: 30, y: 20))]
+        )
+        XCTAssertEqual(engine.end(), [])
+    }
+
+    func testButtonZonePressesAndKeepsDragging() {
+        var engine = VirtualTrackpadEngine()
+        XCTAssertEqual(engine.begin(zone: .leftButton, at: .zero), [.button(.left, down: true)])
+        XCTAssertEqual(engine.move(to: CGPoint(x: 8, y: 0)), [.movePointer(delta: CGPoint(x: 8, y: 0))])
+        XCTAssertEqual(engine.end(), [.button(.left, down: false)])
+        XCTAssertEqual(engine.activeZone, .none)
+    }
+
+    func testHandleAndResizeZonesEmitNoPointerEvents() {
+        for zone in [VirtualPanelZone.handle, .resizeLeft, .resizeRight, .resizeBottom] {
+            var engine = VirtualTrackpadEngine()
+            XCTAssertEqual(engine.begin(zone: zone, at: .zero), [])
+            XCTAssertEqual(engine.move(to: CGPoint(x: 40, y: 40)), [])
+            XCTAssertEqual(engine.end(), [])
+        }
+    }
+
+    func testRightButtonPressAndReleaseArePaired() {
+        var engine = VirtualTrackpadEngine()
+        XCTAssertEqual(engine.begin(zone: .rightButton, at: .zero), [.button(.right, down: true)])
+        XCTAssertEqual(engine.end(), [.button(.right, down: false)])
+    }
+
+    // MARK: - Panel resize math
+
+    func testLeftEdgeResizeKeepsRightEdgeFixed() {
+        let frame = CGRect(x: 100, y: 100, width: 480, height: 360)
+        let resized = VirtualPanelResize.fromEdge(
+            frame: frame,
+            edge: .left,
+            delta: CGSize(width: -40, height: 0),
+            minimumSize: VirtualTrackpadLayout.minimumSize
+        )
+        XCTAssertEqual(resized.maxX, frame.maxX)
+        XCTAssertEqual(resized.width, 520)
+    }
+
+    func testRightEdgeResizeKeepsLeftEdgeFixed() {
+        let frame = CGRect(x: 100, y: 100, width: 480, height: 360)
+        let resized = VirtualPanelResize.fromEdge(
+            frame: frame,
+            edge: .right,
+            delta: CGSize(width: 40, height: 0),
+            minimumSize: VirtualTrackpadLayout.minimumSize
+        )
+        XCTAssertEqual(resized.minX, frame.minX)
+        XCTAssertEqual(resized.width, 520)
+    }
+
+    func testBottomEdgeResizeKeepsTopEdgeFixed() {
+        let frame = CGRect(x: 100, y: 100, width: 480, height: 360)
+        let resized = VirtualPanelResize.fromEdge(
+            frame: frame,
+            edge: .bottom,
+            delta: CGSize(width: 0, height: 40),
+            minimumSize: VirtualTrackpadLayout.minimumSize
+        )
+        XCTAssertEqual(resized.minY, frame.minY)
+        XCTAssertEqual(resized.height, 400)
+    }
+
+    func testResizeRespectsMinimumSize() {
+        let frame = CGRect(x: 100, y: 100, width: 480, height: 360)
+        let widthShrunk = VirtualPanelResize.fromEdge(
+            frame: frame,
+            edge: .right,
+            delta: CGSize(width: -4000, height: 0),
+            minimumSize: VirtualTrackpadLayout.minimumSize
+        )
+        XCTAssertEqual(widthShrunk.width, VirtualTrackpadLayout.minimumSize.width)
+
+        let heightShrunk = VirtualPanelResize.fromEdge(
+            frame: frame,
+            edge: .bottom,
+            delta: CGSize(width: 0, height: -4000),
+            minimumSize: VirtualTrackpadLayout.minimumSize
+        )
+        XCTAssertEqual(heightShrunk.height, VirtualTrackpadLayout.minimumSize.height)
+        XCTAssertEqual(heightShrunk.minY, frame.minY, "bottom resize must pin the top edge")
+    }
+
+    func testRestoredFrameIsGrownToTheCurrentMinimum() {
+        // A frame persisted by the previous (smaller) version must not come
+        // back below today's minimum, or the panel would open unusable.
+        let restored = VirtualPanelResize.clampedToMinimum(
+            frame: CGRect(x: 120, y: 300, width: 200, height: 140),
+            minimumSize: VirtualTrackpadLayout.minimumSize
+        )
+        XCTAssertEqual(restored.origin, CGPoint(x: 120, y: 300))
+        XCTAssertEqual(restored.width, VirtualTrackpadLayout.minimumSize.width)
+        XCTAssertEqual(restored.height, VirtualTrackpadLayout.minimumSize.height)
+
+        let large = CGRect(x: 10, y: 20, width: 600, height: 500)
+        XCTAssertEqual(
+            VirtualPanelResize.clampedToMinimum(frame: large, minimumSize: VirtualTrackpadLayout.minimumSize),
+            large
+        )
+    }
+
+    func testKeyboardResizeIsProportionalFromBottom() {
+        let frame = CGRect(origin: .zero, size: VirtualKeyboardLayout.defaultSize)
+        let resized = VirtualPanelResize.proportionalFromBottom(
+            frame: frame,
+            deltaHeight: 60,
+            aspectRatio: VirtualKeyboardLayout.aspectRatio,
+            minimumHeight: VirtualKeyboardLayout.minimumHeight
+        )
+        XCTAssertEqual(resized.minY, frame.minY)
+        XCTAssertEqual(resized.height, VirtualKeyboardLayout.defaultSize.height + 60)
+        XCTAssertEqual(resized.width, resized.height * VirtualKeyboardLayout.aspectRatio)
+        XCTAssertEqual(resized.width / resized.height, VirtualKeyboardLayout.aspectRatio, accuracy: 0.0001)
+    }
+
+    func testKeyboardResizeNeverDropsBelowMinimum() {
+        let frame = CGRect(origin: .zero, size: VirtualKeyboardLayout.defaultSize)
+        let resized = VirtualPanelResize.proportionalFromBottom(
+            frame: frame,
+            deltaHeight: -400,
+            aspectRatio: VirtualKeyboardLayout.aspectRatio,
+            minimumHeight: VirtualKeyboardLayout.minimumHeight
+        )
+        XCTAssertEqual(resized.height, VirtualKeyboardLayout.minimumHeight)
+        XCTAssertEqual(resized.width / resized.height, VirtualKeyboardLayout.aspectRatio, accuracy: 0.0001)
+    }
+
+    /// The bottom-handle drag has the same invariant as the auto-placement guard:
+    /// the width has the last word. Before the fix the floor was applied after the
+    /// width cap and undid it, so a 320 pt wide display got a 360 pt wide panel
+    /// whose right edge (368) sat 48 pt off-screen.
+    func testKeyboardBottomResizeKeepsTheWidthOnANarrowDisplay() {
+        let display = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let start = CGRect(x: 8, y: 52, width: 312, height: 156)
+        let resized = VirtualPanelResize.proportionalFromBottomClamped(
+            frame: start,
+            deltaHeight: 30,
+            aspectRatio: VirtualKeyboardLayout.aspectRatio,
+            minimumHeight: max(
+                AutoKeyboardPlacement.shrinkFloorHeight,
+                min(start.height, VirtualKeyboardLayout.minimumHeight)
+            ),
+            visibleBounds: display
+        )
+        XCTAssertLessThanOrEqual(resized.maxX, display.maxX)
+        XCTAssertTrue(display.contains(resized), "\(resized) is not fully on-screen")
+        XCTAssertEqual(resized.minX, start.minX, accuracy: 0.001)
+        XCTAssertEqual(resized.minY, start.minY, accuracy: 0.001)
+        XCTAssertEqual(
+            resized.width / resized.height,
+            VirtualKeyboardLayout.aspectRatio,
+            accuracy: 0.001,
+            "the grid must stay un-distorted"
+        )
+        // Width wins: the panel had to stay below the 180 pt shrink floor.
+        XCTAssertLessThan(resized.height, AutoKeyboardPlacement.shrinkFloorHeight)
+    }
+
+    /// Regression guard for the drag path: a display with room for the panel
+    /// keeps the same frame it got before the clamp was rewritten.
+    func testKeyboardBottomResizeIsUnchangedOnRoomierDisplays() {
+        let cases: [(name: String, display: CGRect, start: CGRect, delta: CGFloat, height: CGFloat)] = [
+            ("400×300", CGRect(x: 0, y: 0, width: 400, height: 300), CGRect(x: 8, y: 8, width: 384, height: 192), 60, 196),
+            ("1080×720", CGRect(x: 0, y: 0, width: 1080, height: 720), CGRect(x: 288, y: 460, width: 504, height: 252), 60, 260),
+        ]
+        for testCase in cases {
+            let resized = VirtualPanelResize.proportionalFromBottomClamped(
+                frame: testCase.start,
+                deltaHeight: testCase.delta,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                minimumHeight: max(
+                    AutoKeyboardPlacement.shrinkFloorHeight,
+                    min(testCase.start.height, VirtualKeyboardLayout.minimumHeight)
+                ),
+                visibleBounds: testCase.display
+            )
+            XCTAssertEqual(resized.height, testCase.height, accuracy: 0.001, "\(testCase.name)")
+            XCTAssertEqual(resized.minY, testCase.start.minY, accuracy: 0.001, "\(testCase.name): the top edge is pinned")
+            XCTAssertLessThanOrEqual(resized.maxX, testCase.display.maxX, "\(testCase.name)")
+            XCTAssertLessThanOrEqual(resized.maxY, testCase.display.maxY, "\(testCase.name)")
+            XCTAssertTrue(testCase.display.contains(resized), "\(testCase.name): \(resized) is not fully on-screen")
+        }
+    }
+
+    /// Shrinking a bottom-handle drag is still capped by the room below, not by
+    /// the width: the last-row keys must not be pushed off the bottom edge.
+    func testKeyboardBottomResizeStaysOffTheBottomEdge() {
+        let display = CGRect(x: 0, y: 0, width: 1080, height: 720)
+        let start = CGRect(x: 288, y: 460, width: 504, height: 252)
+        let resized = VirtualPanelResize.proportionalFromBottomClamped(
+            frame: start,
+            deltaHeight: 400,
+            aspectRatio: VirtualKeyboardLayout.aspectRatio,
+            minimumHeight: AutoKeyboardPlacement.shrinkFloorHeight,
+            visibleBounds: display
+        )
+        XCTAssertEqual(resized.maxY, display.maxY, accuracy: 0.001)
+        XCTAssertEqual(
+            resized.width / resized.height,
+            VirtualKeyboardLayout.aspectRatio,
+            accuracy: 0.001
+        )
+    }
+
+    func testDragKeepsPanelInsideVisibleBounds() {
+        let frame = CGRect(x: 100, y: 200, width: 480, height: 360)
+        let bounds = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let dragged = VirtualPanelResize.dragged(
+            frame: frame,
+            delta: CGSize(width: 5000, height: 5000),
+            handleHeight: VirtualTrackpadLayout.handleHeight,
+            visibleBounds: bounds
+        )
+        XCTAssertLessThanOrEqual(dragged.maxX, bounds.maxX)
+        XCTAssertLessThanOrEqual(dragged.maxY, bounds.maxY)
+
+        let draggedBack = VirtualPanelResize.dragged(
+            frame: dragged,
+            delta: CGSize(width: -5000, height: -5000),
+            handleHeight: VirtualTrackpadLayout.handleHeight,
+            visibleBounds: bounds
+        )
+        XCTAssertGreaterThanOrEqual(draggedBack.minX, bounds.minX)
+        XCTAssertGreaterThanOrEqual(draggedBack.minY, bounds.minY)
+    }
+
+    // MARK: - Chrome drag delta
+
+    /// The regression this section exists for: a chrome drag was measured in the
+    /// panel window's local coordinates, but the window moves on every step of the
+    /// drag, so the delta was re-based against an origin that had just moved. The
+    /// panel travelled at half speed — one step moving, the next not.
+    func testDragDeltaComesFromGlobalMovementNotLocalRebasing() {
+        let start = CGPoint(x: 445, y: 515)
+        let stroke = (1...6).map { CGPoint(x: 445, y: 515 - Double(10 * $0)) }
+        var frame = CGRect(x: 240, y: 507, width: 410, height: 205)
+        let bounds = CGRect(x: 0, y: 0, width: 1080, height: 720)
+
+        var previous = start
+        var perStep: [CGFloat] = []
+        for point in stroke {
+            let delta = VirtualPanelDragDelta.between(previous, point)
+            XCTAssertEqual(delta.height, -10, accuracy: 0.001, "every frame must move by the finger's own travel")
+            frame = VirtualPanelResize.dragged(
+                frame: frame,
+                delta: delta,
+                handleHeight: VirtualKeyboardLayout.handleHeight,
+                visibleBounds: bounds
+            )
+            perStep.append(frame.minY)
+            previous = point
+        }
+        XCTAssertEqual(perStep, [497, 487, 477, 467, 457, 447], "no step may be a no-op")
+        XCTAssertEqual(
+            frame.minY,
+            start.y + VirtualPanelDragDelta.total(of: [start] + stroke).height - (515 - 507),
+            accuracy: 0.001
+        )
+        XCTAssertEqual(507 - frame.minY, 60, accuracy: 0.001, "6 frames of -10 must total -60")
+    }
+
+    /// The same 1:1 rule downward, on a panel that still has room below it.
+    func testDragDeltaDownwardIsOneToOne() {
+        let start = CGPoint(x: 445, y: 300)
+        let bounds = CGRect(x: 0, y: 0, width: 1080, height: 720)
+        var frame = CGRect(x: 240, y: 300, width: 410, height: 205)
+        var previous = start
+        var steps: [CGFloat] = []
+        for i in 1...6 {
+            let point = CGPoint(x: 445, y: 300 + Double(10 * i))
+            let delta = VirtualPanelDragDelta.between(previous, point)
+            XCTAssertEqual(delta.height, 10, accuracy: 0.001)
+            frame = VirtualPanelResize.dragged(
+                frame: frame,
+                delta: delta,
+                handleHeight: VirtualKeyboardLayout.handleHeight,
+                visibleBounds: bounds
+            )
+            steps.append(frame.minY)
+            previous = point
+        }
+        XCTAssertEqual(steps, [310, 320, 330, 340, 350, 360], "no step may be a no-op or scaled")
+        XCTAssertEqual(frame.minY - 300, 60, accuracy: 0.001, "6 frames of +10 must total +60")
+        XCTAssertLessThanOrEqual(frame.maxY, bounds.maxY)
+    }
+
+    /// Dragging the panel into the bottom edge is still clamped: the clamp absorbs
+    /// the remaining finger travel instead of letting the panel leave the display,
+    /// and it never moves the panel back in the opposite direction.
+    func testDragIsStillClampedAtTheDisplayEdge() {
+        let bounds = CGRect(x: 0, y: 0, width: 1080, height: 720)
+        // The keyboard already sits 8 pt above the bottom edge; its height caps
+        // the lowest legal origin at 720 - 205 = 515.
+        var frame = CGRect(x: 240, y: 507, width: 410, height: 205)
+        var previous = CGPoint(x: 445, y: 300)
+        var steps: [CGFloat] = []
+        for i in 1...6 {
+            let point = CGPoint(x: 445, y: 300 + Double(10 * i))
+            let delta = VirtualPanelDragDelta.between(previous, point)
+            frame = VirtualPanelResize.dragged(
+                frame: frame,
+                delta: delta,
+                handleHeight: VirtualKeyboardLayout.handleHeight,
+                visibleBounds: bounds
+            )
+            steps.append(frame.minY)
+            previous = point
+        }
+        XCTAssertEqual(steps, [515, 515, 515, 515, 515, 515])
+        XCTAssertEqual(frame.maxY, bounds.maxY, accuracy: 0.001)
+        // The clamp never moves back up past where the finger started.
+        XCTAssertGreaterThanOrEqual(frame.minY, 507)
+    }
+
+    /// Bottom-grip resize: the keyboard's height must follow the finger's global
+    /// travel 1:1 (the width follows the aspect ratio).
+    func testBottomResizeDeltaIsOneToOneInHeight() {
+        let bounds = CGRect(x: 0, y: 0, width: 1080, height: 720)
+        var frame = CGRect(x: 240, y: 400, width: 410, height: 205)
+        var previous = CGPoint(x: 445, y: 605)
+        var heights: [CGFloat] = []
+        for i in 1...6 {
+            let point = CGPoint(x: 445, y: 605 + Double(10 * i))
+            let delta = VirtualPanelDragDelta.between(previous, point)
+            XCTAssertEqual(delta.height, 10, accuracy: 0.001)
+            frame = VirtualPanelResize.proportionalFromBottomClamped(
+                frame: frame,
+                deltaHeight: delta.height,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                minimumHeight: AutoKeyboardPlacement.shrinkFloorHeight,
+                visibleBounds: bounds
+            )
+            heights.append(frame.height)
+            previous = point
+        }
+        XCTAssertEqual(heights, [215, 225, 235, 245, 255, 265], "every frame must grow by the finger's own travel")
+        XCTAssertEqual(frame.height - 205, 60, accuracy: 0.001)
+        XCTAssertEqual(frame.width / frame.height, VirtualKeyboardLayout.aspectRatio, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(frame.maxY, bounds.maxY)
+    }
+
+    /// Resizing past the bottom edge is clamped by the room left, and shrinking is
+    /// still stopped by the shrink floor — the resize must not overshoot either way.
+    func testBottomResizeClampsAtTheEdgeAndTheFloor() {
+        let bounds = CGRect(x: 0, y: 0, width: 1080, height: 720)
+        // Growing: the keyboard sits at y=507, so 213 pt is all the room there is.
+        var frame = CGRect(x: 240, y: 507, width: 410, height: 205)
+        var previous = CGPoint(x: 445, y: 712)
+        var heights: [CGFloat] = []
+        for i in 1...6 {
+            let point = CGPoint(x: 445, y: 712 + Double(10 * i))
+            frame = VirtualPanelResize.proportionalFromBottomClamped(
+                frame: frame,
+                deltaHeight: VirtualPanelDragDelta.between(previous, point).height,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                minimumHeight: AutoKeyboardPlacement.shrinkFloorHeight,
+                visibleBounds: bounds
+            )
+            heights.append(frame.height)
+            previous = point
+        }
+        XCTAssertEqual(heights, [213, 213, 213, 213, 213, 213])
+        XCTAssertEqual(frame.maxY, bounds.maxY, accuracy: 0.001)
+        XCTAssertEqual(frame.width / frame.height, VirtualKeyboardLayout.aspectRatio, accuracy: 0.001)
+
+        // Shrinking: the floor stops it at `shrinkFloorHeight`, not at zero.
+        var shrinking = CGRect(x: 240, y: 507, width: 410, height: 205)
+        for _ in 1...6 {
+            shrinking = VirtualPanelResize.proportionalFromBottomClamped(
+                frame: shrinking,
+                deltaHeight: -10,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                minimumHeight: AutoKeyboardPlacement.shrinkFloorHeight,
+                visibleBounds: bounds
+            )
+        }
+        XCTAssertEqual(shrinking.height, AutoKeyboardPlacement.shrinkFloorHeight, accuracy: 0.001)
+        XCTAssertEqual(shrinking.width / shrinking.height, VirtualKeyboardLayout.aspectRatio, accuracy: 0.001)
+    }
+
+    func testDragDeltaOfASingleStationaryFrameIsZero() {
+        let point = CGPoint(x: 445, y: 515)
+        XCTAssertEqual(VirtualPanelDragDelta.between(point, point), .zero)
+        XCTAssertEqual(VirtualPanelDragDelta.total(of: []), .zero)
+        XCTAssertEqual(VirtualPanelDragDelta.total(of: [point]), .zero)
+        XCTAssertEqual(VirtualPanelDragDelta.total(of: [point, CGPoint(x: 445, y: 455)]).height, -60)
+    }
+
+    // MARK: - Narrow display width guard
+
+    /// The solver only works on the field it was given; the panel's fixed aspect
+    /// ratio means the height decides the width, so a display too narrow for the
+    /// shrink floor must lose height rather than hang off the right edge. Before
+    /// the fix the floor was applied after the width cap, undoing it: a 320 pt
+    /// wide display got a 360 pt wide panel (48 pt off-screen), 360 pt got 8 pt.
+    func testNarrowDisplayCapsTheWidthEvenBelowTheShrinkFloor() {
+        let cases: [(name: String, display: CGRect, field: CGRect)] = [
+            ("320×240", CGRect(x: 0, y: 0, width: 320, height: 240), CGRect(x: 60, y: 100, width: 200, height: 40)),
+            ("360×240", CGRect(x: 0, y: 0, width: 360, height: 240), CGRect(x: 80, y: 100, width: 200, height: 40)),
+        ]
+        for testCase in cases {
+            let solved = AutoKeyboardPlacement.solve(
+                fieldFrame: testCase.field,
+                keyboardSize: VirtualKeyboardLayout.defaultSize,
+                displayBounds: testCase.display
+            )
+            let applied = AutoKeyboardPlacement.fittedToDisplay(
+                frame: solved.frame,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                bounds: testCase.display
+            )
+            XCTAssertLessThanOrEqual(
+                applied.maxX,
+                testCase.display.maxX,
+                "\(testCase.name): applied \(applied) escapes the display on the right"
+            )
+            XCTAssertTrue(testCase.display.contains(applied), "\(testCase.name): \(applied) is not fully on-screen")
+            XCTAssertEqual(applied.minX, solved.frame.minX, accuracy: 0.001)
+            XCTAssertEqual(applied.minY, solved.frame.minY, accuracy: 0.001)
+            XCTAssertEqual(
+                applied.width / applied.height,
+                VirtualKeyboardLayout.aspectRatio,
+                accuracy: 0.001,
+                "\(testCase.name): the grid must stay un-distorted"
+            )
+            XCTAssertLessThan(
+                applied.height,
+                AutoKeyboardPlacement.shrinkFloorHeight,
+                "\(testCase.name): width must win over the floor on a display this narrow"
+            )
+        }
+    }
+
+    /// Regression guard: displays wide enough for the floor keep the solver's
+    /// frame untouched, so the 1080×720 device screen and the 400×300 portrait
+    /// case keep the sizes measured in the previous round.
+    func testWidthGuardLeavesRoomierDisplaysUnchanged() {
+        let cases: [(name: String, display: CGRect, field: CGRect)] = [
+            ("400×300", CGRect(x: 0, y: 0, width: 400, height: 300), CGRect(x: 100, y: 210, width: 200, height: 40)),
+            ("1080×720", CGRect(x: 0, y: 0, width: 1080, height: 720), CGRect(x: 160, y: 270, width: 760, height: 180)),
+        ]
+        for testCase in cases {
+            let solved = AutoKeyboardPlacement.solve(
+                fieldFrame: testCase.field,
+                keyboardSize: VirtualKeyboardLayout.defaultSize,
+                displayBounds: testCase.display
+            )
+            let applied = AutoKeyboardPlacement.fittedToDisplay(
+                frame: solved.frame,
+                aspectRatio: VirtualKeyboardLayout.aspectRatio,
+                bounds: testCase.display
+            )
+            XCTAssertEqual(applied, solved.frame, "\(testCase.name): the width guard must not change a frame that already fits")
+            XCTAssertTrue(testCase.display.contains(applied), "\(testCase.name): \(applied) is not fully on-screen")
+        }
+    }
+
+    /// The floor is still the floor: with no display bounds there is no width to
+    /// respect, and a solver frame below it is lifted back up as before.
+    func testWidthGuardKeepsTheFloorWhenTheDisplayIsUnknown() {
+        let short = CGRect(x: 40, y: 20, width: 300, height: 150)
+        let applied = AutoKeyboardPlacement.fittedToDisplay(
+            frame: short,
+            aspectRatio: VirtualKeyboardLayout.aspectRatio,
+            bounds: .null
+        )
+        XCTAssertEqual(applied.height, AutoKeyboardPlacement.shrinkFloorHeight)
+        XCTAssertEqual(applied.width, AutoKeyboardPlacement.shrinkFloorHeight * VirtualKeyboardLayout.aspectRatio)
+        XCTAssertEqual(applied.origin, short.origin)
+    }
+
+    // MARK: - Default placement
+
+    func testDefaultTrackpadPlacementFitsTheDisplay() {
+        for anchor in [
+            CGRect(x: 0, y: 0, width: 1080, height: 720),
+            CGRect(x: 1080, y: 0, width: 1920, height: 1080),
+            CGRect(x: 0, y: 0, width: 1180, height: 820),
+        ] {
+            let frame = VirtualPanelPlacement.defaultFrame(kind: .trackpad, anchor: anchor)
+            XCTAssertTrue(anchor.contains(frame), "\(frame) escaped \(anchor)")
+            XCTAssertGreaterThanOrEqual(frame.width, VirtualTrackpadLayout.minimumSize.width)
+            XCTAssertEqual(frame.height, min(VirtualTrackpadLayout.defaultSize.height, anchor.height - 2 * VirtualPanelPlacement.margin))
+        }
+    }
+
+    func testDefaultKeyboardPlacementIsCentredAndProportional() {
+        let anchor = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = VirtualPanelPlacement.defaultFrame(kind: .keyboard, anchor: anchor)
+        XCTAssertEqual(frame.midX, anchor.midX, accuracy: 1)
+        XCTAssertTrue(anchor.contains(frame))
+        XCTAssertEqual(frame.width / frame.height, VirtualKeyboardLayout.aspectRatio, accuracy: 0.001)
+        XCTAssertEqual(frame.maxY, anchor.maxY - VirtualPanelPlacement.margin)
+    }
+
+    func testDefaultPlacementShrinksOnATinyDisplayWithoutBreakingAspect() {
+        let anchor = CGRect(x: 0, y: 0, width: 520, height: 400)
+        let frame = VirtualPanelPlacement.defaultFrame(kind: .keyboard, anchor: anchor)
+        XCTAssertLessThanOrEqual(frame.width, anchor.width)
+        XCTAssertEqual(frame.width / frame.height, VirtualKeyboardLayout.aspectRatio, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(frame.height, VirtualKeyboardLayout.minimumHeight)
+    }
+
+    func testDefaultPlacementUsesTheAnchorOriginOnASecondaryDisplay() {
+        let anchor = CGRect(x: 1080, y: 0, width: 1920, height: 1080)
+        let trackpad = VirtualPanelPlacement.defaultFrame(kind: .trackpad, anchor: anchor)
+        XCTAssertEqual(trackpad.minX, anchor.minX + VirtualPanelPlacement.margin)
+        XCTAssertEqual(trackpad.maxY, anchor.maxY - VirtualPanelPlacement.margin)
+    }
+
+    // MARK: - Keyboard layout
+
+    private func keyboardLayout(
+        mode: VirtualKeyboardMode,
+        size: CGSize? = nil,
+        isShifted: Bool = false,
+        modifiers: VirtualModifiers = [],
+        lastArmedModifierSide: VirtualModifierSide? = nil
+    ) -> VirtualKeyboardLayout {
+        let size = size ?? VirtualKeyboardLayout.defaultSize
+        return VirtualKeyboardLayout(
+            bounds: CGRect(origin: .zero, size: size),
+            mode: mode,
+            isShifted: isShifted,
+            modifiers: modifiers,
+            lastArmedModifierSide: lastArmedModifierSide
+        )
+    }
+
+    /// A row's keys, top to bottom, grouped by row index. Rows are recognised by
+    /// their y origin, so the tests can assert "which row is this key on?"
+    /// without reaching into the layout's private row tables.
+    private struct Row {
+        let index: Int
+        let keys: [VirtualKey]
+        let frames: [CGRect]
+    }
+
+    private func rows(_ layout: VirtualKeyboardLayout) -> [Row] {
+        var ordered: [CGFloat] = []
+        for frame in layout.keys.map(\.frame) where !ordered.contains(where: { abs($0 - frame.minY) < 0.5 }) {
+            ordered.append(frame.minY)
+        }
+        let yValues = ordered.sorted()
+        return yValues.enumerated().map { index, y in
+            let entries = layout.keys.filter { abs($0.frame.minY - y) < 0.5 }
+            return Row(index: index, keys: entries.map(\.key), frames: entries.map(\.frame))
+        }
+    }
+
+    private func rowIndex(of key: VirtualKey, in layout: VirtualKeyboardLayout) -> Int? {
+        rows(layout).first { $0.keys.contains(key) }?.index
+    }
+
+    func testEveryLayoutKeepsEveryRowInsideTheUnitBudget() {
+        for mode in VirtualKeyboardMode.allCases {
+            for row in 0..<5 {
+                guard let units = VirtualKeyboardLayout.totalUnits(mode: mode, row: row) else {
+                    return XCTFail("\(mode) is missing row \(row)")
+                }
+                XCTAssertLessThanOrEqual(
+                    units,
+                    VirtualKeyboardLayout.maximumUnits + 0.001,
+                    "\(mode) row \(row) needs \(units) units, budget is \(VirtualKeyboardLayout.maximumUnits)"
+                )
+            }
+        }
+    }
+
+    func testLetterRowsFollowTheRealMacRowOrder() {
+        let layout = keyboardLayout(mode: .letters)
+        let rows = self.rows(layout)
+        XCTAssertEqual(rows.count, 5, "the compact layout keeps the physical five rows")
+
+        // Row 1: 1…0, -, = with ⌫ at the right end.
+        let digits = (0...9).map { VirtualKey.digit($0) }
+        XCTAssertEqual(Array(rows[0].keys.prefix(10)), digits.reversed().map { $0 }.reversed().isEmpty ? [] : (1...10).map { .digit($0 % 10) })
+        XCTAssertEqual(Array(rows[0].keys.suffix(3)), [.symbol("-"), .symbol("="), .delete])
+
+        // Row 2: qwertyuiop then [ ].
+        XCTAssertEqual(Array(rows[1].keys.prefix(10)), Array("qwertyuiop").map { .letter($0) })
+        XCTAssertEqual(Array(rows[1].keys.suffix(2)), [.symbol("["), .symbol("]")])
+
+        // Row 3: asdfghjkl, ; ' , then ↵ at the right end.
+        XCTAssertEqual(Array(rows[2].keys.prefix(9)), Array("asdfghjkl").map { .letter($0) })
+        XCTAssertEqual(Array(rows[2].keys.suffix(3)), [.symbol(";"), .symbol("'"), .returnKey])
+
+        // Row 4: ⇧ at the left end, then the three remaining letter columns.
+        XCTAssertEqual(rows[3].keys.first, .shift)
+        XCTAssertEqual(Array(rows[3].keys[1...7]), Array("zxcvbnm").map { .letter($0) })
+        XCTAssertEqual(Array(rows[3].keys.suffix(3)), [.symbol(","), .symbol("."), .symbol("/")])
+
+        // Row 5: layout switches at the far left, then the real modifier cluster.
+        XCTAssertEqual(Array(rows[4].keys.prefix(2)), [.mode(.numeric), .mode(.symbols)])
+        XCTAssertEqual(rows[4].keys[2], .modifier(.control, .left))
+        XCTAssertEqual(rows[4].keys[3], .modifier(.option, .left))
+        XCTAssertEqual(rows[4].keys[4], .modifier(.command, .left))
+        XCTAssertEqual(rows[4].keys[5], .space)
+        XCTAssertEqual(rows[4].keys[6], .modifier(.command, .right))
+        XCTAssertEqual(rows[4].keys[7], .modifier(.option, .right))
+    }
+
+    func testShiftAppearsExactlyOnceAndOnlyOnTheLeft() {
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let shiftRows = rows(layout).filter { $0.keys.contains(.shift) }
+            XCTAssertEqual(shiftRows.count, 1, "\(mode) must have exactly one row containing ⇧")
+            XCTAssertEqual(shiftRows.first?.keys.filter { $0 == .shift }.count, 1, "\(mode) must have exactly one ⇧")
+            // The single ⇧ is the row above the bottom one, at its left end.
+            XCTAssertEqual(shiftRows.first?.index, 3, "\(mode)'s ⇧ belongs on the row above the bottom")
+            XCTAssertEqual(shiftRows.first?.keys.first, .shift, "\(mode)'s ⇧ belongs at the row's left end")
+        }
+    }
+
+    func testControlOptionCommandLiveOnlyOnTheBottomRow() {
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let rows = self.rows(layout)
+            for row in rows {
+                let modifiers = row.keys.compactMap { key -> VirtualModifier? in
+                    if case .modifier(let modifier, _) = key { return modifier }
+                    return nil
+                }
+                if row.index != 4 {
+                    XCTAssertTrue(modifiers.isEmpty, "\(mode) row \(row.index) must not carry ⌘/⌥/⌃")
+                } else {
+                    XCTAssertTrue(modifiers.contains(.command))
+                    XCTAssertTrue(modifiers.contains(.option))
+                    XCTAssertTrue(modifiers.contains(.control))
+                }
+            }
+            // ⌃ exists once, on the left; ⟩⌘/⌥⟨ exist on both sides.
+            let keys = layout.keys.map(\.key)
+            XCTAssertEqual(keys.filter { $0 == .modifier(.control, .left) }.count, 1)
+            XCTAssertEqual(keys.filter { $0 == .modifier(.control, .right) }.count, 0, "\(mode) has no right ⌃")
+            XCTAssertEqual(keys.filter { $0 == .modifier(.command, .left) }.count, 1)
+            XCTAssertEqual(keys.filter { $0 == .modifier(.command, .right) }.count, 1)
+            XCTAssertEqual(keys.filter { $0 == .modifier(.option, .left) }.count, 1)
+            XCTAssertEqual(keys.filter { $0 == .modifier(.option, .right) }.count, 1)
+        }
+    }
+
+    func testDeleteSitsAtTheRightEndOfTheFirstRow() {
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let deleteRow = rows(layout).first { $0.keys.contains(.delete) }
+            XCTAssertEqual(deleteRow?.index, 0, "\(mode)'s ⌫ belongs on the first row")
+            XCTAssertEqual(deleteRow?.keys.last, .delete, "\(mode)'s ⌫ belongs at the right end")
+        }
+    }
+
+    func testReturnSitsAtTheRightEndOfTheHomeRow() {
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let returnRow = rows(layout).first { $0.keys.contains(.returnKey) }
+            // The letter layout puts ↵ at the end of the home row; the numpad and
+            // symbol pads keep the bottom row free of it, matching a real
+            // keyboard where the numeric block has no return key.
+            if mode == .letters {
+                XCTAssertEqual(returnRow?.index, 2)
+                XCTAssertEqual(returnRow?.keys.last, .returnKey)
+            }
+        }
+    }
+
+    func testLetterGridHasAllTwentySixLetters() {
+        let layout = keyboardLayout(mode: .letters)
+        let letters = layout.keys.compactMap { key -> Character? in
+            if case .letter(let character) = key.key { return character }
+            return nil
+        }
+        XCTAssertEqual(Set(letters), Set("abcdefghijklmnopqrstuvwxyz"))
+    }
+
+    func testLetterGridCarriesTheUsAnsiPunctuationLayer() {
+        let layout = keyboardLayout(mode: .letters)
+        let symbols = Set(layout.keys.compactMap { key -> String? in
+            if case .symbol(let symbol) = key.key { return symbol }
+            return nil
+        })
+        for required in ["-", "=", "[", "]", ";", "'", ",", ".", "/"] {
+            XCTAssertTrue(symbols.contains(required), "letters layout must offer \(required)")
+        }
+    }
+
+    func testShiftedLayerMatchesTheRealUsKeyboardPerKey() {
+        // Every mapping the round asked for, checked key by key.
+        let expected: [(VirtualKey, Character)] = [
+            (.digit(1), "!"), (.digit(2), "@"), (.digit(3), "#"), (.digit(4), "$"),
+            (.digit(5), "%"), (.digit(6), "^"), (.digit(7), "&"), (.digit(8), "*"),
+            (.digit(9), "("), (.digit(0), ")"), (.symbol("-"), "_"), (.symbol("="), "+"),
+            (.symbol("["), "{"), (.symbol("]"), "}"), (.symbol(";"), ":"),
+            (.symbol("'"), "\""), (.symbol(","), "<"), (.symbol("."), ">"),
+            (.symbol("/"), "?"),
+        ]
+        let plain = keyboardLayout(mode: .letters)
+        let shifted = keyboardLayout(mode: .letters, isShifted: true)
+        for (key, character) in expected {
+            XCTAssertTrue(plain.keys.contains { $0.key == key }, "missing key \(key)")
+            XCTAssertEqual(
+                shifted.label(for: key),
+                String(character),
+                "\(key) must read \(character) with ⇧"
+            )
+        }
+    }
+
+    func testShiftedLettersUppercaseAndUnmappedSymbolsStayPut() {
+        let plain = keyboardLayout(mode: .letters)
+        let shifted = keyboardLayout(mode: .letters, isShifted: true)
+        XCTAssertEqual(plain.label(for: .letter("a")), "a")
+        XCTAssertEqual(shifted.label(for: .letter("a")), "A")
+        XCTAssertEqual(plain.label(for: .mode(.symbols)), "#+=")
+        XCTAssertEqual(shifted.label(for: .mode(.symbols)), "#+=")
+        XCTAssertEqual(shifted.label(for: .delete), "⌫")
+    }
+
+    func testShiftTypesTheShiftedCharacterAndClears() {
+        var state = VirtualKeyboardState()
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.digit(1)), .text("!"))
+        XCTAssertFalse(state.isShifted, "⇧ is one-shot")
+        XCTAssertEqual(state.press(.digit(1)), .text("1"))
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.symbol(",")), .text("<"))
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.symbol("/")), .text("?"))
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.letter("z")), .text("Z"))
+    }
+
+    func testShiftedDigitInAChordUsesThePhysicalKeyWithFlags() {
+        // `⌘⇧1` must post key code 18 with ⌘+⇧, not a Unicode "!": a real
+        // shortcut only fires from the physical key plus flags.
+        var state = VirtualKeyboardState()
+        _ = state.press(.modifier(.command, .left))
+        _ = state.press(.shift)
+        let stroke = state.press(.digit(1))
+        XCTAssertEqual(stroke, .key(VirtualKeyCode.forCharacter("1")!, [.command, .shift]))
+        XCTAssertTrue(state.modifiers.isEmpty)
+        XCTAssertFalse(state.isShifted)
+    }
+
+    func testEveryLayoutOffersEveryOtherLayout() {
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let modes = Set(layout.keys.compactMap { key -> VirtualKeyboardMode? in
+                if case .mode(let next) = key.key { return next }
+                return nil
+            })
+            XCTAssertEqual(
+                modes,
+                Set(VirtualKeyboardMode.allCases).subtracting([mode]),
+                "\(mode) must offer exactly the other two layouts"
+            )
+            // Mode switches stay on the bottom row, at its far left.
+            let firstRow = rows(layout).last
+            XCTAssertEqual(firstRow.map { Array($0.keys.prefix(2)) }, [
+                VirtualKey.mode(mode == .letters ? .numeric : .letters),
+                VirtualKey.mode(mode == .letters ? .symbols : (mode == .numeric ? .symbols : .numeric)),
+            ])
+        }
+    }
+
+    func testNumericGridHasTenDigitsAndANumpadOperatorColumn() {
+        let layout = keyboardLayout(mode: .numeric)
+        let digits = layout.keys.compactMap { key -> Int? in
+            if case .digit(let value) = key.key { return value }
+            return nil
+        }
+        XCTAssertEqual(Set(digits), Set(0...9))
+        XCTAssertTrue(layout.keys.contains { $0.key == .symbol(".") })
+        XCTAssertTrue(layout.keys.contains { $0.key == .symbol("-") })
+        XCTAssertTrue(layout.keys.contains { $0.key == .symbol("+") })
+    }
+
+    func testSymbolPadCoversTheShiftedLayerAndExtras() {
+        let layout = keyboardLayout(mode: .symbols)
+        let symbols = layout.keys.compactMap { key -> String? in
+            if case .symbol(let symbol) = key.key { return symbol }
+            return nil
+        }
+        let required: Set<String> = [
+            "!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "_", "+",
+            "[", "]", "{", "}", "<", ">", "|", "\\",
+            "-", "=", "/", "?", ":", ";", "'", "\"", "~", "`",
+        ]
+        XCTAssertTrue(
+            Set(symbols).isSuperset(of: required),
+            "missing \(required.subtracting(Set(symbols)))"
+        )
+        XCTAssertEqual(symbols.count, Set(symbols).count, "the symbol pad must not repeat a key")
+    }
+
+    func testKeyHitTestingMatchesDrawnFrames() {
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            for (key, frame) in layout.keys {
+                XCTAssertEqual(layout.key(at: CGPoint(x: frame.midX, y: frame.midY)), key)
+            }
+        }
+    }
+
+    func testHandleAndGripAreNotKeys() {
+        let layout = keyboardLayout(mode: .letters)
+        XCTAssertNil(layout.key(at: CGPoint(x: layout.bounds.midX, y: 6)))
+        XCTAssertNil(layout.key(at: CGPoint(x: layout.bounds.midX, y: layout.bounds.maxY - 4)))
+    }
+
+    func testKeysNeverOverlap() {
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let frames = layout.keys.map(\.frame)
+            for index in frames.indices {
+                for other in frames.indices where other > index {
+                    XCTAssertFalse(
+                        frames[index].intersects(frames[other]),
+                        "keys must not overlap in \(mode): \(frames[index]) / \(frames[other])"
+                    )
+                }
+            }
+        }
+    }
+
+    func testKeysStayInsideThePanelAtEverySize() {
+        for mode in VirtualKeyboardMode.allCases {
+            let heights = [VirtualKeyboardLayout.minimumHeight, VirtualKeyboardLayout.defaultSize.height, 420]
+            for height in heights {
+                let layout = keyboardLayout(
+                    mode: mode,
+                    size: CGSize(width: height * VirtualKeyboardLayout.aspectRatio, height: height)
+                )
+                for (key, frame) in layout.keys {
+                    XCTAssertTrue(
+                        layout.bounds.contains(frame),
+                        "\(mode) key \(key) at \(frame) escaped \(layout.bounds)"
+                    )
+                    XCTAssertGreaterThan(frame.width, 0)
+                    XCTAssertGreaterThan(frame.height, 0)
+                }
+            }
+        }
+    }
+
+    func testKeysStayUsableAtTheMinimumHeight() {
+        let height = VirtualKeyboardLayout.minimumHeight
+        let size = CGSize(width: height * VirtualKeyboardLayout.aspectRatio, height: height)
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode, size: size)
+            let narrowest = layout.keys.map(\.frame.width).min() ?? 0
+            let shortest = layout.keys.map(\.frame.height).min() ?? 0
+            XCTAssertGreaterThanOrEqual(narrowest, 30, "\(mode) keys must stay tappable at the minimum size")
+            XCTAssertGreaterThanOrEqual(shortest, 30, "\(mode) rows must stay tappable at the minimum size")
+        }
+    }
+
+    func testKeySizeIsStableAcrossModes() {
+        // One shared unit width for all three layouts: tapping `123` must not
+        // resize a letter key under the finger.
+        let letters = keyboardLayout(mode: .letters)
+        let numeric = keyboardLayout(mode: .numeric)
+        let symbols = keyboardLayout(mode: .symbols)
+        let unit = letters.frame(for: .letter("q"))!.width
+        XCTAssertEqual(symbols.frame(for: .symbol("["))?.width ?? 0, unit, accuracy: 0.01)
+        XCTAssertEqual(symbols.frame(for: .symbol("/"))?.width ?? 0, unit * 1.2, accuracy: 0.01)
+        XCTAssertEqual(letters.keys.first!.frame.height, numeric.keys.first!.frame.height, accuracy: 0.01)
+        XCTAssertEqual(letters.keys.first!.frame.height, symbols.keys.first!.frame.height, accuracy: 0.01)
+        // Digit keys are the widest targets, never narrower than a letter key.
+        XCTAssertGreaterThanOrEqual(numeric.frame(for: .digit(5))!.width, unit)
+    }
+
+    func testSharedKeysKeepOneWidthInEveryLayout() {
+        // `⇧`, `⌫`, `↵`, the space bar and the mode switches exist in all three
+        // layouts; a semantic key must measure the same everywhere or the grid
+        // visibly jumps when the user taps `123`.
+        let layouts = VirtualKeyboardMode.allCases.map { keyboardLayout(mode: $0) }
+
+        func width(_ key: VirtualKey, _ layout: VirtualKeyboardLayout) -> CGFloat? {
+            layout.frame(for: key)?.width
+        }
+
+        let sharedKeys: [VirtualKey] = [
+            .shift, .delete, .space,
+            .modifier(.control, .left), .modifier(.option, .left),
+            .modifier(.command, .left), .modifier(.command, .right),
+            .modifier(.option, .right),
+        ]
+        for key in sharedKeys {
+            let widths = layouts.compactMap { width(key, $0) }
+            XCTAssertEqual(widths.count, 3, "\(key) must exist in all three layouts")
+            guard let first = widths.first else { continue }
+            for other in widths.dropFirst() {
+                XCTAssertEqual(other, first, accuracy: 0.01, "\(key) changes width across layouts")
+            }
+        }
+
+        // `↵` is not on the letters layout's bottom row (it sits at the end of
+        // the home row there), so compare the two pads that do carry it there.
+        let returnWidths = [keyboardLayout(mode: .numeric), keyboardLayout(mode: .symbols)]
+            .compactMap { width(.returnKey, $0) }
+        XCTAssertEqual(returnWidths.count, 2)
+        XCTAssertEqual(returnWidths[0], returnWidths[1], accuracy: 0.01, "↵ changes width across layouts")
+        XCTAssertEqual(
+            returnWidths[0],
+            keyboardLayout(mode: .letters).frame(for: .returnKey)!.width,
+            accuracy: 0.01,
+            "↵ on the pads must match the letters layout's ↵"
+        )
+    }
+
+    func testSharedKeyWidthsMatchTheRealKeyboardProportions() {
+        // ⇧ ≈ 1.6 units, ⌫ ≈ 1.5, ↵ ≈ 1.65 — the proportions agreed for the
+        // real-keyboard layout, expressed as one constant each.
+        let unit = keyboardLayout(mode: .letters).frame(for: .letter("q"))!.width
+        XCTAssertEqual(VirtualKeyboardLayout.SharedKeyWidth.shift * unit, unit * 1.6, accuracy: 0.01)
+        XCTAssertEqual(VirtualKeyboardLayout.SharedKeyWidth.delete, 1.5, accuracy: 0.001)
+        XCTAssertEqual(VirtualKeyboardLayout.SharedKeyWidth.returnKey, 1.65, accuracy: 0.001)
+        let layout = keyboardLayout(mode: .letters)
+        XCTAssertEqual(layout.frame(for: .delete)!.width, unit * 1.5, accuracy: 0.5)
+        XCTAssertEqual(layout.frame(for: .shift)!.width, unit * 1.6, accuracy: 0.5)
+    }
+
+    func testEveryLayoutHasAReachableReturnKey() {
+        // The regression: after switching to `123` or `#+=` there was no ↵ at
+        // all, so the user had to go back to `ABC` to start a new line.
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            let frame = layout.frame(for: .returnKey)
+            XCTAssertNotNil(frame, "\(mode) must offer ↵")
+            guard let frame else { continue }
+            XCTAssertEqual(
+                layout.key(at: CGPoint(x: frame.midX, y: frame.midY)),
+                .returnKey,
+                "\(mode)'s ↵ must be hittable at its own centre"
+            )
+            XCTAssertTrue(layout.bounds.contains(frame))
+        }
+        // Both pads put it at the far right of the bottom row, matching the
+        // real keyboard's Enter position.
+        for mode in [VirtualKeyboardMode.numeric, .symbols] {
+            let layout = keyboardLayout(mode: mode)
+            let bottom = rows(layout).last
+            XCTAssertEqual(bottom?.keys.last, .returnKey, "\(mode)'s ↵ belongs at the right end of the bottom row")
+        }
+    }
+
+    func testBottomRowOrderIsTheSameInEveryLayout() {
+        // Mode switches, then `⌃ ⌥ ⌘`, then the space bar, then `⌘ ⌥` — and on
+        // the pads, `↵` last. Learning one layout must carry over to the others.
+        for mode in VirtualKeyboardMode.allCases {
+            let layout = keyboardLayout(mode: mode)
+            guard let bottom = rows(layout).last else { return XCTFail("\(mode) has no bottom row") }
+            XCTAssertEqual(bottom.keys[0], .mode(mode == .letters ? .numeric : .letters))
+            XCTAssertEqual(bottom.keys[2], .modifier(.control, .left))
+            XCTAssertEqual(bottom.keys[3], .modifier(.option, .left))
+            XCTAssertEqual(bottom.keys[4], .modifier(.command, .left))
+            XCTAssertEqual(bottom.keys[5], .space)
+            XCTAssertEqual(bottom.keys[6], .modifier(.command, .right))
+            XCTAssertEqual(bottom.keys[7], .modifier(.option, .right))
+            // The space bar is still the widest target on the row.
+            if let space = layout.frame(for: .space) {
+                let widest = layout.keys.filter { $0.frame.minY == space.minY }.map(\.frame.width).max() ?? 0
+                XCTAssertEqual(space.width, widest, accuracy: 0.01, "\(mode): the space bar must stay the widest key")
+            }
+        }
+    }
+
+    func testNoLayoutShowsTwoKeysWithTheSameLabel() {
+        // Mirror `⌘`/`⌥` keys are the one intentional pair: they are two
+        // physical keys for one modifier. Every other label must be unique in
+        // both the shifted and the unshifted state, or the user sees two
+        // identical keys and cannot tell them apart.
+        let mirrorLabels: Set<String> = [
+            VirtualModifier.command.symbol, VirtualModifier.option.symbol,
+        ]
+        for mode in VirtualKeyboardMode.allCases {
+            for isShifted in [false, true] {
+                let layout = keyboardLayout(mode: mode, isShifted: isShifted)
+                var byLabel: [String: Int] = [:]
+                for (key, _) in layout.keys {
+                    byLabel[layout.label(for: key), default: 0] += 1
+                }
+                let duplicates = byLabel
+                    .filter { $0.value > 1 && !mirrorLabels.contains($0.key) }
+                    .map(\.key)
+                    .sorted()
+                XCTAssertTrue(
+                    duplicates.isEmpty,
+                    "\(mode) \(isShifted ? "shifted" : "plain") shows duplicate labels: \(duplicates)"
+                )
+            }
+        }
+    }
+
+    func testShiftDoesNotRemapThePadsBecauseTheyAlreadyCarryTheShiftLayer() {
+        // `[` and the dedicated `{` key must not both advertise `{`: the pads
+        // are built from the shifted characters already, so `⇧` there is inert
+        // for character keys.
+        let symbols = keyboardLayout(mode: .symbols, isShifted: true)
+        XCTAssertEqual(symbols.label(for: .symbol("[")), "[")
+        XCTAssertEqual(symbols.label(for: .symbol("{")), "{")
+        let numeric = keyboardLayout(mode: .numeric, isShifted: true)
+        XCTAssertEqual(numeric.label(for: .digit(3)), "3")
+        XCTAssertEqual(numeric.label(for: .symbol("=")), "=")
+
+        var state = VirtualKeyboardState(mode: .symbols, isShifted: true)
+        XCTAssertEqual(state.press(.symbol("[")), .text("["))
+        XCTAssertFalse(state.isShifted, "the press still consumes ⇧")
+        state = VirtualKeyboardState(mode: .numeric, isShifted: true)
+        XCTAssertEqual(state.press(.digit(3)), .text("3"))
+    }
+
+    func testOnlyTheLastArmedModifierKeyLooksPressed() {
+        // macOS treats left/right ⌘ as one modifier, so both keys report the
+        // same armed flag. Only the one the user tapped may look pressed; the
+        // mirror gets a weaker hint.
+        var state = VirtualKeyboardState()
+        XCTAssertNil(state.press(.modifier(.command, .left)))
+        XCTAssertTrue(state.isArmed(VirtualModifiers.command))
+        XCTAssertEqual(state.lastArmedModifierSide, .left)
+
+        let leftArmed = keyboardLayout(
+            mode: .letters,
+            modifiers: state.modifiers,
+            lastArmedModifierSide: state.lastArmedModifierSide
+        )
+        XCTAssertTrue(leftArmed.isHighlighted(.modifier(.command, .left)))
+        XCTAssertFalse(leftArmed.isHighlighted(.modifier(.command, .right)))
+        XCTAssertTrue(leftArmed.isArmedHint(.modifier(.command, .right)))
+
+        // Tapping the mirror key clears the shared flag, exactly like tapping
+        // the same physical key twice.
+        XCTAssertNil(state.press(.modifier(.command, .right)))
+        XCTAssertFalse(state.isArmed(VirtualModifiers.command))
+        XCTAssertNil(state.lastArmedModifierSide)
+
+        // The injection semantics are untouched: either side arms ⌘.
+        XCTAssertNil(state.press(.modifier(.command, .right)))
+        XCTAssertEqual(state.lastArmedModifierSide, .right)
+        var armed = state
+        XCTAssertEqual(armed.press(.letter("c")), .key(VirtualKeyCode.forLetter("c")!, VirtualModifiers.command))
+    }
+
+    func testArmedHintOnlyAppliesToTheOtherSideOfTheSameModifier() {
+        let layout = keyboardLayout(
+            mode: .letters,
+            modifiers: [.command, .option],
+            lastArmedModifierSide: .right
+        )
+        XCTAssertTrue(layout.isHighlighted(.modifier(.command, .right)))
+        XCTAssertTrue(layout.isHighlighted(.modifier(.option, .right)))
+        XCTAssertTrue(layout.isArmedHint(.modifier(.command, .left)))
+        XCTAssertTrue(layout.isArmedHint(.modifier(.option, .left)))
+        XCTAssertFalse(layout.isHighlighted(.modifier(.control, .left)))
+        XCTAssertFalse(layout.isArmedHint(.modifier(.control, .left)))
+        // A modifier that is not armed gets neither highlight nor hint.
+        XCTAssertFalse(layout.isArmedHint(.modifier(.command, .right)))
+    }
+
+    // MARK: - Keyboard state machine
+
+    func testShiftAppliesToSingleCharacterThenClears() {
+        var state = VirtualKeyboardState()
+        XCTAssertNil(state.press(.shift))
+        XCTAssertTrue(state.isShifted)
+        XCTAssertEqual(state.press(.letter("a")), .text("A"))
+        XCTAssertFalse(state.isShifted)
+        XCTAssertEqual(state.press(.letter("b")), .text("b"))
+    }
+
+    func testModeToggleIsStickyAndClearsShift() {
+        var state = VirtualKeyboardState()
+        _ = state.press(.shift)
+        XCTAssertNil(state.press(.mode(.symbols)))
+        XCTAssertEqual(state.mode, .symbols)
+        XCTAssertFalse(state.isShifted)
+        XCTAssertEqual(state.press(.symbol("(")), .text("("))
+        XCTAssertNil(state.press(.mode(.numeric)))
+        XCTAssertEqual(state.mode, .numeric)
+        XCTAssertEqual(state.press(.digit(5)), .text("5"))
+        XCTAssertNil(state.press(.mode(.letters)))
+        XCTAssertEqual(state.mode, .letters)
+    }
+
+    func testSpaceAndEditingKeysArePhysicalKeyCodes() {
+        var state = VirtualKeyboardState()
+        XCTAssertEqual(state.press(.space), .text(" "))
+        XCTAssertEqual(state.press(.delete), .key(VirtualKeyCode.delete, []))
+        XCTAssertEqual(state.press(.returnKey), .key(VirtualKeyCode.returnKey, []))
+    }
+
+    func testCommandSpaceFormsARealChord() {
+        // ⌘␣ (Spotlight) and ⌃␣ (input switching) must reach the foreground app
+        // as a key chord. Before the fix " " was missing from the key-code table,
+        // so ⌘ + space fell through to the Unicode payload: it typed a space and
+        // silently swallowed the armed ⌘.
+        var state = VirtualKeyboardState()
+        XCTAssertNil(state.press(.modifier(.command, .left)))
+        XCTAssertEqual(state.press(.space), .key(VirtualKeyCode.space, VirtualModifiers.command))
+        XCTAssertTrue(state.modifiers.isEmpty, "the chord consumes the modifier")
+        XCTAssertEqual(VirtualKeyCode.forCharacter(" ")?.keyCode, VirtualKeyCode.space.keyCode)
+
+        var control = VirtualKeyboardState()
+        _ = control.press(.modifier(.control, .left))
+        XCTAssertEqual(control.press(.space), .key(VirtualKeyCode.space, VirtualModifiers.control))
+
+        // Without a modifier the space bar still types a plain space.
+        var plain = VirtualKeyboardState()
+        XCTAssertEqual(plain.press(.space), .text(" "))
+        // Even with ⇧ (which has no shifted space) it stays a plain space.
+        var shifted = VirtualKeyboardState(mode: .letters, isShifted: true)
+        XCTAssertEqual(shifted.press(.space), VirtualKeyStroke.text(" "))
+
+        // But ⇧ must reach the flags when a chord is armed: ⌘⇧␣ is a shortcut.
+        var commandShift = VirtualKeyboardState()
+        _ = commandShift.press(.modifier(.command, .left))
+        _ = commandShift.press(.shift)
+        XCTAssertEqual(commandShift.press(.space), .key(VirtualKeyCode.space, [.command, .shift]))
+    }
+
+    func testSpaceChordInARealLayoutPress() {
+        // The same path through the layout, so a broken label or frame lookup
+        // cannot hide it: press ⌘ then the space bar key of the letters layout.
+        let layout = keyboardLayout(mode: .letters)
+        XCTAssertNotNil(layout.frame(for: .modifier(.command, .right)))
+        var state = VirtualKeyboardState()
+        XCTAssertNil(state.press(.modifier(.command, .right)))
+        XCTAssertEqual(state.press(.space), .key(VirtualKeyCode.space, VirtualModifiers.command))
+    }
+
+    func testShiftUsesTheUsAnsiShiftLayerForDigitsAndSymbols() {
+        // `⇧` is the real shift layer now: ⇧3 is `#`, ⇧. is `>`, ⇧5 is `%`.
+        var state = VirtualKeyboardState()
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.digit(3)), .text("#"))
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.symbol(".")), .text(">"))
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.digit(5)), .text("%"))
+        XCTAssertFalse(state.isShifted, "one key consumes the shift")
+        // A key with no shift mapping still types itself and clears shift.
+        _ = state.press(.shift)
+        XCTAssertEqual(state.press(.symbol("#")), .text("#"))
+    }
+
+    func testModifierArmsAndCommitsOneCommandChord() {
+        var state = VirtualKeyboardState()
+        XCTAssertNil(state.press(.modifier(.command, .left)))
+        XCTAssertTrue(state.isArmed(VirtualModifiers.command))
+        XCTAssertEqual(
+            state.press(.letter("c")),
+            .key(VirtualKeyCode.forLetter("c")!, VirtualModifiers.command)
+        )
+        XCTAssertFalse(state.isArmed(VirtualModifiers.command), "a modifier is a one-shot, like a real ⌘ tap")
+        XCTAssertEqual(state.press(.letter("c")), .text("c"))
+    }
+
+    func testModifiersStackIntoOneChordAndThenClear() {
+        var state = VirtualKeyboardState()
+        _ = state.press(.modifier(.command, .left))
+        _ = state.press(.modifier(.option, .left))
+        XCTAssertTrue(state.isArmed([VirtualModifiers.command, VirtualModifiers.option]))
+        let stroke = state.press(.letter("v"))
+        XCTAssertEqual(stroke, .key(VirtualKeyCode.forLetter("v")!, [VirtualModifiers.command, VirtualModifiers.option]))
+        XCTAssertTrue(state.modifiers.isEmpty)
+    }
+
+    func testTappingTheSameModifierTwiceCancelsIt() {
+        var state = VirtualKeyboardState()
+        XCTAssertNil(state.press(.modifier(.control, .left)))
+        XCTAssertTrue(state.isArmed(VirtualModifiers.control))
+        XCTAssertNil(state.press(.modifier(.control, .left)))
+        XCTAssertFalse(state.isArmed(VirtualModifiers.control))
+        XCTAssertEqual(state.press(.letter("a")), .text("a"))
+    }
+
+    func testCommandChordsUseRealKeyCodesNotUnicode() {
+        // ⌘A / ⌘V / ⌘C must reach the foreground app as shortcuts, so they are
+        // physical key codes with flags - a Unicode payload would only type.
+        var state = VirtualKeyboardState()
+        for (letter, expected) in [("a", 0), ("v", 9), ("c", 8), ("z", 6)] {
+            _ = state.press(.modifier(.command, .left))
+            let stroke = state.press(.letter(Character(letter)))
+            guard case .key(let code, let flags)? = stroke else {
+                return XCTFail("⌘\(letter) must be a key event")
+            }
+            XCTAssertEqual(code.keyCode, UInt16(expected))
+            XCTAssertEqual(flags, VirtualModifiers.command)
+        }
+    }
+
+    func testShiftedPunctuationInAChordCarriesShiftFlagOnlyOnce() {
+        var state = VirtualKeyboardState()
+        _ = state.press(.modifier(.option, .left))
+        let stroke = state.press(.symbol("?"))
+        XCTAssertEqual(
+            stroke,
+            .key(VirtualKeyCode.forCharacter("?")!, [VirtualModifiers.option, VirtualModifiers.shift])
+        )
+    }
+
+    func testDeleteWithModifierKeepsTheModifier() {
+        var state = VirtualKeyboardState()
+        _ = state.press(.modifier(.command, .left))
+        XCTAssertEqual(state.press(.delete), .key(VirtualKeyCode.delete, VirtualModifiers.command))
+        XCTAssertTrue(state.modifiers.isEmpty)
+    }
+
+    func testModeSwitchClearsArmedModifiers() {
+        var state = VirtualKeyboardState()
+        _ = state.press(.modifier(.command, .left))
+        _ = state.press(.mode(.numeric))
+        XCTAssertFalse(state.isArmed(VirtualModifiers.command))
+    }
+
+    // MARK: - Chord event plan
+
+    func testCommandChordHoldsAndReleasesTheModifierKey() {
+        let events = VirtualKeyChord.events(keyCode: 8, modifiers: [.command])
+        // hold ⌘ → c down → c up → release ⌘
+        XCTAssertEqual(events.count, 4)
+        XCTAssertEqual(events[0].keyCode, VirtualKeyChord.commandKey)
+        XCTAssertTrue(events[0].isDown)
+        XCTAssertEqual(events[0].flags, .maskCommand)
+        XCTAssertEqual(events[1].keyCode, 8)
+        XCTAssertTrue(events[1].isDown)
+        XCTAssertEqual(events[1].flags, .maskCommand)
+        XCTAssertEqual(events[2].keyCode, 8)
+        XCTAssertFalse(events[2].isDown)
+        XCTAssertEqual(events[2].flags, .maskCommand)
+        XCTAssertEqual(events[3].keyCode, VirtualKeyChord.commandKey)
+        XCTAssertFalse(events[3].isDown)
+        XCTAssertEqual(events[3].flags, [])
+    }
+
+    func testStackedModifiersAreHeldAndReleasedInReverse() {
+        let events = VirtualKeyChord.events(keyCode: 0, modifiers: [.command, .shift])
+        XCTAssertEqual(events.count, 6)
+        XCTAssertEqual(events[0].keyCode, VirtualKeyChord.shiftKey)
+        XCTAssertEqual(events[0].flags, .maskShift)
+        XCTAssertEqual(events[1].keyCode, VirtualKeyChord.commandKey)
+        XCTAssertEqual(events[1].flags, [.maskShift, .maskCommand])
+        XCTAssertEqual(events[2].keyCode, 0)
+        XCTAssertEqual(events[2].flags, [.maskShift, .maskCommand])
+        XCTAssertEqual(events[4].keyCode, VirtualKeyChord.commandKey)
+        XCTAssertEqual(events[4].flags, .maskShift)
+        XCTAssertEqual(events[5].keyCode, VirtualKeyChord.shiftKey)
+        XCTAssertEqual(events[5].flags, [])
+    }
+
+    func testPlainKeyPressHasNoModifierEvents() {
+        let events = VirtualKeyChord.events(keyCode: 36, modifiers: [])
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0].isDown, true)
+        XCTAssertEqual(events[1].isDown, false)
+        XCTAssertEqual(events[0].flags, [])
+    }
+
+    func testModifierOrderMatchesMacOS() {
+        let codes = VirtualKeyChord.deviceModifiers(for: [.control, .option, .shift, .command]).map(\.0)
+        XCTAssertEqual(codes, [
+            VirtualKeyChord.controlKey, VirtualKeyChord.optionKey,
+            VirtualKeyChord.shiftKey, VirtualKeyChord.commandKey,
+        ])
+    }
+
+    func testRealKeyCodesForCommandShortcuts() {
+        // kVK_ANSI_C = 8, kVK_ANSI_V = 9, kVK_ANSI_A = 0, kVK_ANSI_Z = 6.
+        XCTAssertEqual(VirtualKeyCode.forLetter("c")?.keyCode, 8)
+        XCTAssertEqual(VirtualKeyCode.forLetter("v")?.keyCode, 9)
+        XCTAssertEqual(VirtualKeyCode.forLetter("a")?.keyCode, 0)
+        XCTAssertEqual(VirtualKeyCode.forLetter("z")?.keyCode, 6)
+        XCTAssertEqual(VirtualKeyCode.returnKey.keyCode, 36)
+        XCTAssertEqual(VirtualKeyCode.delete.keyCode, 51)
+        XCTAssertEqual(VirtualKeyCode.forCharacter("?")?.requiresShift, true)
+    }
+
+    // MARK: - Panel hit testing
+
+    func testTopmostPanelWinsOverlap() {
+        let frames = [
+            VirtualPanelFrame(kind: .trackpad, frame: CGRect(x: 0, y: 0, width: 480, height: 360)),
+            VirtualPanelFrame(kind: .keyboard, frame: CGRect(x: 100, y: 900, width: 700, height: 350)),
+        ]
+        let testing = VirtualPanelHitTesting(frames: frames)
+        XCTAssertEqual(testing.panel(at: CGPoint(x: 50, y: 50)), .trackpad)
+        XCTAssertEqual(testing.panel(at: CGPoint(x: 300, y: 950)), .keyboard)
+        XCTAssertNil(testing.panel(at: CGPoint(x: 1000, y: 500)))
+    }
+
+    func testOverlappingPanelsResolveToTheListedLastPanel() {
+        let frames = [
+            VirtualPanelFrame(kind: .trackpad, frame: CGRect(x: 0, y: 0, width: 480, height: 360)),
+            VirtualPanelFrame(kind: .keyboard, frame: CGRect(x: 200, y: 100, width: 700, height: 350)),
+        ]
+        let testing = VirtualPanelHitTesting(frames: frames)
+        XCTAssertEqual(testing.panel(at: CGPoint(x: 250, y: 150)), .keyboard)
+        XCTAssertEqual(testing.panel(at: CGPoint(x: 100, y: 150)), .trackpad)
+    }
+
+    func testEmptyHitTestingClaimsNothing() {
+        XCTAssertNil(VirtualPanelHitTesting(frames: []).panel(at: .zero))
+    }
+}

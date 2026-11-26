@@ -78,6 +78,11 @@ final class PointerVisibilityController {
         hiddenForTouch = false
     }
 
+    /// Whether this controller is currently holding the cursor hidden. Read-only:
+    /// the counter must only be changed through the methods above, so a caller
+    /// (or a probe) can verify that some unrelated code path did not touch it.
+    var isHiddenForTouch: Bool { hiddenForTouch }
+
     private func reassertHiddenAfterTouchEnd() {
         guard hiddenForTouch, !touchActive else { return }
         CGDisplayShowCursor(CGMainDisplayID())

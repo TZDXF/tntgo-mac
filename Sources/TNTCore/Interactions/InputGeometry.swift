@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public struct InputPoint: Equatable, Sendable {
@@ -8,6 +9,12 @@ public struct InputPoint: Equatable, Sendable {
         self.x = x
         self.y = y
     }
+
+    public init(_ point: CGPoint) {
+        self.init(x: point.x, y: point.y)
+    }
+
+    public var cgPoint: CGPoint { CGPoint(x: x, y: y) }
 
     public static let zero = Self(x: 0, y: 0)
 
