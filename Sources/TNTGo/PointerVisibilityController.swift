@@ -8,10 +8,9 @@ import OSLog
 final class PointerVisibilityController {
     private let scope: String
     private let logger = Logger(subsystem: "dev.tntgo.mac", category: "PointerVisibility")
-    private var hiddenForTouch = false
+    private var hideCount = 0
     private var touchActive = false
     private var pointerDeviceOverride = false
-    private var lastHideRefresh = CFAbsoluteTimeGetCurrent()
 
     init(scope: String = "compatibility", enableBackgroundCursorChanges: Bool = false) {
         self.scope = scope
@@ -29,25 +28,8 @@ final class PointerVisibilityController {
         // a prior physical-pointer override can suppress hiding for every
         // subsequent report in the same contact stream.
         if !pointerDeviceCanOverride { pointerDeviceOverride = false }
-        guard !pointerDeviceOverride else { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        let refreshNativeHide = !pointerDeviceCanOverride && hiddenForTouch && now - lastHideRefresh >= 0.05
-        guard !hiddenForTouch || refreshNativeHide else { return }
-
-        // Balance the previous request before reasserting it. There is no
-        // rendered frame between these calls, and the hide count remains one.
-        if refreshNativeHide {
-            CGDisplayShowCursor(CGMainDisplayID())
-            hiddenForTouch = false
-        }
-        let result = CGDisplayHideCursor(CGMainDisplayID())
-        lastHideRefresh = now
-        if result != .success {
-            logger.error("hide failed: \(self.scope, privacy: .public), result=\(result.rawValue, privacy: .public)")
-        }
-        if result == .success {
-            hiddenForTouch = true
-        }
+        guard !pointerDeviceOverride, !hiddenForTouch else { return }
+        hideCursor()
     }
 
     func touchEnded(restorePointer: Bool = true) {
@@ -70,12 +52,17 @@ final class PointerVisibilityController {
     }
 
     func restore() {
-        guard hiddenForTouch else { return }
-        let result = CGDisplayShowCursor(CGMainDisplayID())
-        if result != .success {
-            logger.error("show failed: \(self.scope, privacy: .public), result=\(result.rawValue, privacy: .public)")
+        // Every hide is paired with a show, but no show is emitted during an
+        // active touch session. Repeated native reassertions therefore cannot
+        // produce a visible cursor flash between mouse emulation reports.
+        while hideCount > 0 {
+            let result = CGDisplayShowCursor(CGMainDisplayID())
+            if result != .success {
+                logger.error("show failed: \(self.scope, privacy: .public), result=\(result.rawValue, privacy: .public)")
+                return
+            }
+            hideCount -= 1
         }
-        hiddenForTouch = false
     }
 
     /// Whether this controller is currently holding the cursor hidden. Read-only:
@@ -83,20 +70,24 @@ final class PointerVisibilityController {
     /// (or a probe) can verify that some unrelated code path did not touch it.
     var isHiddenForTouch: Bool { hiddenForTouch }
 
-    private func reassertHiddenAfterTouchEnd() {
-        guard hiddenForTouch, !touchActive else { return }
-        CGDisplayShowCursor(CGMainDisplayID())
+    private var hiddenForTouch: Bool { hideCount > 0 }
+
+    private func hideCursor() {
         let result = CGDisplayHideCursor(CGMainDisplayID())
         if result != .success {
-            logger.error("post-touch hide failed: \(self.scope, privacy: .public), result=\(result.rawValue, privacy: .public)")
+            logger.error("hide failed: \(self.scope, privacy: .public), result=\(result.rawValue, privacy: .public)")
+            return
         }
-        hiddenForTouch = result == .success
+        hideCount += 1
+    }
+
+    private func reassertHiddenAfterTouchEnd() {
+        guard hiddenForTouch, !touchActive else { return }
+        hideCursor()
     }
 
     deinit {
-        if hiddenForTouch {
-            CGDisplayShowCursor(CGMainDisplayID())
-        }
+        restore()
     }
 }
 

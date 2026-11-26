@@ -22,6 +22,8 @@ final class EventPoster {
     private var keyboardRepeatTimer: Timer?
     private var keyboardRepeatKey: (key: CGKeyCode, modifiers: UInt8)?
     private var keyboardRepeatTime = TimeInterval(0)
+    private var dockRevealGeneration: UInt64 = 0
+    private var dockRevealOriginalPointer: CGPoint?
 
     private var penLocation = InputPoint.zero
     private var penTabletX: Int64 = 0
@@ -126,20 +128,39 @@ final class EventPoster {
         // delta at the bottom edge. Merely posting an absolute event beyond the
         // display is ignored. Stay at the far left so no icon is selected or
         // hovered; unlike Control-F3 this never gives the Dock keyboard focus.
+        cancelDockReveal()
+        let generation = dockRevealGeneration
+        dockRevealOriginalPointer = CGEvent(source: nil)?.location
+            ?? CGPoint(x: bounds.midX, y: bounds.midY)
+
         let x = bounds.minX + 1
         let approach = CGPoint(x: x, y: bounds.maxY - 30)
         let edge = CGPoint(x: x, y: bounds.maxY - 1)
         CGWarpMouseCursorPosition(approach)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, self.dockRevealGeneration == generation else { return }
             CGWarpMouseCursorPosition(edge)
-            self?.postDockPointer(at: edge)
+            self.postDockPointer(at: edge)
         }
         // A second push preserves the auto-reveal when the first event arrives
         // during the Dock's hide animation.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self] in
-            self?.postDockPointer(at: edge)
+            guard let self, self.dockRevealGeneration == generation else { return }
+            self.postDockPointer(at: edge)
         }
+    }
+
+    /// Ends the edge-push session on the next touch, not when the reveal stroke
+    /// lifts. Moving away immediately would hide the Dock before it can be used;
+    /// leaving the pointer at the edge forever would reveal it again after the
+    /// user taps elsewhere. Restoring only the position avoids posting a mouse
+    /// event that could steal the next direct-touch click.
+    func cancelDockReveal() {
+        dockRevealGeneration &+= 1
+        guard let original = dockRevealOriginalPointer else { return }
+        dockRevealOriginalPointer = nil
+        CGWarpMouseCursorPosition(original)
     }
 
     private func postDockPointer(at point: CGPoint) {
@@ -348,6 +369,7 @@ final class EventPoster {
     /// the compat pipeline nor the native one, so it must not change the cursor
     /// state either side owns.
     func releaseInputs() {
+        cancelDockReveal()
         cancelMomentum()
         let point = cursorLocation()
         if leftButtonOwner == .pen {

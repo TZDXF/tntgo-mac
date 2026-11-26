@@ -228,6 +228,12 @@ final class AppModel: ObservableObject {
     private var autoKeyboardHideSuppression = false
     private var touchEngine = TouchGestureEngine()
     private var nativeEdgeGesture = NativeTouchEdgeGestureTracker()
+    private var nativeBottomTouch = NativeBottomTouchTracker()
+    /// The pointer must remain at the bottom edge until the reveal stroke has
+    /// finished. The following touch cancels that edge session before it can
+    /// make an auto-hidden Dock reopen after an outside tap.
+    private var nativeDockRevealTouchActive = false
+    private var nativeDockRevealAwaitingNextTouch = false
     private var trackpadEngine = TrackpadGestureEngine()
     private var keyboardTranslator = TNTGoKeyboardTranslator()
     private var touchDragDecision: Bool?
@@ -516,6 +522,9 @@ final class AppModel: ObservableObject {
         endVirtualTouch()
         nativePointerVisibility.restore()
         nativeEdgeGesture.reset()
+        nativeBottomTouch.reset()
+        nativeDockRevealTouchActive = false
+        nativeDockRevealAwaitingNextTouch = false
         touchEngine.reset()
         touchDragDecision = nil
         touchOffset = .zero
@@ -639,6 +648,15 @@ final class AppModel: ObservableObject {
             switch kind {
             case .touchScreen:
                 guard let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
+                let hasActiveContacts = touch.contacts.contains(where: \.isActive)
+                if hasActiveContacts, nativeDockRevealAwaitingNextTouch {
+                    poster.cancelDockReveal()
+                    nativeDockRevealAwaitingNextTouch = false
+                }
+                if !hasActiveContacts, nativeDockRevealTouchActive {
+                    nativeDockRevealTouchActive = false
+                    nativeDockRevealAwaitingNextTouch = true
+                }
                 // Routing is decided from pure logic in `TNTCore.TouchRouting`: the
                 // panel hit test, the native driver branch and the compat
                 // suppression flag all compete for this report, and the order
@@ -680,8 +698,17 @@ final class AppModel: ObservableObject {
                     return
                 case .native:
                     let activeContacts = touch.contacts.filter(\.isActive)
+                    let bottomSamples = activeContacts.compactMap { contact -> NativeBottomTouchTracker.Sample? in
+                        guard let point = mapper.point(for: contact) else { return nil }
+                        return NativeBottomTouchTracker.Sample(contact: contact, point: point)
+                    }
+                    if let tap = nativeBottomTouch.process(samples: bottomSamples) {
+                        poster.post(.tap(tap, clickCount: 1))
+                    }
                     if nativeEdgeGesture.process(contacts: activeContacts) {
                         NSLog("TNT go native bottom-edge swipe recognized")
+                        nativeDockRevealTouchActive = true
+                        nativeDockRevealAwaitingNextTouch = false
                         poster.revealDock(in: mapper.targetDisplay?.bounds ?? CGDisplayBounds(CGMainDisplayID()))
                     }
                     if !activeContacts.isEmpty {

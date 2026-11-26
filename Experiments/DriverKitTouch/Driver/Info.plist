@@ -10,7 +10,7 @@
     <key>CFBundlePackageType</key><string>DEXT</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>DriverKit</string></array>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>IOKitPersonalities</key>
     <dict>
         <key>TNT go 31CE:5101 Touch Screen</key>

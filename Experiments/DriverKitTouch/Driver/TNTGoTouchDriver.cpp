@@ -13,6 +13,8 @@
 
 struct TNTGoTouchDriver_IVars {
     uint64_t eventCount;
+    bool touchSessionStarted;
+    bool suppressBottomSession;
 };
 
 bool TNTGoTouchDriver::init()
@@ -109,4 +111,63 @@ kern_return_t TNTGoTouchDriver::dispatchDigitizerTouchEvent(
     }
 
     return super::dispatchDigitizerTouchEvent(timeStamp, touchData, touchDataCount);
+}
+
+void TNTGoTouchDriver::handleReport(
+    uint64_t timestamp,
+    uint8_t *report,
+    uint32_t reportLength,
+    IOHIDReportType type,
+    uint32_t reportID)
+{
+    constexpr uint32_t touchReportID = 43;
+    constexpr uint32_t touchReportLength = 54;
+    constexpr double bottomEdgeStart = 0.94;
+
+    if (ivars != nullptr && type == kIOHIDReportTypeInput
+        && reportID == touchReportID && reportLength >= touchReportLength - 1 && report != nullptr) {
+        // HIDDriverKit clients may include or omit the leading report ID byte.
+        const uint32_t reportOffset = reportLength >= touchReportLength && report[0] == touchReportID ? 1 : 0;
+        uint32_t active = 0;
+        uint16_t firstY = 0;
+        for (uint32_t slot = 0; slot < 10; slot++) {
+            const uint32_t offset = reportOffset + slot * 5;
+            if ((report[offset] & 0x10) == 0) {
+                continue;
+            }
+            if (active == 0) {
+                firstY = static_cast<uint16_t>(
+                    static_cast<uint16_t>(report[offset + 3])
+                    | (static_cast<uint16_t>(report[offset + 4]) << 8));
+            }
+            active++;
+        }
+
+        if (active == 0) {
+            const bool suppressed = ivars->suppressBottomSession;
+            ivars->touchSessionStarted = false;
+            ivars->suppressBottomSession = false;
+            if (suppressed) {
+                return;
+            }
+        } else {
+            if (!ivars->touchSessionStarted) {
+                ivars->touchSessionStarted = true;
+                ivars->suppressBottomSession = active == 1
+                    && static_cast<double>(firstY) / 1439.0 >= bottomEdgeStart;
+                if (ivars->suppressBottomSession) {
+                    Log("Reserve bottom touch session for main-app edge handling");
+                }
+            }
+            if (ivars->suppressBottomSession) {
+                // IOHIDInterface::processReport has already updated the elements,
+                // but withholding handleReport prevents any digitizer event from
+                // reaching WindowServer. The main app receives the same USB report
+                // and supplies either a Dock reveal or an unmoved tap.
+                return;
+            }
+        }
+    }
+
+    super::handleReport(timestamp, report, reportLength, type, reportID);
 }
