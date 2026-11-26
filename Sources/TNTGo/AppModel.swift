@@ -710,7 +710,10 @@ final class AppModel: ObservableObject {
     }
 
     private func handlePenReport(_ pen: PenReport) {
-        guard penEnabled, !nativeTouchActive, let point = mapper.point(x: pen.x, y: pen.y) else { return }
+        // Native touch owns finger contacts, not the stylus HID report. Keep
+        // decoding report 45 in native mode so pressure, hover and the drawing
+        // board continue to work while DriverKit direct touch is active.
+        guard penEnabled, let point = mapper.point(x: pen.x, y: pen.y) else { return }
 
         let wasInProgress = penInProgress
         penInRange = pen.inRange
