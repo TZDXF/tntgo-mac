@@ -28,7 +28,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     @Published private(set) var batteryLevel: Int?
     @Published private(set) var buttonEventCount = 0
     @Published private(set) var lastButtonEventAt: Date?
-    @Published private(set) var lastButtonGesture: PencilButtonGesture?
+    @Published private(set) var lastButtonGesture: PencilButtonGestureEvent?
     @Published private(set) var candidates: [Candidate] = []
     @Published private(set) var services: [String] = []
     @Published private(set) var logLines: [String] = []
@@ -62,12 +62,18 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     private var rfcommChannel: IOBluetoothRFCOMMChannel?
     private var scanStopTimer: Timer?
     private var reconnectTimer: Timer?
-    private var singleClickTimer: Timer?
-    private var buttonTracker = PencilButtonGestureTracker()
+    private var singleClickTimers: [PencilPhysicalButton: Timer] = [:]
+    private var buttonTrackers: [PencilPhysicalButton: PencilButtonGestureTracker] = [
+        .barrel: PencilButtonGestureTracker(),
+        .top: PencilButtonGestureTracker(),
+    ]
+    private var topButtonLongPressActive = false
+    private var lastPhysicalButton: PencilPhysicalButton?
+    private var lastDoubleClick: (button: PencilPhysicalButton, timestamp: TimeInterval)?
     private var shouldStayConnected = false
     private var hasReportedNoMatch = false
 
-    var onButtonGesture: ((PencilButtonGesture) -> Void)?
+    var onButtonGesture: ((PencilButtonGestureEvent) -> Void)?
 
     static var hasRememberedPeripheral: Bool {
         let defaults = UserDefaults.standard
@@ -109,9 +115,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         shouldStayConnected = false
         reconnectTimer?.invalidate()
         reconnectTimer = nil
-        singleClickTimer?.invalidate()
-        singleClickTimer = nil
-        buttonTracker.reset()
+        resetButtonState()
         scanStopTimer?.invalidate()
         scanStopTimer = nil
         inquiry?.stop()
@@ -193,9 +197,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         shouldStayConnected = false
         reconnectTimer?.invalidate()
         reconnectTimer = nil
-        singleClickTimer?.invalidate()
-        singleClickTimer = nil
-        buttonTracker.reset()
+        resetButtonState()
         if let peripheral = bleTarget {
             bleTarget = nil
             central?.cancelPeripheralConnection(peripheral)
@@ -248,7 +250,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
              "连接名称：\(connectedName ?? "无")",
              "电量：\(batteryLevel.map { "\($0)%" } ?? "未知")",
              "功能键事件：\(buttonEventCount)",
-             "最近手势：\(lastButtonGesture?.rawValue ?? "无")",
+             "最近手势：\(lastButtonGesture.map { "\($0.button.rawValue).\($0.gesture.rawValue)" } ?? "无")",
              "服务："] +
             services.map { "  \($0)" } +
             ["日志："] +
@@ -496,8 +498,25 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
                       let event = PencilButtonEvent(bytes: base, count: raw.count) else { return }
                 handleButtonEvent(event)
             }
-        } else if uuid == Self.buttonEventUUID, data == Data([0x90]) {
-            appendLog("笔已确认长按事件（2088:90）")
+        } else if uuid == Self.buttonEventUUID {
+            appendLog("通知 \(uuid.uuidString)：\(hex)")
+            data.withUnsafeBytes { raw in
+                guard let base = raw.bindMemory(to: UInt8.self).baseAddress,
+                      let event = PencilAuxiliaryButtonEvent(bytes: base, count: raw.count) else { return }
+                switch event {
+                case .clickConfirmed:
+                    appendLog("顶端按钮单击确认")
+                case .doubleClick:
+                    handleAuxiliaryDoubleClick()
+                case .longPressBegan:
+                    beginTopButtonLongPress()
+                case .longPressEnded:
+                    topButtonLongPressActive = false
+                    appendLog("顶端按钮长按结束")
+                case .other(let code):
+                    appendLog("顶端按钮辅助事件：\(String(format: "%02X", code))")
+                }
+            }
         } else if [Self.manufacturerNameUUID, Self.modelNumberUUID, Self.serialNumberUUID,
                    Self.firmwareRevisionUUID, Self.hardwareRevisionUUID, Self.pnpIDUUID].contains(uuid) {
             let value = String(data: data, encoding: .utf8) ?? hex
@@ -508,49 +527,91 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     }
 
     private func handleButtonEvent(_ event: PencilButtonEvent) {
-        let gestures: [PencilButtonGesture]
         switch event {
         case .release:
             return
-        case .shortPress:
-            gestures = buttonTracker.handleShortPress(at: ProcessInfo.processInfo.systemUptime)
-            appendLog("识别到笔身短按")
-        case .longPress:
-            singleClickTimer?.invalidate()
-            singleClickTimer = nil
-            gestures = buttonTracker.handleLongPress()
-            appendLog("识别到笔身长按")
+        case .press(let button):
+            if button == .top && topButtonLongPressActive {
+                appendLog("忽略顶端长按期间的重复 2288:03")
+                return
+            }
+            let gestures = buttonTrackers[button]?.handlePress(
+                at: ProcessInfo.processInfo.systemUptime
+            ) ?? []
+            lastPhysicalButton = button
+            appendLog(button == .barrel ? "识别到笔身按钮" : "识别到顶端按钮")
+            emitButtonGestures(gestures, button: button)
+            scheduleSingleClickExpirationIfNeeded(for: button)
         }
-        emitButtonGestures(gestures)
-        scheduleSingleClickExpirationIfNeeded()
     }
 
-    private func scheduleSingleClickExpirationIfNeeded() {
-        singleClickTimer?.invalidate()
-        singleClickTimer = nil
-        guard buttonTracker.hasPendingSingleClick else { return }
-        let timer = Timer(timeInterval: buttonTracker.doubleClickInterval, repeats: false) { [weak self] _ in
+    private func scheduleSingleClickExpirationIfNeeded(for button: PencilPhysicalButton) {
+        singleClickTimers[button]?.invalidate()
+        singleClickTimers.removeValue(forKey: button)
+        guard let tracker = buttonTrackers[button], tracker.hasPendingSingleClick else { return }
+        let timer = Timer(timeInterval: tracker.doubleClickInterval, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.singleClickTimer = nil
-                let gestures = self.buttonTracker.expirePendingSingleClick(
+                self.singleClickTimers.removeValue(forKey: button)
+                let gestures = self.buttonTrackers[button]?.expirePendingSingleClick(
                     at: ProcessInfo.processInfo.systemUptime
-                )
-                self.emitButtonGestures(gestures)
+                ) ?? []
+                self.emitButtonGestures(gestures, button: button)
             }
         }
-        singleClickTimer = timer
+        singleClickTimers[button] = timer
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    private func emitButtonGestures(_ gestures: [PencilButtonGesture]) {
+    private func beginTopButtonLongPress() {
+        guard !topButtonLongPressActive else { return }
+        topButtonLongPressActive = true
+        singleClickTimers[.top]?.invalidate()
+        singleClickTimers.removeValue(forKey: .top)
+        buttonTrackers[.top]?.reset()
+        appendLog("识别到顶端按钮长按")
+        emitButtonGestures([.longPress], button: .top)
+    }
+
+    private func handleAuxiliaryDoubleClick() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let lastDoubleClick, now - lastDoubleClick.timestamp < 0.75 {
+            appendLog("确认 \(lastDoubleClick.button.rawValue) 双击（2088:91）")
+            return
+        }
+        guard let button = lastPhysicalButton else {
+            appendLog("收到双击 2088:91，但尚无对应物理按钮")
+            return
+        }
+        singleClickTimers[button]?.invalidate()
+        singleClickTimers.removeValue(forKey: button)
+        buttonTrackers[button]?.reset()
+        appendLog("识别到 \(button.rawValue) 双击（2088:91）")
+        emitButtonGestures([.doubleClick], button: button)
+    }
+
+    private func emitButtonGestures(_ gestures: [PencilButtonGesture], button: PencilPhysicalButton) {
         for gesture in gestures {
+            let event = PencilButtonGestureEvent(button: button, gesture: gesture)
             buttonEventCount += 1
             lastButtonEventAt = Date()
-            lastButtonGesture = gesture
-            appendLog("笔身手势：\(gesture.rawValue)")
-            onButtonGesture?(gesture)
+            lastButtonGesture = event
+            if gesture == .doubleClick {
+                lastDoubleClick = (button, ProcessInfo.processInfo.systemUptime)
+            }
+            appendLog("笔键手势：\(button.rawValue).\(gesture.rawValue)")
+            onButtonGesture?(event)
         }
+    }
+
+    private func resetButtonState() {
+        for timer in singleClickTimers.values { timer.invalidate() }
+        singleClickTimers.removeAll()
+        buttonTrackers[.barrel]?.reset()
+        buttonTrackers[.top]?.reset()
+        topButtonLongPressActive = false
+        lastPhysicalButton = nil
+        lastDoubleClick = nil
     }
 
     private func cacheName(_ name: String, for peripheral: CBPeripheral) {
@@ -669,9 +730,7 @@ extension PencilBluetoothModel: @preconcurrency CBCentralManagerDelegate {
         isConnecting = false
         isConnected = false
         batteryLevel = nil
-        singleClickTimer?.invalidate()
-        singleClickTimer = nil
-        buttonTracker.reset()
+        resetButtonState()
         if bleTarget === peripheral, !shouldStayConnected { bleTarget = nil }
         statusText = "连接已断开"
         appendLog("CoreBluetooth 连接断开：\(error?.localizedDescription ?? "无错误")")

@@ -457,13 +457,15 @@ struct SettingsView: View {
                 HStack {
                     deviceIcon("pencil.tip", connected: model.penInRange)
                     settingsLabel(
-                        model.penActive ? "正在书写" : (model.penInRange ? "笔已靠近屏幕" : "等待笔输入"),
+                        model.penActive
+                            ? (model.penBarrelClickSent ? "笔身按钮右键" : "正在书写")
+                            : (model.penInRange ? "笔已靠近屏幕" : "等待笔输入"),
                         detail: model.penEnabled ? "Report 45 · 2160×1440 数字化仪" : "已在触屏页停用手写笔"
                     )
                     Spacer()
                     StatusBadge(
-                        model.penActive ? "落笔" : (model.penInRange ? "悬停" : "待机"),
-                        color: model.penActive ? .green : (model.penInRange ? .orange : .secondary),
+                        model.penActive ? (model.penBarrelClickSent ? "右键" : "落笔") : (model.penInRange ? "悬停" : "待机"),
+                        color: model.penActive ? (model.penBarrelClickSent ? .orange : .green) : (model.penInRange ? .orange : .secondary),
                         systemImage: model.penActive ? "checkmark.circle.fill" : "circle"
                     )
                 }
@@ -484,7 +486,7 @@ struct SettingsView: View {
                 Divider()
                 HStack {
                     settingsLabel(
-                        "笔身功能键",
+                        "笔键事件",
                         detail: model.pencil.lastButtonGesture.map { "最近：\(pencilGestureTitle($0))" } ?? "通过蓝牙事件通道检测"
                     )
                     Spacer()
@@ -494,13 +496,34 @@ struct SettingsView: View {
                 }
             }
 
+            SettingsCard("手写笔画板") {
+                PencilDrawingBoard(
+                    samples: model.penSamples,
+                    sample: model.penSample,
+                    pressure: model.penPressure,
+                    isActive: model.penActive && !model.penBarrelClickSent,
+                    isInRange: model.penInRange
+                )
+            }
+
             SettingsCard("笔键动作") {
-                pencilActionRow("单击", selection: $model.pencilSingleClickAction)
+                Text("笔身按钮")
+                    .font(.subheadline.weight(.medium))
+                pencilActionRow("单击", selection: $model.pencilBarrelClickAction)
                 Divider()
-                pencilActionRow("双击", selection: $model.pencilDoubleClickAction)
+                pencilActionRow("双击", selection: $model.pencilBarrelDoubleClickAction)
+                Text("按住笔身按钮并用笔尖点击屏幕会直接执行右键。短按和长按发送相同蓝牙报文，因此不另设长按映射；双击由 2088:91 识别。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Divider()
-                pencilActionRow("长按", selection: $model.pencilLongPressAction)
-                Text("单击会在双击判定窗口结束后执行。默认均为“无操作”，避免唤醒笔时误触；动作只在使用 TNT go 手写笔输入时生效。")
+                Text("顶端按钮")
+                    .font(.subheadline.weight(.medium))
+                pencilActionRow("单击", selection: $model.pencilTopClickAction)
+                Divider()
+                pencilActionRow("双击", selection: $model.pencilTopDoubleClickAction)
+                Divider()
+                pencilActionRow("长按", selection: $model.pencilTopLongPressAction)
+                Text("顶端按钮单击由 2088:90 确认，双击由 91 识别，长按由 93/94 识别。单击会等待双击判定窗口；默认动作均为“无操作”。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -573,12 +596,17 @@ struct SettingsView: View {
         }
     }
 
-    private func pencilGestureTitle(_ gesture: PencilButtonGesture) -> String {
-        switch gesture {
+    private func pencilGestureTitle(_ event: PencilButtonGestureEvent) -> String {
+        let button = switch event.button {
+        case .barrel: "笔身"
+        case .top: "顶端"
+        }
+        let gesture = switch event.gesture {
         case .singleClick: "单击"
         case .doubleClick: "双击"
         case .longPress: "长按"
         }
+        return "\(button) · \(gesture)"
     }
 
     private var devicesPage: some View {

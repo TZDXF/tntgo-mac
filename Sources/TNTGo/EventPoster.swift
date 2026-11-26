@@ -96,6 +96,12 @@ final class EventPoster {
         pointerVisibility.touchEnded()
     }
 
+    func penBarrelClick(at point: InputPoint) {
+        cancelMomentum()
+        penLocation = point
+        postClick(right: true, at: point)
+    }
+
     func performPencilAction(_ action: PencilButtonAction) {
         switch action {
         case .none:

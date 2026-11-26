@@ -4,10 +4,28 @@ import Foundation
 import ServiceManagement
 import TNTCore
 
+struct PenInputSample: Equatable {
+    enum Phase: Equatable {
+        case hover
+        case drawing
+        case ended
+    }
+
+    let id: UInt64
+    let point: InputPoint
+    let pressure: UInt16
+    let x: UInt16
+    let y: UInt16
+    let phase: Phase
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     let media = MediaDeviceModel()
     let pencil = PencilBluetoothModel()
+    /// Synchronous stream for the drawing board. Unlike `@Published`, this does
+    /// not coalesce adjacent pen reports before SwiftUI renders the next frame.
+    let penSamples = PassthroughSubject<PenInputSample, Never>()
 
     @Published var touchEnabled: Bool {
         didSet {
@@ -33,18 +51,25 @@ final class AppModel: ObservableObject {
             defaults.set(penEnabled, forKey: "penEnabled")
             if !penEnabled {
                 penInProgress = false
+                penBarrelClickSent = false
                 poster.releaseAll()
             }
         }
     }
-    @Published var pencilSingleClickAction: PencilButtonAction {
-        didSet { defaults.set(pencilSingleClickAction.rawValue, forKey: "pencilSingleClickAction") }
+    @Published var pencilBarrelClickAction: PencilButtonAction {
+        didSet { defaults.set(pencilBarrelClickAction.rawValue, forKey: "pencilBarrelClickAction") }
     }
-    @Published var pencilDoubleClickAction: PencilButtonAction {
-        didSet { defaults.set(pencilDoubleClickAction.rawValue, forKey: "pencilDoubleClickAction") }
+    @Published var pencilBarrelDoubleClickAction: PencilButtonAction {
+        didSet { defaults.set(pencilBarrelDoubleClickAction.rawValue, forKey: "pencilBarrelDoubleClickAction") }
     }
-    @Published var pencilLongPressAction: PencilButtonAction {
-        didSet { defaults.set(pencilLongPressAction.rawValue, forKey: "pencilLongPressAction") }
+    @Published var pencilTopClickAction: PencilButtonAction {
+        didSet { defaults.set(pencilTopClickAction.rawValue, forKey: "pencilTopClickAction") }
+    }
+    @Published var pencilTopDoubleClickAction: PencilButtonAction {
+        didSet { defaults.set(pencilTopDoubleClickAction.rawValue, forKey: "pencilTopDoubleClickAction") }
+    }
+    @Published var pencilTopLongPressAction: PencilButtonAction {
+        didSet { defaults.set(pencilTopLongPressAction.rawValue, forKey: "pencilTopLongPressAction") }
     }
     @Published var trackpadEnabled: Bool {
         didSet {
@@ -156,10 +181,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var touchConnected = false
     @Published private(set) var touchActive = false
     @Published private(set) var penActive = false
+    @Published private(set) var penBarrelClickSent = false
     @Published private(set) var penInRange = false
     @Published private(set) var penPressure: UInt16 = 0
     @Published private(set) var penTiltX: Int8 = 0
     @Published private(set) var penTiltY: Int8 = 0
+    @Published private(set) var penSample: PenInputSample?
     @Published private(set) var trackpadConnected = false
     @Published private(set) var trackpadActive = false
     @Published private(set) var inputMonitoringGranted = false
@@ -204,6 +231,7 @@ final class AppModel: ObservableObject {
     /// until it lifts, so a gesture is not reinterpreted as a drag.
     private var touchSuppressedUntilRelease = false
     private var penInProgress = false
+    private var penSampleID: UInt64 = 0
     private var refreshTimer: Timer?
 
     var batteryPercentage: Int? { batteryStatus?.percentage }
@@ -243,9 +271,11 @@ final class AppModel: ObservableObject {
         autoKeyboardIgnoresExternalKeyboards = storedIgnoreKeyboards
         touchEnabled = defaults.object(forKey: "touchEnabled") as? Bool ?? true
         penEnabled = defaults.object(forKey: "penEnabled") as? Bool ?? true
-        pencilSingleClickAction = Self.pencilAction(forKey: "pencilSingleClickAction", defaults: defaults)
-        pencilDoubleClickAction = Self.pencilAction(forKey: "pencilDoubleClickAction", defaults: defaults)
-        pencilLongPressAction = Self.pencilAction(forKey: "pencilLongPressAction", defaults: defaults)
+        pencilBarrelClickAction = Self.pencilAction(forKey: "pencilBarrelClickAction", defaults: defaults)
+        pencilBarrelDoubleClickAction = Self.pencilAction(forKey: "pencilBarrelDoubleClickAction", defaults: defaults)
+        pencilTopClickAction = Self.pencilAction(forKey: "pencilTopClickAction", defaults: defaults)
+        pencilTopDoubleClickAction = Self.pencilAction(forKey: "pencilTopDoubleClickAction", defaults: defaults)
+        pencilTopLongPressAction = Self.pencilAction(forKey: "pencilTopLongPressAction", defaults: defaults)
         trackpadEnabled = defaults.object(forKey: "trackpadEnabled") as? Bool ?? true
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
         gesturesEnabled = defaults.object(forKey: "gesturesEnabled") as? Bool ?? true
@@ -468,6 +498,7 @@ final class AppModel: ObservableObject {
         touchInProgress = false
         touchSuppressedUntilRelease = false
         penInProgress = false
+        penBarrelClickSent = false
         penActive = false
         penInRange = false
         penPressure = 0
@@ -508,6 +539,11 @@ final class AppModel: ObservableObject {
             penActive = false
             let cursor = CGEvent(source: nil)?.location ?? .zero
             poster.penEnded(at: InputPoint(x: Double(cursor.x), y: Double(cursor.y)))
+        }
+        if penBarrelClickSent {
+            penBarrelClickSent = false
+            penActive = false
+            poster.touchEnded()
         }
         poster.externalPointerActivity()
     }
@@ -676,6 +712,7 @@ final class AppModel: ObservableObject {
     private func handlePenReport(_ pen: PenReport) {
         guard penEnabled, !nativeTouchActive, let point = mapper.point(x: pen.x, y: pen.y) else { return }
 
+        let wasInProgress = penInProgress
         penInRange = pen.inRange
         penPressure = pen.pressure
         penTiltX = pen.tiltX
@@ -685,7 +722,17 @@ final class AppModel: ObservableObject {
 
         if pen.isContact {
             penActive = true
-            if penInProgress {
+            if pen.barrelSwitch || penBarrelClickSent {
+                if penInProgress {
+                    penInProgress = false
+                    poster.penEnded(at: point)
+                }
+                if !penBarrelClickSent {
+                    penBarrelClickSent = true
+                    poster.touchBeganOrContinued()
+                    poster.penBarrelClick(at: point)
+                }
+            } else if penInProgress {
                 poster.penDragged(
                     at: point,
                     tabletX: Int(pen.x),
@@ -711,6 +758,10 @@ final class AppModel: ObservableObject {
                 penInProgress = false
                 poster.penEnded(at: point)
             }
+            if penBarrelClickSent {
+                penBarrelClickSent = false
+                poster.touchEnded()
+            }
             if pen.inRange {
                 poster.penHover(
                     at: point,
@@ -721,17 +772,35 @@ final class AppModel: ObservableObject {
                 )
             }
         }
+
+        penSampleID &+= 1
+        let sample = PenInputSample(
+            id: penSampleID,
+            point: point,
+            pressure: pen.pressure,
+            x: pen.x,
+            y: pen.y,
+            phase: pen.isContact
+                ? (penBarrelClickSent ? .hover : .drawing)
+                : (wasInProgress ? .ended : .hover)
+        )
+        penSample = sample
+        penSamples.send(sample)
     }
 
-    private func handlePencilButtonGesture(_ gesture: PencilButtonGesture) {
+    private func handlePencilButtonGesture(_ event: PencilButtonGestureEvent) {
         guard penEnabled else { return }
-        let action: PencilButtonAction
-        switch gesture {
-        case .singleClick: action = pencilSingleClickAction
-        case .doubleClick: action = pencilDoubleClickAction
-        case .longPress: action = pencilLongPressAction
+        switch (event.button, event.gesture) {
+        case (.barrel, .singleClick): poster.performPencilAction(pencilBarrelClickAction)
+        case (.barrel, .doubleClick): poster.performPencilAction(pencilBarrelDoubleClickAction)
+        case (.top, .singleClick): poster.performPencilAction(pencilTopClickAction)
+        case (.top, .doubleClick): poster.performPencilAction(pencilTopDoubleClickAction)
+        case (.top, .longPress): poster.performPencilAction(pencilTopLongPressAction)
+        case (.barrel, .longPress):
+            // The barrel button sends identical reports for short and long
+            // presses, so this gesture is intentionally never synthesized.
+            break
         }
-        poster.performPencilAction(action)
     }
 
     private static func pencilAction(forKey key: String, defaults: UserDefaults) -> PencilButtonAction {

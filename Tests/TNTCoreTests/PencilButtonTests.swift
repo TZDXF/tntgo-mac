@@ -2,9 +2,9 @@ import XCTest
 @testable import TNTCore
 
 final class PencilButtonTests: XCTestCase {
-    func testDecodesCapturedShortLongAndReleaseReports() {
-        XCTAssertEqual(decode([0x2C, 0x02, 0x01, 0x01, 0x01]), .shortPress)
-        XCTAssertEqual(decode([0x2C, 0x02, 0x01, 0x01, 0x03]), .longPress)
+    func testDecodesPhysicalButtonsAndReleaseReports() {
+        XCTAssertEqual(decode([0x2C, 0x02, 0x01, 0x01, 0x01]), .press(.barrel))
+        XCTAssertEqual(decode([0x2C, 0x02, 0x01, 0x01, 0x03]), .press(.top))
         XCTAssertEqual(decode(Array(repeating: 0, count: 20)), .release)
     }
 
@@ -15,9 +15,18 @@ final class PencilButtonTests: XCTestCase {
         XCTAssertNil(decode([0x2C, 0x02, 0x01, 0x01, 0x01, 0x01]))
     }
 
+    func testDecodesAuxiliaryButtonEvents() {
+        XCTAssertEqual(decodeAuxiliary([0x90]), .clickConfirmed)
+        XCTAssertEqual(decodeAuxiliary([0x93]), .longPressBegan)
+        XCTAssertEqual(decodeAuxiliary([0x94]), .longPressEnded)
+        XCTAssertEqual(decodeAuxiliary([0x91]), .doubleClick)
+        XCTAssertEqual(decodeAuxiliary([0x92]), .other(0x92))
+        XCTAssertNil(decodeAuxiliary([0x90, 0x00]))
+    }
+
     func testDelaysSingleClickUntilDoubleClickIntervalExpires() {
         var tracker = PencilButtonGestureTracker(doubleClickInterval: 0.35)
-        XCTAssertEqual(tracker.handleShortPress(at: 10), [])
+        XCTAssertEqual(tracker.handlePress(at: 10), [])
         XCTAssertTrue(tracker.hasPendingSingleClick)
         XCTAssertEqual(tracker.expirePendingSingleClick(at: 10.2), [])
         XCTAssertEqual(tracker.expirePendingSingleClick(at: 10.35), [.singleClick])
@@ -26,20 +35,20 @@ final class PencilButtonTests: XCTestCase {
 
     func testRecognizesDoubleClickAndSeparatedSingleClicks() {
         var tracker = PencilButtonGestureTracker(doubleClickInterval: 0.35)
-        XCTAssertEqual(tracker.handleShortPress(at: 10), [])
-        XCTAssertEqual(tracker.handleShortPress(at: 10.2), [.doubleClick])
+        XCTAssertEqual(tracker.handlePress(at: 10), [])
+        XCTAssertEqual(tracker.handlePress(at: 10.2), [.doubleClick])
         XCTAssertFalse(tracker.hasPendingSingleClick)
 
-        XCTAssertEqual(tracker.handleShortPress(at: 20), [])
-        XCTAssertEqual(tracker.handleShortPress(at: 20.5), [.singleClick])
+        XCTAssertEqual(tracker.handlePress(at: 20), [])
+        XCTAssertEqual(tracker.handlePress(at: 20.5), [.singleClick])
         XCTAssertTrue(tracker.hasPendingSingleClick)
         XCTAssertEqual(tracker.expirePendingSingleClick(at: 20.85), [.singleClick])
     }
 
-    func testLongPressCancelsPendingSingleClick() {
+    func testResetCancelsPendingSingleClick() {
         var tracker = PencilButtonGestureTracker()
-        XCTAssertEqual(tracker.handleShortPress(at: 10), [])
-        XCTAssertEqual(tracker.handleLongPress(), [.longPress])
+        XCTAssertEqual(tracker.handlePress(at: 10), [])
+        tracker.reset()
         XCTAssertFalse(tracker.hasPendingSingleClick)
         XCTAssertEqual(tracker.expirePendingSingleClick(at: 11), [])
     }
@@ -49,6 +58,13 @@ final class PencilButtonTests: XCTestCase {
         return bytes.withUnsafeBufferPointer { buffer in
             guard let base = buffer.baseAddress else { return nil }
             return PencilButtonEvent(bytes: base, count: buffer.count)
+        }
+    }
+
+    private func decodeAuxiliary(_ bytes: [UInt8]) -> PencilAuxiliaryButtonEvent? {
+        bytes.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return nil }
+            return PencilAuxiliaryButtonEvent(bytes: base, count: buffer.count)
         }
     }
 }
