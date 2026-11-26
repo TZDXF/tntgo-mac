@@ -71,6 +71,8 @@ private final class DeviceProbe {
                 "#\($0.id)@(\($0.x),\($0.y))"
             }.joined(separator: " ")
             decoded = " TOUCH contacts=[\(active)] count=\(touch.contactCount) scan=\(touch.scanTime)"
+        } else if usagePage == 0x0D, usage == 0x04, let pen = PenReport(bytes: report, count: length) {
+            decoded = " PEN pressure=\(pen.pressure)/\(PenReport.maximumPressure) tip=\(pen.tipSwitch) range=\(pen.inRange) barrel=\(pen.barrelSwitch) eraser=\(pen.eraser) tilt=(\(pen.tiltX),\(pen.tiltY)) x=\(pen.x) y=\(pen.y) scan=\(pen.scanTime)"
         } else if usagePage == 0x01, usage == 0x06, let pad = TouchpadReport(bytes: report, count: length) {
             decoded = " PAD id=\(pad.contactID) tip=\(pad.tipSwitch) confidence=\(pad.confidence) x=\(pad.x) y=\(pad.y) count=\(pad.contactCount) button=\(pad.button) scan=\(pad.scanTime)"
         } else if usagePage == 0x01, usage == 0x06, let mouse = RelativeMouseReport(bytes: report, count: length) {

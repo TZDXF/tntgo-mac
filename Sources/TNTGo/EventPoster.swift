@@ -20,6 +20,12 @@ final class EventPoster {
     private var mouseButtons: UInt8 = 0
     private var scrollResidual = InputPoint.zero
 
+    private var penLocation = InputPoint.zero
+    private var penTabletX: Int64 = 0
+    private var penTabletY: Int64 = 0
+    private var penTiltX = 0.0
+    private var penTiltY = 0.0
+
     private var scrollSamples: [(time: TimeInterval, delta: InputPoint)] = []
     private var momentumTimer: Timer?
     private var momentumVelocity = InputPoint.zero
@@ -44,6 +50,66 @@ final class EventPoster {
 
     func externalPointerActivity() {
         prepareForPointerInput()
+    }
+
+    func penHover(at point: InputPoint, tabletX: Int, tabletY: Int, tiltX: Double, tiltY: Double) {
+        guard leftButtonOwner != .pen else { return }
+        penLocation = point
+        penTabletX = Int64(tabletX)
+        penTabletY = Int64(tabletY)
+        penTiltX = tiltX
+        penTiltY = tiltY
+        cancelMomentum()
+        postPenMouse(type: .mouseMoved, at: point, pressure: 0)
+    }
+
+    func penBegan(at point: InputPoint, tabletX: Int, tabletY: Int, pressure: Double, tiltX: Double, tiltY: Double) {
+        cancelMomentum()
+        if let previous = leftButtonOwner, previous != .pen {
+            postLeft(down: false, at: point, owner: previous)
+        }
+        penLocation = point
+        penTabletX = Int64(tabletX)
+        penTabletY = Int64(tabletY)
+        penTiltX = tiltX
+        penTiltY = tiltY
+        leftButtonOwner = .pen
+        pointerVisibility.touchBeganOrContinued()
+        postPenMouse(type: .leftMouseDown, at: point, pressure: pressure)
+    }
+
+    func penDragged(at point: InputPoint, tabletX: Int, tabletY: Int, pressure: Double, tiltX: Double, tiltY: Double) {
+        guard leftButtonOwner == .pen else { return }
+        penLocation = point
+        penTabletX = Int64(tabletX)
+        penTabletY = Int64(tabletY)
+        penTiltX = tiltX
+        penTiltY = tiltY
+        postPenMouse(type: .leftMouseDragged, at: point, pressure: pressure)
+    }
+
+    func penEnded(at point: InputPoint) {
+        guard leftButtonOwner == .pen else { return }
+        penLocation = point
+        leftButtonOwner = nil
+        postPenMouse(type: .leftMouseUp, at: point, pressure: 0)
+        pointerVisibility.touchEnded()
+    }
+
+    func performPencilAction(_ action: PencilButtonAction) {
+        switch action {
+        case .none:
+            return
+        case .rightClick:
+            postClick(right: true, at: cursorLocation())
+        case .screenshot:
+            // Command-Shift-4 opens macOS's interactive screenshot selection.
+            postHotkey(21, modifiers: [.command, .shift])
+        case .spotlight:
+            postSystemAction(.spotlight)
+        case .missionControl:
+            postSystemAction(.missionControl)
+        }
     }
 
     func revealDock(in bounds: CGRect) {
@@ -221,7 +287,11 @@ final class EventPoster {
     func releaseInputs() {
         cancelMomentum()
         let point = cursorLocation()
-        if let leftButtonOwner { postLeft(down: false, at: point, owner: leftButtonOwner) }
+        if leftButtonOwner == .pen {
+            penEnded(at: penLocation)
+        } else if let leftButtonOwner {
+            postLeft(down: false, at: point, owner: leftButtonOwner)
+        }
         if rightButtonDown {
             rightButtonDown = false
             buttonDownOwner = nil
@@ -269,6 +339,8 @@ final class EventPoster {
         // movement. End it before the pointer device generates its next event.
         if leftButtonOwner == .touch {
             postLeft(down: false, at: cursorLocation(), owner: .touch)
+        } else if leftButtonOwner == .pen {
+            penEnded(at: penLocation)
         }
     }
 
@@ -304,6 +376,30 @@ final class EventPoster {
         event?.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
         if let event { InputEventTag.mark(event) }
         event?.post(tap: .cghidEventTap)
+    }
+
+    private func postPenMouse(type: CGEventType, at point: InputPoint, pressure: Double) {
+        let event = CGEvent(
+            mouseEventSource: source,
+            mouseType: type,
+            mouseCursorPosition: CGPoint(x: point.x, y: point.y),
+            mouseButton: .left
+        )
+        guard let event else { return }
+        event.setIntegerValueField(.mouseEventSubtype, value: 1)
+        event.setDoubleValueField(.mouseEventPressure, value: pressure)
+        event.setDoubleValueField(.tabletEventPointPressure, value: pressure)
+        event.setDoubleValueField(.tabletEventTiltX, value: penTiltX)
+        event.setDoubleValueField(.tabletEventTiltY, value: penTiltY)
+        event.setIntegerValueField(.tabletEventPointX, value: penTabletX)
+        event.setIntegerValueField(.tabletEventPointY, value: penTabletY)
+        let buttons: Int64 = (type == .leftMouseDown || type == .leftMouseDragged) ? 1 : 0
+        event.setIntegerValueField(.tabletEventPointButtons, value: buttons)
+        event.setIntegerValueField(.tabletEventDeviceID, value: 1)
+        event.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
+        InputEventTag.mark(event)
+        event.post(tap: .cghidEventTap)
     }
 
     private func postLeft(down: Bool, at point: InputPoint, owner: ButtonOwner) {
@@ -506,6 +602,7 @@ final class EventPoster {
 
     private enum ButtonOwner {
         case touch
+        case pen
         case trackpad
         case mouse
         case virtual

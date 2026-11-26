@@ -22,6 +22,8 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreBluetooth"),
+                .linkedFramework("IOBluetooth"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("SystemExtensions"),

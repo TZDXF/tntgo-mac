@@ -7,6 +7,7 @@ import TNTCore
 @MainActor
 final class AppModel: ObservableObject {
     let media = MediaDeviceModel()
+    let pencil = PencilBluetoothModel()
 
     @Published var touchEnabled: Bool {
         didSet {
@@ -26,6 +27,24 @@ final class AppModel: ObservableObject {
                 resetTouch()
             }
         }
+    }
+    @Published var penEnabled: Bool {
+        didSet {
+            defaults.set(penEnabled, forKey: "penEnabled")
+            if !penEnabled {
+                penInProgress = false
+                poster.releaseAll()
+            }
+        }
+    }
+    @Published var pencilSingleClickAction: PencilButtonAction {
+        didSet { defaults.set(pencilSingleClickAction.rawValue, forKey: "pencilSingleClickAction") }
+    }
+    @Published var pencilDoubleClickAction: PencilButtonAction {
+        didSet { defaults.set(pencilDoubleClickAction.rawValue, forKey: "pencilDoubleClickAction") }
+    }
+    @Published var pencilLongPressAction: PencilButtonAction {
+        didSet { defaults.set(pencilLongPressAction.rawValue, forKey: "pencilLongPressAction") }
     }
     @Published var trackpadEnabled: Bool {
         didSet {
@@ -136,6 +155,11 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var touchConnected = false
     @Published private(set) var touchActive = false
+    @Published private(set) var penActive = false
+    @Published private(set) var penInRange = false
+    @Published private(set) var penPressure: UInt16 = 0
+    @Published private(set) var penTiltX: Int8 = 0
+    @Published private(set) var penTiltY: Int8 = 0
     @Published private(set) var trackpadConnected = false
     @Published private(set) var trackpadActive = false
     @Published private(set) var inputMonitoringGranted = false
@@ -179,6 +203,7 @@ final class AppModel: ObservableObject {
     /// suppressed contact): the remaining reports of that contact are ignored
     /// until it lifts, so a gesture is not reinterpreted as a drag.
     private var touchSuppressedUntilRelease = false
+    private var penInProgress = false
     private var refreshTimer: Timer?
 
     var batteryPercentage: Int? { batteryStatus?.percentage }
@@ -217,6 +242,10 @@ final class AppModel: ObservableObject {
         autoKeyboardHideOnFocusLoss = storedAutoHide
         autoKeyboardIgnoresExternalKeyboards = storedIgnoreKeyboards
         touchEnabled = defaults.object(forKey: "touchEnabled") as? Bool ?? true
+        penEnabled = defaults.object(forKey: "penEnabled") as? Bool ?? true
+        pencilSingleClickAction = Self.pencilAction(forKey: "pencilSingleClickAction", defaults: defaults)
+        pencilDoubleClickAction = Self.pencilAction(forKey: "pencilDoubleClickAction", defaults: defaults)
+        pencilLongPressAction = Self.pencilAction(forKey: "pencilLongPressAction", defaults: defaults)
         trackpadEnabled = defaults.object(forKey: "trackpadEnabled") as? Bool ?? true
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
         gesturesEnabled = defaults.object(forKey: "gesturesEnabled") as? Bool ?? true
@@ -309,6 +338,9 @@ final class AppModel: ObservableObject {
         autoKeyboard.isEnabled = autoKeyboardEnabled
         autoKeyboard.hidesOnFocusLoss = autoKeyboardHideOnFocusLoss
         autoKeyboard.ignoresExternalKeyboards = autoKeyboardIgnoresExternalKeyboards
+        pencil.onButtonGesture = { [weak self] gesture in
+            self?.handlePencilButtonGesture(gesture)
+        }
 
         hid.onReport = { [weak self] kind, reportID, report, length in
             self?.handleReport(kind: kind, reportID: reportID, report: report, length: length)
@@ -340,6 +372,7 @@ final class AppModel: ObservableObject {
         battery.start()
         if touchEnabled { virtual.restoreVisibility() }
         autoKeyboard.applyStoredSettings(touchEnabled: touchEnabled)
+        if PencilBluetoothModel.hasRememberedPeripheral { pencil.start() }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -351,6 +384,7 @@ final class AppModel: ObservableObject {
         hid.stop()
         pointerActivityMonitor.stop()
         battery.stop()
+        pencil.stop()
         media.shutdown()
         virtual.hideAll()
         resetTouch()
@@ -433,6 +467,12 @@ final class AppModel: ObservableObject {
         touchOffset = .zero
         touchInProgress = false
         touchSuppressedUntilRelease = false
+        penInProgress = false
+        penActive = false
+        penInRange = false
+        penPressure = 0
+        penTiltX = 0
+        penTiltY = 0
         poster.releaseAll()
     }
 
@@ -463,6 +503,12 @@ final class AppModel: ObservableObject {
             touchOffset = .zero
             touchInProgress = false
         }
+        if penInProgress {
+            penInProgress = false
+            penActive = false
+            let cursor = CGEvent(source: nil)?.location ?? .zero
+            poster.penEnded(at: InputPoint(x: Double(cursor.x), y: Double(cursor.y)))
+        }
         poster.externalPointerActivity()
     }
 
@@ -480,6 +526,11 @@ final class AppModel: ObservableObject {
 
         bytes.withUnsafeBufferPointer { buffer in
             guard let base = buffer.baseAddress else { return }
+            if kind == .touchScreen, id == PenReport.reportID,
+               let pen = PenReport(bytes: base, count: buffer.count) {
+                handlePenReport(pen)
+                return
+            }
             switch kind {
             case .touchScreen:
                 guard let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
@@ -620,6 +671,71 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    private func handlePenReport(_ pen: PenReport) {
+        guard penEnabled, !nativeTouchActive, let point = mapper.point(x: pen.x, y: pen.y) else { return }
+
+        penInRange = pen.inRange
+        penPressure = pen.pressure
+        penTiltX = pen.tiltX
+        penTiltY = pen.tiltY
+        let tiltX = pen.normalizedTiltX
+        let tiltY = pen.normalizedTiltY
+
+        if pen.isContact {
+            penActive = true
+            if penInProgress {
+                poster.penDragged(
+                    at: point,
+                    tabletX: Int(pen.x),
+                    tabletY: Int(pen.y),
+                    pressure: pen.normalizedPressure,
+                    tiltX: tiltX,
+                    tiltY: tiltY
+                )
+            } else {
+                penInProgress = true
+                poster.penBegan(
+                    at: point,
+                    tabletX: Int(pen.x),
+                    tabletY: Int(pen.y),
+                    pressure: pen.normalizedPressure,
+                    tiltX: tiltX,
+                    tiltY: tiltY
+                )
+            }
+        } else {
+            penActive = false
+            if penInProgress {
+                penInProgress = false
+                poster.penEnded(at: point)
+            }
+            if pen.inRange {
+                poster.penHover(
+                    at: point,
+                    tabletX: Int(pen.x),
+                    tabletY: Int(pen.y),
+                    tiltX: tiltX,
+                    tiltY: tiltY
+                )
+            }
+        }
+    }
+
+    private func handlePencilButtonGesture(_ gesture: PencilButtonGesture) {
+        guard penEnabled else { return }
+        let action: PencilButtonAction
+        switch gesture {
+        case .singleClick: action = pencilSingleClickAction
+        case .doubleClick: action = pencilDoubleClickAction
+        case .longPress: action = pencilLongPressAction
+        }
+        poster.performPencilAction(action)
+    }
+
+    private static func pencilAction(forKey key: String, defaults: UserDefaults) -> PencilButtonAction {
+        defaults.string(forKey: key).flatMap(PencilButtonAction.init(rawValue:)) ?? .none
     }
 
     private func allowsDirectDrag(contacts: [(id: UInt8, point: InputPoint)]) -> Bool {

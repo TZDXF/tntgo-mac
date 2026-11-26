@@ -60,24 +60,28 @@ final class DisplayMapper {
     }
 
     func point(for contact: TouchContact) -> InputPoint? {
+        point(x: contact.x, y: contact.y)
+    }
+
+    func point(x: UInt16, y: UInt16) -> InputPoint? {
         guard let display = targetDisplay else { return nil }
-        let x = min(max(Double(contact.x) / TouchScreenReport.maximumX, 0), 1)
-        let y = min(max(Double(contact.y) / TouchScreenReport.maximumY, 0), 1)
+        let normalizedX = min(max(Double(x) / TouchScreenReport.maximumX, 0), 1)
+        let normalizedY = min(max(Double(y) / TouchScreenReport.maximumY, 0), 1)
         let u: Double
         let v: Double
         switch Int(display.rotation.rounded()) % 360 {
         case 90:
-            u = y
-            v = 1 - x
+            u = normalizedY
+            v = 1 - normalizedX
         case 180:
-            u = 1 - x
-            v = 1 - y
+            u = 1 - normalizedX
+            v = 1 - normalizedY
         case 270:
-            u = 1 - y
-            v = x
+            u = 1 - normalizedY
+            v = normalizedX
         default:
-            u = x
-            v = y
+            u = normalizedX
+            v = normalizedY
         }
         return InputPoint(
             x: display.bounds.minX + u * display.bounds.width,

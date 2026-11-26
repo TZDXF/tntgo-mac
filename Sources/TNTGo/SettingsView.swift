@@ -1,9 +1,11 @@
 import SwiftUI
+import TNTCore
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var selectedPage: SettingsPage? = .general
     @State private var showingMediaTest = false
+    @State private var pencilPIN = ""
 
     private var currentPage: SettingsPage {
         selectedPage ?? .general
@@ -139,6 +141,8 @@ struct SettingsView: View {
             touchPage
         case .trackpad:
             trackpadPage
+        case .pencil:
+            pencilPage
         case .devices:
             devicesPage
         case .permissions:
@@ -273,7 +277,9 @@ struct SettingsView: View {
             }
 
             SettingsCard("兼容模式触屏") {
-                settingsToggle("启用触屏", detail: "将触摸操作转换为 Mac 输入事件", isOn: $model.touchEnabled)
+                settingsToggle("启用触屏", detail: "将手指触摸操作转换为 Mac 输入事件", isOn: $model.touchEnabled)
+                Divider()
+                settingsToggle("启用手写笔", detail: "将笔尖坐标、4096 级压力和倾角转换为 Tablet 输入事件", isOn: $model.penEnabled)
                 Divider()
                 HStack(alignment: .center, spacing: 16) {
                     settingsLabel("目标显示器", detail: "选择接收触屏操作的显示器")
@@ -348,6 +354,233 @@ struct SettingsView: View {
         }
     }
 
+    private var pencilPage: some View {
+        Group {
+            SettingsCard("Smartisan Pencil") {
+                HStack(spacing: 12) {
+                    deviceIcon("pencil.tip", connected: model.pencil.isConnected)
+                    settingsLabel("蓝牙手写笔",
+                                  detail: model.pencil.isConnected
+                                      ? (model.pencil.connectedName ?? "Smartisan Pencil")
+                                      : model.pencil.statusText)
+                    Spacer(minLength: 12)
+                    StatusBadge(
+                        pencilBadgeTitle,
+                        color: model.pencil.isConnected ? .green : (model.pencil.isScanning || model.pencil.isConnecting ? .orange : .secondary),
+                        systemImage: model.pencil.isConnected
+                            ? "checkmark.circle.fill"
+                            : (model.pencil.isScanning || model.pencil.isConnecting ? "circle.dotted" : "circle")
+                    )
+                }
+                Divider()
+                HStack(spacing: 10) {
+                    Button(model.pencil.isScanning ? "正在搜索…" : "搜索 Smartisan Pencil",
+                           systemImage: "antenna.radiowaves.left.and.right") {
+                        model.pencil.scan()
+                    }
+                    .disabled(model.pencil.isScanning)
+                    if model.pencil.isConnected {
+                        Button("断开", systemImage: "xmark.circle") {
+                            model.pencil.disconnect()
+                        }
+                    }
+                    Spacer()
+                    if model.pencil.isScanning {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                Text("不依赖系统“蓝牙”设备列表，应用会同时扫描蓝牙 LE 与经典蓝牙。请先唤醒笔、让它进入配对状态，并在手机或 Windows 上断开其连接。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if model.pencil.pairingNeedsConfirmation {
+                SettingsCard("配对确认") {
+                    Text("笔端显示的配对数字：\(model.pencil.pairingNumericValue ?? 0)")
+                        .font(.headline.monospacedDigit())
+                    Text("请核对笔端提示。若数字一致，点击“确认配对”。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Button("拒绝", role: .cancel) { model.pencil.confirmPairing(false) }
+                        Button("确认配对") { model.pencil.confirmPairing(true) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+
+            if model.pencil.pairingNeedsPIN {
+                SettingsCard("配对 PIN") {
+                    HStack {
+                        SecureField("蓝牙配对 PIN", text: $pencilPIN)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 180)
+                        Button("提交") {
+                            model.pencil.replyPIN(pencilPIN)
+                            pencilPIN = ""
+                        }
+                        .disabled(pencilPIN.isEmpty)
+                    }
+                    Text("通常由笔端或说明书提供；没有要求时不会出现此项。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !model.pencil.candidates.isEmpty {
+                SettingsCard("发现的设备") {
+                    ForEach(Array(model.pencil.candidates.enumerated()), id: \.element.id) { index, candidate in
+                        HStack(spacing: 12) {
+                            Image(systemName: "pencil.tip")
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 28)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(candidate.name)
+                                    .font(.callout.weight(.medium))
+                                Text("\(candidate.transport.rawValue) · \(candidate.detail)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("连接") {
+                                model.pencil.connect(candidate)
+                            }
+                            .disabled(model.pencil.isConnecting || model.pencil.isConnected)
+                        }
+                        if index < model.pencil.candidates.count - 1 { Divider() }
+                    }
+                }
+            }
+
+            SettingsCard("手写笔输入") {
+                HStack {
+                    deviceIcon("pencil.tip", connected: model.penInRange)
+                    settingsLabel(
+                        model.penActive ? "正在书写" : (model.penInRange ? "笔已靠近屏幕" : "等待笔输入"),
+                        detail: model.penEnabled ? "Report 45 · 2160×1440 数字化仪" : "已在触屏页停用手写笔"
+                    )
+                    Spacer()
+                    StatusBadge(
+                        model.penActive ? "落笔" : (model.penInRange ? "悬停" : "待机"),
+                        color: model.penActive ? .green : (model.penInRange ? .orange : .secondary),
+                        systemImage: model.penActive ? "checkmark.circle.fill" : "circle"
+                    )
+                }
+                Divider()
+                HStack {
+                    settingsLabel("笔尖压力", detail: "12 位原始压力，0–4095")
+                    Spacer()
+                    Text("\(model.penPressure) / 4095")
+                        .monospacedDigit()
+                }
+                Divider()
+                HStack {
+                    settingsLabel("倾角 X / Y", detail: "8 位有符号倾角，单位度")
+                    Spacer()
+                    Text("\(model.penTiltX)° / \(model.penTiltY)°")
+                        .monospacedDigit()
+                }
+                Divider()
+                HStack {
+                    settingsLabel(
+                        "笔身功能键",
+                        detail: model.pencil.lastButtonGesture.map { "最近：\(pencilGestureTitle($0))" } ?? "通过蓝牙事件通道检测"
+                    )
+                    Spacer()
+                    Text(model.pencil.lastButtonEventAt.map { "\(model.pencil.buttonEventCount) 次 · \($0.formatted(date: .omitted, time: .standard))" } ?? "尚未收到")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            SettingsCard("笔键动作") {
+                pencilActionRow("单击", selection: $model.pencilSingleClickAction)
+                Divider()
+                pencilActionRow("双击", selection: $model.pencilDoubleClickAction)
+                Divider()
+                pencilActionRow("长按", selection: $model.pencilLongPressAction)
+                Text("单击会在双击判定窗口结束后执行。默认均为“无操作”，避免唤醒笔时误触；动作只在使用 TNT go 手写笔输入时生效。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if model.pencil.isConnected {
+                SettingsCard("蓝牙连接详情") {
+                    HStack {
+                        settingsLabel("电量", detail: model.pencil.batteryLevel == nil ? "笔尚未上报标准电量特征" : "来自 Bluetooth Battery Service")
+                        Spacer()
+                        Text(model.pencil.batteryLevel.map { "\($0)%" } ?? "未知")
+                            .monospacedDigit()
+                    }
+                    if !model.pencil.services.isEmpty {
+                        Divider()
+                        Text("已发现的服务")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(model.pencil.services, id: \.self) { service in
+                            Text(service)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+
+            SettingsCard("蓝牙诊断") {
+                HStack {
+                    Text("原始报文")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("复制诊断信息", systemImage: "doc.on.doc") {
+                        model.pencil.copyDiagnostics()
+                    }
+                    .controlSize(.small)
+                }
+                Text(model.pencil.logLines.isEmpty
+                     ? "连接后在此显示 GATT 通知与 RFCOMM 原始报文。"
+                     : model.pencil.logLines.suffix(30).joined(separator: "\n"))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    private var pencilBadgeTitle: String {
+        if model.pencil.isConnected { return "已连接" }
+        if model.pencil.isConnecting { return "连接中" }
+        if model.pencil.isScanning { return "搜索中" }
+        return "未连接"
+    }
+
+    private func pencilActionRow(_ title: String, selection: Binding<PencilButtonAction>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Picker(title, selection: selection) {
+                ForEach(PencilButtonAction.allCases) { action in
+                    Text(action.title).tag(action)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 150)
+        }
+    }
+
+    private func pencilGestureTitle(_ gesture: PencilButtonGesture) -> String {
+        switch gesture {
+        case .singleClick: "单击"
+        case .doubleClick: "双击"
+        case .longPress: "长按"
+        }
+    }
+
     private var devicesPage: some View {
         Group {
             SettingsCard("Smartisan TNT go") {
@@ -365,6 +598,16 @@ struct SettingsView: View {
                     icon: "computermouse",
                     connected: model.trackpadConnected,
                     active: model.trackpadActive
+                )
+                Divider()
+                deviceStatusRow(
+                    "手写笔",
+                    detail: model.pencil.isConnected
+                        ? (model.pencil.connectedName ?? "Smartisan Pencil")
+                        : model.pencil.statusText,
+                    icon: "pencil.tip",
+                    connected: model.pencil.isConnected,
+                    active: model.pencil.isConnected
                 )
             }
 
@@ -591,6 +834,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
     case general
     case touch
     case trackpad
+    case pencil
     case devices
     case permissions
 
@@ -601,6 +845,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: "通用"
         case .touch: "触屏"
         case .trackpad: "触控板"
+        case .pencil: "手写笔"
         case .devices: "设备"
         case .permissions: "权限"
         }
@@ -611,6 +856,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: "管理应用行为和全局手势"
         case .touch: "配置显示器、单指操作与滚动"
         case .trackpad: "调整点击方式、速度与滚动"
+        case .pencil: "连接 Smartisan Pencil 并检查蓝牙报文"
         case .devices: "查看输入与音视频设备连接状态"
         case .permissions: "管理 Mac 输入控制所需的授权"
         }
@@ -621,6 +867,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: "gearshape"
         case .touch: "hand.draw"
         case .trackpad: "computermouse"
+        case .pencil: "pencil.tip"
         case .devices: "display"
         case .permissions: "lock.shield"
         }

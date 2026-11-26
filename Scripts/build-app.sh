@@ -25,11 +25,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>TNT go</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.4.0</string>
-    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleShortVersionString</key><string>0.6.0</string>
+    <key>CFBundleVersion</key><string>7</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>直接扫描并连接 Smartisan Pencil 蓝牙手写笔，读取电量、按键、压力与原始输入报告。</string>
+    <key>NSBluetoothPeripheralUsageDescription</key><string>直接扫描并连接 Smartisan Pencil 蓝牙手写笔。</string>
     <key>NSInputMonitoringUsageDescription</key><string>读取 TNT go 触控板报告并监听系统鼠标活动以恢复指针，不记录键盘输入。</string>
     <key>NSAccessibilityUsageDescription</key><string>将 TNT go 触屏和触控板输入转换为 Mac 的指针、点击、滚动与手势事件。</string>
     <key>NSCameraUsageDescription</key><string>仅在手动开启的音视频测试中预览 TNT go 摄像头，不保存或上传画面。</string>
