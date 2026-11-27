@@ -33,6 +33,9 @@ final class VirtualInputController {
     private var trackpadEngine = VirtualTrackpadEngine()
     private var keyboardState = VirtualKeyboardState()
     private var activeTouch: ActiveTouch?
+    /// The origin's normal shelf position while a contact temporarily moves it
+    /// under the finger. Restored on release without changing the saved layout.
+    private var trackpadRestingFrame: CGRect?
     private var deleteRepeatTimer: Timer?
     private var trackpadTimer: Timer?
     /// Window order back to front. Kept in sync with the panels actually shown
@@ -45,8 +48,8 @@ final class VirtualInputController {
         let panel: VirtualPanelKind
         let id: UInt8
         /// Last position **inside the panel window**, in the panel's local
-        /// coordinates. Used by the pointer surface (`trackpadEngine.move(to:)`),
-        /// where a local point is the right space and the window does not move.
+        /// coordinates. Used by the pointer surface (`trackpadEngine.move(to:)`).
+        /// The origin moves at touch begin/end, but stays fixed during the stroke.
         var lastPoint: CGPoint
         /// Last position **on screen**, in Quartz global coordinates. Drag and resize
         /// deltas are derived from this, never from `lastPoint`: the window frame
@@ -224,7 +227,12 @@ final class VirtualInputController {
         guard !bounds.isNull, !bounds.isEmpty else { return }
         for window in [trackpadWindow, keyboardWindow].compactMap({ $0 }) {
             if window.kind == .trackpad {
-                window.setFrame(defaultFrame(for: .trackpad))
+                let frame = defaultFrame(for: .trackpad)
+                if activeTouch?.panel == .trackpad {
+                    trackpadRestingFrame = frame
+                } else {
+                    window.setFrame(frame)
+                }
                 continue
             }
             var frame = window.frame
@@ -258,9 +266,16 @@ final class VirtualInputController {
     func beginTouch(id: UInt8, panel: VirtualPanelKind, at point: InputPoint) {
         raise(panel)
         let window = window(for: panel)
-        let local = localPoint(point.cgPoint, in: window)
         switch panel {
         case .trackpad:
+            if let window {
+                trackpadRestingFrame = window.frame
+                let layout = trackpadView?.layout ?? VirtualTrackpadLayout(
+                    bounds: CGRect(origin: .zero, size: window.frame.size)
+                )
+                window.setFrame(layout.frame(centeredAt: point.cgPoint))
+            }
+            let local = localPoint(point.cgPoint, in: window)
             let zone = trackpadView?.layout.zone(at: local) ?? .none
             activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: zone)
             emitTrackpadActions(trackpadEngine.begin(
@@ -270,6 +285,7 @@ final class VirtualInputController {
             ))
             startTrackpadTimer()
         case .keyboard:
+            let local = localPoint(point.cgPoint, in: window)
             let layout = keyboardView?.layout
             if layout?.bottomGripRect.contains(local) == true {
                 activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: .resizeBottom)
@@ -361,6 +377,7 @@ final class VirtualInputController {
         case .trackpad:
             stopTrackpadTimer()
             emitTrackpadActions(trackpadEngine.end(timestamp: ProcessInfo.processInfo.systemUptime))
+            restoreTrackpadOrigin()
         case .keyboard:
             if let key = keyboardView?.pressedKey {
                 releaseKey(key)
@@ -368,6 +385,12 @@ final class VirtualInputController {
             persistKeyboardFrame()
         }
         activeTouch = nil
+    }
+
+    private func restoreTrackpadOrigin() {
+        guard let frame = trackpadRestingFrame else { return }
+        trackpadRestingFrame = nil
+        trackpadWindow?.setFrame(frame)
     }
 
     private func emitTrackpadActions(_ actions: [VirtualPointerAction]) {

@@ -42,6 +42,36 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(layout.zone(at: CGPoint(x: -1, y: 44)), .none)
     }
 
+    func testOriginCanBePickedUpWithinCircularTouchSlop() {
+        let frame = CGRect(origin: CGPoint(x: 900, y: 500), size: VirtualTrackpadLayout.defaultSize)
+        let centre = CGPoint(x: frame.midX, y: frame.midY)
+        let edgeSlop = VirtualTrackpadLayout.touchHitSlop
+
+        XCTAssertTrue(VirtualTrackpadLayout.touchHitAreaContains(
+            CGPoint(x: centre.x + VirtualTrackpadLayout.diameter / 2 + edgeSlop, y: centre.y),
+            frame: frame
+        ))
+        XCTAssertFalse(VirtualTrackpadLayout.touchHitAreaContains(
+            CGPoint(x: centre.x + VirtualTrackpadLayout.diameter / 2 + edgeSlop + 0.01, y: centre.y),
+            frame: frame
+        ))
+        XCTAssertFalse(VirtualTrackpadLayout.touchHitAreaContains(
+            CGPoint(x: centre.x + 70, y: centre.y + 70),
+            frame: frame
+        ), "the expanded hit area must not acquire the corners of a bounding square")
+    }
+
+    func testOriginFrameCanCentreItselfOnTheInitialContact() {
+        let layout = VirtualTrackpadLayout(
+            bounds: CGRect(origin: .zero, size: VirtualTrackpadLayout.defaultSize)
+        )
+        let contact = CGPoint(x: 300, y: 240)
+        let frame = layout.frame(centeredAt: contact)
+
+        XCTAssertEqual(frame.size, VirtualTrackpadLayout.defaultSize)
+        XCTAssertEqual(CGPoint(x: frame.midX, y: frame.midY), contact)
+    }
+
     func testCentreIndicatorFollowsDirectionAndStaysInsideTheRing() {
         let layout = VirtualTrackpadLayout(bounds: CGRect(origin: .zero, size: VirtualTrackpadLayout.defaultSize))
         XCTAssertEqual(layout.indicatorOffset(for: CGSize(width: 8, height: 0)), CGSize(width: 8, height: 0))
@@ -1509,5 +1539,17 @@ final class VirtualPanelTests: XCTestCase {
 
     func testEmptyHitTestingClaimsNothing() {
         XCTAssertNil(VirtualPanelHitTesting(frames: []).panel(at: .zero))
+    }
+
+    func testTrackpadProximityHitDoesNotStealKeyboardOnTop() {
+        let frames = [
+            VirtualPanelFrame(kind: .trackpad, frame: CGRect(x: 100, y: 100, width: 88, height: 88)),
+            VirtualPanelFrame(kind: .keyboard, frame: CGRect(x: 160, y: 144, width: 400, height: 200)),
+        ]
+        let testing = VirtualPanelHitTesting(frames: frames)
+
+        XCTAssertEqual(testing.panel(at: CGPoint(x: 180, y: 180)), .keyboard)
+        XCTAssertEqual(testing.panel(at: CGPoint(x: 60, y: 144)), .trackpad)
+        XCTAssertNil(testing.panel(at: CGPoint(x: 20, y: 144)))
     }
 }

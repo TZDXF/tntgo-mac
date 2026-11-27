@@ -28,6 +28,13 @@ public struct VirtualPanelHitTesting: Sendable {
     }
 
     public func panel(at point: CGPoint) -> VirtualPanelKind? {
-        frames.last { $0.frame.contains(point) }?.kind
+        frames.last { panel in
+            switch panel.kind {
+            case .trackpad:
+                return VirtualTrackpadLayout.touchHitAreaContains(point, frame: panel.frame)
+            case .keyboard:
+                return panel.frame.contains(point)
+            }
+        }?.kind
     }
 }

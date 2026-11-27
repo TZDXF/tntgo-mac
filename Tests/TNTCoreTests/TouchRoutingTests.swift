@@ -89,6 +89,24 @@ final class TouchRoutingTests: XCTestCase {
         XCTAssertEqual(keyboard.decision, .panelBegin(id: 3, panel: .keyboard))
     }
 
+    func testTouchOriginAcceptsAContactJustOutsideTheVisibleRing() {
+        let origin = VirtualPanelFrame(
+            kind: .trackpad,
+            frame: CGRect(x: 968, y: 608, width: 88, height: 88)
+        )
+        // The centre is (1012, 652): this is 24 pt beyond the frame's left
+        // edge, but still inside the origin's circular touch slop.
+        let routed = decide(
+            contacts: [TouchRouting.Contact(id: 2, point: InputPoint(x: 944, y: 652))],
+            panels: [origin],
+            nativeTouchActive: true,
+            touchOriginExclusive: true
+        )
+
+        XCTAssertEqual(routed.decision, .panelBegin(id: 2, panel: .trackpad))
+        XCTAssertEqual(routed.state.owner, .panel(id: 2, panel: .trackpad))
+    }
+
     func testTwoFingerChordWithOriginWinsEvenDuringAnotherTouchGesture() {
         let origin = VirtualPanelFrame(
             kind: .trackpad,

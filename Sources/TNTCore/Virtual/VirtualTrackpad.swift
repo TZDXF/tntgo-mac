@@ -36,6 +36,9 @@ public enum VirtualTrackpadInteraction: Equatable, Sendable {
 /// Every contact starts relative pointer movement from the visible origin.
 public struct VirtualTrackpadLayout: Equatable, Sendable {
     public static let diameter: CGFloat = 88
+    /// Extra distance beyond the visible ring in which a contact can pick up
+    /// the origin. The hit area is circular, rather than a larger square.
+    public static let touchHitSlop: CGFloat = 44
     public static let defaultSize = CGSize(width: diameter, height: diameter)
     public static let minimumSize = defaultSize
 
@@ -51,6 +54,25 @@ public struct VirtualTrackpadLayout: Equatable, Sendable {
 
     public func zone(at point: CGPoint) -> VirtualPanelZone {
         bounds.contains(point) ? .move : .none
+    }
+
+    /// Whether a new contact is close enough to pick up the visible origin.
+    public static func touchHitAreaContains(_ point: CGPoint, frame: CGRect) -> Bool {
+        if frame.contains(point) { return true }
+        let centre = CGPoint(x: frame.midX, y: frame.midY)
+        let radius = min(frame.width, frame.height) / 2 + touchHitSlop
+        return hypot(point.x - centre.x, point.y - centre.y) <= radius
+    }
+
+    /// Frame used while a contact owns the origin: put its centre directly
+    /// under the initial contact so relative movement starts without a jump.
+    public func frame(centeredAt point: CGPoint) -> CGRect {
+        CGRect(
+            x: point.x - bounds.width / 2,
+            y: point.y - bounds.height / 2,
+            width: bounds.width,
+            height: bounds.height
+        )
     }
 
     /// Moves the centre indicator in the finger's direction, clamped inside the
