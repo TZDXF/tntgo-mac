@@ -153,7 +153,7 @@ final class VirtualPanelTests: XCTestCase {
         ], "a triple click completes the sequence instead of leaking click state into the next tap")
     }
 
-    func testDoubleTapMoveHoldsButtonAndDragsForSelection() {
+    func testDoubleTapMoveStartsNormalDragForWindowsAndSelection() {
         var engine = VirtualTrackpadEngine()
         _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
         _ = engine.end(timestamp: 0.1)
@@ -161,7 +161,7 @@ final class VirtualPanelTests: XCTestCase {
 
         XCTAssertEqual(engine.move(to: CGPoint(x: 50, y: 44)), [])
         XCTAssertEqual(engine.move(to: CGPoint(x: 70, y: 60)), [
-            .button(.left, down: true, clickCount: 2),
+            .button(.left, down: true, clickCount: 1),
             .movePointer(delta: CGPoint(x: 20, y: 16)),
         ])
         XCTAssertEqual(engine.interaction, .doubleTapDrag)
@@ -169,7 +169,7 @@ final class VirtualPanelTests: XCTestCase {
             .movePointer(delta: CGPoint(x: 20, y: 0)),
         ])
         XCTAssertEqual(engine.end(timestamp: 0.4), [
-            .button(.left, down: false, clickCount: 2),
+            .button(.left, down: false, clickCount: 1),
         ])
     }
 
@@ -186,6 +186,22 @@ final class VirtualPanelTests: XCTestCase {
             .movePointer(delta: CGPoint(x: 30, y: 20)),
         ])
         XCTAssertEqual(engine.end(timestamp: 0.6), [
+            .button(.left, down: false, clickCount: 1),
+        ])
+    }
+
+    func testSecondContactLongPressAlsoStartsNormalDrag() {
+        var engine = VirtualTrackpadEngine()
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        _ = engine.end(timestamp: 0.1)
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0.2)
+        XCTAssertEqual(engine.tick(timestamp: 0.66), [
+            .button(.left, down: true, clickCount: 1),
+        ])
+        XCTAssertEqual(engine.move(to: CGPoint(x: 74, y: 64)), [
+            .movePointer(delta: CGPoint(x: 30, y: 20)),
+        ])
+        XCTAssertEqual(engine.end(timestamp: 0.8), [
             .button(.left, down: false, clickCount: 1),
         ])
     }
@@ -252,8 +268,8 @@ final class VirtualPanelTests: XCTestCase {
         _ = engine.move(to: CGPoint(x: 90, y: 44))
         XCTAssertEqual(engine.tick(timestamp: 0.8), [])
         XCTAssertEqual(engine.end(timestamp: 0.8), [
-            .button(.left, down: false, clickCount: 2),
-        ], "the second-contact stroke is already a double-tap drag")
+            .button(.left, down: false, clickCount: 1),
+        ], "the second-contact stroke is already a normal drag")
 
         _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 1.0)
         _ = engine.move(to: CGPoint(x: 90, y: 44))

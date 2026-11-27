@@ -89,9 +89,11 @@ public struct VirtualTrackpadLayout: Equatable, Sendable {
 ///
 /// A normal stroke moves the pointer without pressing a button. A quick tap
 /// clicks on release, and a second quick tap emits click state 2. Moving during
-/// the second contact presses the left button with click state 2, giving macOS
-/// a double-click-drag selection. Holding either contact still presses after
-/// `longPressInterval`, so subsequent movement performs a normal drag selection.
+/// the second contact presses the left button to start a drag. Like a native
+/// trackpad's tap-drag, the held button starts a new
+/// single-click drag sequence so WindowServer accepts title-bar movement.
+/// Holding either contact still presses after `longPressInterval`, so subsequent
+/// movement performs the same kind of normal drag.
 /// `tick(timestamp:)` is deliberately independent of touch reports: a motionless
 /// finger must be able to trigger a long press even when the HID device sends no
 /// new frames.
@@ -166,6 +168,10 @@ public struct VirtualTrackpadEngine: Sendable {
             lastTap = nil
             if secondContact {
                 buttonDown = true
+                // Tap-drag is a new drag gesture, not the held half of a
+                // double-click. clickState 2 selects text but WindowServer
+                // does not start a title-bar drag from it.
+                buttonClickCount = 1
                 interaction = .doubleTapDrag
                 actions.append(.button(.left, down: true, clickCount: buttonClickCount))
             }
@@ -183,6 +189,7 @@ public struct VirtualTrackpadEngine: Sendable {
               maximumTravel < Self.movementTolerance,
               timestamp - startTime >= Self.longPressInterval else { return [] }
         buttonDown = true
+        buttonClickCount = 1
         interaction = .longPress
         lastTap = nil
         return [.button(.left, down: true, clickCount: buttonClickCount)]
