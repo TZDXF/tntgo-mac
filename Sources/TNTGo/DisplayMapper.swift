@@ -10,6 +10,7 @@ struct DisplayInfo: Hashable, Identifiable {
     let pixelWidth: Int
     let pixelHeight: Int
     let rotation: Double
+    let supportsMultiTouch: Bool
 
     var description: String {
         "\(name) · \(Int(bounds.width))×\(Int(bounds.height))"
@@ -34,13 +35,24 @@ final class DisplayMapper {
                 ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
             }
             let fallback = id == CGMainDisplayID() ? "主显示器" : "显示器 \(id)"
+            // CGDisplayPixelsWide/High follow the current HiDPI point mode
+            // (TNT go can report 1080×720 here). The display mode's pixel size
+            // remains the panel's native 2160×1440 and matches the digitizer.
+            let mode = CGDisplayCopyDisplayMode(id)
+            let supportsMultiTouch: Bool
+            if #available(macOS 27.0, *) {
+                supportsMultiTouch = screen?.touchCapabilities.contains(.multiTouch) ?? false
+            } else {
+                supportsMultiTouch = false
+            }
             return DisplayInfo(
                 id: id,
                 name: screen?.localizedName ?? fallback,
                 bounds: CGDisplayBounds(id),
-                pixelWidth: CGDisplayPixelsWide(id),
-                pixelHeight: CGDisplayPixelsHigh(id),
-                rotation: CGDisplayRotation(id)
+                pixelWidth: mode?.pixelWidth ?? CGDisplayPixelsWide(id),
+                pixelHeight: mode?.pixelHeight ?? CGDisplayPixelsHigh(id),
+                rotation: CGDisplayRotation(id),
+                supportsMultiTouch: supportsMultiTouch
             )
         }
     }
@@ -50,11 +62,20 @@ final class DisplayMapper {
             return selected
         }
         if displays.count == 1 { return displays[0] }
+        // Identify TNT go by its native panel size before considering the main
+        // display. In particular, do not use the current HiDPI point size here.
         if let exact = displays.first(where: {
             ($0.pixelWidth == 2160 && $0.pixelHeight == 1440) ||
             ($0.pixelWidth == 1440 && $0.pixelHeight == 2160)
         }) {
             return exact
+        }
+        // With other touchscreen devices, prefer the display macOS identifies
+        // as multi-touch rather than blindly sending input to the main display.
+        // Native size comes first because a system may expose this capability
+        // on more than one NSScreen when a touch driver is active.
+        if #available(macOS 27.0, *), let touch = displays.first(where: \.supportsMultiTouch) {
+            return touch
         }
         return displays.first(where: { $0.id == CGMainDisplayID() }) ?? displays.first
     }

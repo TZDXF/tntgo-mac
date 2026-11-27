@@ -50,7 +50,9 @@ final class AutoKeyboardCoordinator {
     /// Reports whether the panel is currently visible, so the trigger knows
     /// whether it owns the shown state.
     var isKeyboardVisible: () -> Bool = { false }
-    /// Keyboard size to place, and the displays to place it among.
+    /// Keyboard size to place. `displayBounds` identifies which display owns
+    /// the focused field; `fallbackDisplay` is the touch target on which the
+    /// panel itself must remain, even when the field is on another display.
     var keyboardSize: () -> CGSize = { VirtualKeyboardLayout.defaultSize }
     var displayBounds: () -> [CGRect] = { [CGDisplayBounds(CGMainDisplayID())] }
     var fallbackDisplay: () -> CGRect = { CGDisplayBounds(CGMainDisplayID()) }
@@ -169,7 +171,9 @@ final class AutoKeyboardCoordinator {
             let placementResult = AutoKeyboardPlacement.solve(
                 fieldFrame: focus.fieldFrame,
                 keyboardSize: keyboardSize(),
-                displayBounds: focus.displayBounds ?? fallbackDisplay()
+                // The panel is driven by the TNT go touchscreen, so it must not
+                // follow a text field onto a different, non-touch display.
+                displayBounds: fallbackDisplay()
             )
             onShow(placementResult.frame)
             placement = placementResult
