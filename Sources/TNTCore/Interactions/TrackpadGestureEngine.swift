@@ -6,6 +6,7 @@ public enum TrackpadAction: Equatable, Sendable {
     case leftUp
     case leftClick
     case leftDoubleClick
+    case leftTripleClick
     case tapDragStarted
     case tapDragEnded
     case rightClick
@@ -51,8 +52,9 @@ public struct TrackpadGestureEngine: Sendable {
     private var suppressTap = false
     private var physicalButtonDown = false
     private var physicalButtonRight = false
-    private var lastTap: (point: InputPoint, time: TimeInterval)?
+    private var lastTap: (point: InputPoint, time: TimeInterval, clickCount: Int)?
     private var tapDragCandidate = false
+    private var tapCandidateClickCount = 1
     private var tapDragging = false
 
     private let doubleTapInterval: TimeInterval = 0.32
@@ -118,8 +120,13 @@ public struct TrackpadGestureEngine: Sendable {
                     switch maximumContacts {
                     case 1:
                         let point = lastCentroid ?? groupCentroid
-                        actions.append(tapDragCandidate ? .leftDoubleClick : .leftClick)
-                        lastTap = (point, now)
+                        let clickCount = tapDragCandidate ? tapCandidateClickCount : 1
+                        switch clickCount {
+                        case 1: actions.append(.leftClick)
+                        case 2: actions.append(.leftDoubleClick)
+                        default: actions.append(.leftTripleClick)
+                        }
+                        lastTap = clickCount >= 3 ? nil : (point, now, clickCount)
                     case 2 where multiMode == .undecided: actions.append(.rightClick)
                     case 3 where !swipeSent: actions.append(.system(.spotlight))
                     case 4 where !swipeSent: actions.append(.system(.notificationCenter))
@@ -143,9 +150,15 @@ public struct TrackpadGestureEngine: Sendable {
             lastCount = 0
             multiMode = .undecided
             suppressTap = physicalButtonDown
-            tapDragCandidate = count == 1 && lastTap.map {
-                now - $0.time <= doubleTapInterval && ($0.point - center).length <= doubleTapDistance
-            } ?? false
+            if count == 1, let lastTap,
+               now - lastTap.time <= doubleTapInterval,
+               (lastTap.point - center).length <= doubleTapDistance {
+                tapDragCandidate = true
+                tapCandidateClickCount = min(lastTap.clickCount + 1, 3)
+            } else {
+                tapDragCandidate = false
+                tapCandidateClickCount = 1
+            }
             // A tap only arms the immediately following contact group.
             lastTap = nil
         }
@@ -276,6 +289,7 @@ public struct TrackpadGestureEngine: Sendable {
         swipeSent = false
         suppressTap = false
         tapDragCandidate = false
+        tapCandidateClickCount = 1
         tapDragging = false
     }
 

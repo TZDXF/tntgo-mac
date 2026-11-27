@@ -190,9 +190,11 @@ struct SettingsView: View {
             SettingsCard("悬浮虚拟面板") {
                 settingsToggle(
                     "虚拟触控板",
-                    detail: "在屏幕上显示可拖拽缩放的触控板，用触屏控制指针",
+                    detail: "在屏幕右下角显示触控原点；开启后屏蔽其他普通触屏操作",
                     isOn: $model.virtualTrackpadVisible
                 )
+                Divider()
+                speedRow("触控原点速度", value: $model.virtualTrackpadSpeed, range: 0.2...3.0)
                 Divider()
                 settingsToggle(
                     "虚拟键盘",
@@ -201,13 +203,13 @@ struct SettingsView: View {
                 )
                 Divider()
                 HStack(alignment: .center, spacing: 16) {
-                    settingsLabel("重置面板位置", detail: "把两个面板恢复为默认大小和位置")
+                    settingsLabel("重置面板位置", detail: "把触控原点和键盘恢复为默认大小和位置")
                     Spacer()
                     Button("重置", systemImage: "arrow.uturn.backward") {
                         model.resetVirtualPanels()
                     }
                 }
-                Text("面板由 TNT go 触屏直接操作：顶部白条拖拽，左边、右边和下边拖动调整大小（左右两侧无视觉手柄但可缩放）；虚拟键盘只支持从底部等比缩放。")
+                Text("触控原点：拖动移动指针，轻点单击，双击再次点住后移动可划选，原地长按后移动也可划选。虚拟键盘可通过顶部白条拖拽，并从底部等比缩放。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineSpacing(2)

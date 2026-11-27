@@ -30,6 +30,7 @@ final class TouchRoutingTests: XCTestCase {
         touchEnabled: Bool = true,
         nativeTouchActive: Bool = false,
         pipelineInProgress: Bool = false,
+        touchOriginExclusive: Bool = false,
         state: TouchRouting.State = .idle
     ) -> (decision: TouchRouting.Decision, state: TouchRouting.State) {
         TouchRouting.decide(
@@ -38,8 +39,78 @@ final class TouchRoutingTests: XCTestCase {
             touchEnabled: touchEnabled,
             nativeTouchActive: nativeTouchActive,
             pipelineInProgress: pipelineInProgress,
+            touchOriginExclusive: touchOriginExclusive,
             state: state
         )
+    }
+
+    // MARK: - Touch-origin exclusivity
+
+    func testTouchOriginBlocksOrdinaryCompatAndNativeTouches() {
+        let outside = TouchRouting.Contact(id: 1, point: InputPoint(x: 500, y: 300))
+        for native in [false, true] {
+            let routed = decide(
+                contacts: [outside],
+                nativeTouchActive: native,
+                touchOriginExclusive: true
+            )
+            XCTAssertEqual(routed.decision, .ignored, "nativeTouchActive=\(native)")
+            XCTAssertEqual(routed.state, .idle)
+        }
+    }
+
+    func testTouchOriginStillAllowsVirtualPanelsAndOwnedContacts() {
+        let origin = VirtualPanelFrame(
+            kind: .trackpad,
+            frame: CGRect(x: 968, y: 608, width: 88, height: 88)
+        )
+        let began = decide(
+            contacts: [TouchRouting.Contact(id: 2, point: InputPoint(x: 1010, y: 650))],
+            panels: [origin, autoKeyboard],
+            nativeTouchActive: true,
+            touchOriginExclusive: true
+        )
+        XCTAssertEqual(began.decision, .panelBegin(id: 2, panel: .trackpad))
+
+        let continued = decide(
+            contacts: [TouchRouting.Contact(id: 2, point: InputPoint(x: 500, y: 300))],
+            panels: [origin, autoKeyboard],
+            nativeTouchActive: true,
+            touchOriginExclusive: true,
+            state: began.state
+        )
+        XCTAssertEqual(continued.decision, .panelContinue(id: 2))
+
+        let keyboard = decide(
+            contacts: [TouchRouting.Contact(id: 3, point: bottomRowPoint)],
+            panels: [origin, autoKeyboard],
+            touchOriginExclusive: true
+        )
+        XCTAssertEqual(keyboard.decision, .panelBegin(id: 3, panel: .keyboard))
+    }
+
+    func testTwoFingerChordWithOriginWinsEvenDuringAnotherTouchGesture() {
+        let origin = VirtualPanelFrame(
+            kind: .trackpad,
+            frame: CGRect(x: 944, y: 544, width: 88, height: 88)
+        )
+        let routed = decide(
+            contacts: [
+                TouchRouting.Contact(id: 1, point: InputPoint(x: 300, y: 200)),
+                TouchRouting.Contact(id: 2, point: InputPoint(x: 988, y: 588)),
+            ],
+            panels: [origin, autoKeyboard],
+            pipelineInProgress: true,
+            touchOriginExclusive: true
+        )
+        XCTAssertEqual(routed.decision, .panelBegin(id: 2, panel: .trackpad))
+        XCTAssertEqual(routed.state.owner, .panel(id: 2, panel: .trackpad))
+    }
+
+    func testDisablingTouchOriginRestoresNormalTouchRouting() {
+        let contact = TouchRouting.Contact(id: 4, point: InputPoint(x: 500, y: 300))
+        XCTAssertEqual(decide(contacts: [contact], touchOriginExclusive: true).decision, .ignored)
+        XCTAssertEqual(decide(contacts: [contact], touchOriginExclusive: false).decision, .pipeline)
     }
 
     // MARK: - Panel ownership ahead of the native driver

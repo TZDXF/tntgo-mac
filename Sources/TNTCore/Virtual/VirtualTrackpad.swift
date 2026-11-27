@@ -1,8 +1,9 @@
 import CoreGraphics
 import Foundation
 
-/// Regions of the on-screen virtual trackpad. Rectangles and points use the
-/// view's flipped local coordinates, which match Quartz orientation (y down).
+/// Regions used by the floating virtual panels. The keyboard still has a drag
+/// handle and resize grip; the virtual trackpad now consists only of `.move`.
+/// Rectangles and points use flipped local coordinates (y down).
 public enum VirtualPanelZone: Equatable, Sendable {
     case handle
     case move
@@ -21,23 +22,22 @@ public enum VirtualPointerButton: Equatable, Sendable {
 
 public enum VirtualPointerAction: Equatable, Sendable {
     case movePointer(delta: CGPoint)
-    case button(VirtualPointerButton, down: Bool)
+    case button(VirtualPointerButton, down: Bool, clickCount: Int)
 }
 
-/// Geometry for the virtual trackpad: a drag handle on top, a pointer surface
-/// in the middle, a left/right button row at the bottom, and resize grips on
-/// the left, right and bottom edges only.
-///
-/// The default is 2.25× the area of the previous 320×240 panel, because the
-/// pointer surface is the part a finger actually aims at. The left/right
-/// resize grips are invisible but still resize: only the bottom strip is
-/// drawn as a resize hint.
+public enum VirtualTrackpadInteraction: Equatable, Sendable {
+    case idle
+    case touching
+    case longPress
+    case doubleTapDrag
+}
+
+/// A compact touch origin rather than a miniature absolute-position trackpad.
+/// Every contact starts relative pointer movement from the visible origin.
 public struct VirtualTrackpadLayout: Equatable, Sendable {
-    public static let minimumSize = CGSize(width: 288, height: 216)
-    public static let defaultSize = CGSize(width: 480, height: 360)
-    public static let handleHeight: CGFloat = 26
-    public static let buttonRowHeight: CGFloat = 52
-    public static let resizeGrip: CGFloat = 10
+    public static let diameter: CGFloat = 88
+    public static let defaultSize = CGSize(width: diameter, height: diameter)
+    public static let minimumSize = defaultSize
 
     public let bounds: CGRect
 
@@ -45,118 +45,183 @@ public struct VirtualTrackpadLayout: Equatable, Sendable {
         self.bounds = bounds
     }
 
-    public var handleRect: CGRect {
-        let height = min(Self.handleHeight, bounds.height * 0.24)
-        return CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: height)
+    public var origin: CGPoint {
+        CGPoint(x: bounds.midX, y: bounds.midY)
     }
 
-    /// Drag handle drawn inside the handle strip, inset from the window edges.
-    public var handleIndicatorRect: CGRect {
-        let handle = handleRect
-        let height = min(6, handle.height * 0.28)
-        let width = handle.width * 0.6
-        return CGRect(
-            x: handle.midX - width / 2,
-            y: handle.midY - height / 2,
-            width: width,
-            height: height
-        )
-    }
-
-    /// Button row sits above the bottom resize grip so the two never overlap.
-    public var buttonRowRect: CGRect {
-        let height = min(Self.buttonRowHeight, max(0, bounds.height * 0.32))
-        let maxY = bounds.maxY - min(Self.resizeGrip, bounds.height * 0.08)
-        return CGRect(x: bounds.minX, y: maxY - height, width: bounds.width, height: height)
-    }
-
-    public var leftButtonRect: CGRect {
-        buttonRect(half: 0)
-    }
-
-    public var rightButtonRect: CGRect {
-        buttonRect(half: 1)
-    }
-
-    public var moveRect: CGRect {
-        let top = handleRect.maxY
-        let bottom = buttonRowRect.minY
-        return CGRect(x: bounds.minX, y: top, width: bounds.width, height: max(0, bottom - top))
-    }
-
-    public var bottomGripRect: CGRect {
-        CGRect(
-            x: bounds.minX,
-            y: bounds.maxY - Self.resizeGrip,
-            width: bounds.width,
-            height: Self.resizeGrip
-        )
-    }
-
-    /// Hit test in flipped local coordinates.
     public func zone(at point: CGPoint) -> VirtualPanelZone {
-        guard bounds.contains(point) else { return .none }
-        if handleRect.contains(point) { return .handle }
-        if point.y >= bounds.maxY - Self.resizeGrip { return .resizeBottom }
-        if point.x <= bounds.minX + Self.resizeGrip, point.y > handleRect.maxY { return .resizeLeft }
-        if point.x >= bounds.maxX - Self.resizeGrip, point.y > handleRect.maxY { return .resizeRight }
-        if leftButtonRect.contains(point) { return .leftButton }
-        if rightButtonRect.contains(point) { return .rightButton }
-        return .move
+        bounds.contains(point) ? .move : .none
     }
 
-    private func buttonRect(half: Int) -> CGRect {
-        let row = buttonRowRect
-        let inset = min(Self.resizeGrip, row.width / 4)
-        let spacing: CGFloat = 8
-        let width = max(0, (row.width - inset * 2 - spacing) / 2)
-        let x = row.minX + inset + (width + spacing) * CGFloat(half)
-        return CGRect(x: x, y: row.minY, width: width, height: row.height)
+    /// Moves the centre indicator in the finger's direction, clamped inside the
+    /// ring. Distances below the cap map one-to-one so small strokes are visible.
+    public func indicatorOffset(for contactOffset: CGSize, maximumTravel: CGFloat = 22) -> CGSize {
+        let distance = hypot(contactOffset.width, contactOffset.height)
+        guard distance > 0, maximumTravel > 0 else { return .zero }
+        let scale = min(distance, maximumTravel) / distance
+        return CGSize(width: contactOffset.width * scale, height: contactOffset.height * scale)
     }
 }
 
-/// Single-contact state machine for the pointer surface. The handle and resize
-/// grips produce no pointer actions; the owning view moves or resizes the
-/// panel for those zones.
+/// Relative-pointer and click recognizer for the on-screen touch origin.
+///
+/// A normal stroke moves the pointer without pressing a button. A quick tap
+/// clicks on release, and a second quick tap emits click state 2. Moving during
+/// the second contact presses the left button with click state 2, giving macOS
+/// a double-click-drag selection. Holding either contact still presses after
+/// `longPressInterval`, so subsequent movement performs a normal drag selection.
+/// `tick(timestamp:)` is deliberately independent of touch reports: a motionless
+/// finger must be able to trigger a long press even when the HID device sends no
+/// new frames.
 public struct VirtualTrackpadEngine: Sendable {
+    public static let doubleTapInterval: TimeInterval = 0.32
+    public static let longPressInterval: TimeInterval = 0.45
+    public static let movementTolerance: CGFloat = 10
+
     private var zone: VirtualPanelZone = .none
+    private var startPoint: CGPoint = .zero
     private var lastPoint: CGPoint = .zero
+    private var startTime: TimeInterval = 0
+    private var maximumTravel: CGFloat = 0
+    private var secondContact = false
+    private var buttonDown = false
+    private var buttonClickCount = 1
+    private var secondaryContactDown = false
+    private var rightClickTriggered = false
+    private var lastTap: (point: CGPoint, time: TimeInterval, clickCount: Int)?
+
+    public private(set) var interaction: VirtualTrackpadInteraction = .idle
 
     public init() {}
 
     public var activeZone: VirtualPanelZone { zone }
+    public var contactOffset: CGSize {
+        guard zone == .move else { return .zero }
+        return CGSize(width: lastPoint.x - startPoint.x, height: lastPoint.y - startPoint.y)
+    }
 
-    public mutating func begin(zone: VirtualPanelZone, at point: CGPoint) -> [VirtualPointerAction] {
+    public mutating func begin(
+        zone: VirtualPanelZone,
+        at point: CGPoint,
+        timestamp: TimeInterval
+    ) -> [VirtualPointerAction] {
         self.zone = zone
+        startPoint = point
         lastPoint = point
-        switch zone {
-        case .leftButton: return [.button(.left, down: true)]
-        case .rightButton: return [.button(.right, down: true)]
-        default: return []
+        startTime = timestamp
+        maximumTravel = 0
+        buttonDown = false
+        buttonClickCount = 1
+        secondContact = false
+        secondaryContactDown = false
+        rightClickTriggered = false
+        interaction = zone == .move ? .touching : .idle
+
+        guard zone == .move else {
+            lastTap = nil
+            return []
         }
+        if let lastTap,
+           timestamp - lastTap.time <= Self.doubleTapInterval,
+           hypot(point.x - lastTap.point.x, point.y - lastTap.point.y) <= Self.movementTolerance * 3 {
+            secondContact = true
+            buttonClickCount = min(lastTap.clickCount + 1, 3)
+        }
+        return []
     }
 
     public mutating func move(to point: CGPoint) -> [VirtualPointerAction] {
+        guard zone == .move else { return [] }
         let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
         lastPoint = point
-        switch zone {
-        case .move, .leftButton, .rightButton:
-            // Pressing a button zone keeps the pointer draggable while held,
-            // matching a physical trackpad's press-and-drag.
-            return delta == .zero ? [] : [.movePointer(delta: delta)]
-        case .handle, .resizeLeft, .resizeRight, .resizeBottom, .none:
-            return []
+        maximumTravel = max(
+            maximumTravel,
+            hypot(point.x - startPoint.x, point.y - startPoint.y)
+        )
+
+        var actions: [VirtualPointerAction] = []
+        if !buttonDown, maximumTravel >= Self.movementTolerance {
+            lastTap = nil
+            if secondContact {
+                buttonDown = true
+                interaction = .doubleTapDrag
+                actions.append(.button(.left, down: true, clickCount: buttonClickCount))
+            }
         }
+        if delta != .zero, buttonDown || maximumTravel >= Self.movementTolerance {
+            actions.append(.movePointer(delta: delta))
+        }
+        return actions
     }
 
-    public mutating func end() -> [VirtualPointerAction] {
-        let ended = zone
-        zone = .none
-        switch ended {
-        case .leftButton: return [.button(.left, down: false)]
-        case .rightButton: return [.button(.right, down: false)]
-        default: return []
+    public mutating func tick(timestamp: TimeInterval) -> [VirtualPointerAction] {
+        guard zone == .move,
+              !buttonDown,
+              !rightClickTriggered,
+              maximumTravel < Self.movementTolerance,
+              timestamp - startTime >= Self.longPressInterval else { return [] }
+        buttonDown = true
+        interaction = .longPress
+        lastTap = nil
+        return [.button(.left, down: true, clickCount: buttonClickCount)]
+    }
+
+    /// A second physical contact anywhere on the touchscreen is the virtual
+    /// equivalent of a two-finger trackpad click. The primary finger may keep
+    /// moving; a later tap re-arms after `secondaryTouchEnded()`.
+    public mutating func secondaryTouch() -> [VirtualPointerAction] {
+        guard zone == .move, !secondaryContactDown else { return [] }
+        secondaryContactDown = true
+        rightClickTriggered = true
+        lastTap = nil
+        secondContact = false
+        interaction = .touching
+
+        var actions: [VirtualPointerAction] = []
+        if buttonDown {
+            actions.append(.button(.left, down: false, clickCount: buttonClickCount))
+            buttonDown = false
         }
+        buttonClickCount = 1
+        actions.append(.button(.right, down: true, clickCount: 1))
+        actions.append(.button(.right, down: false, clickCount: 1))
+        return actions
+    }
+
+    public mutating func secondaryTouchEnded() {
+        secondaryContactDown = false
+    }
+
+    public mutating func end(timestamp: TimeInterval) -> [VirtualPointerAction] {
+        guard zone != .none else { return [] }
+        defer {
+            zone = .none
+            interaction = .idle
+            buttonDown = false
+            secondContact = false
+            secondaryContactDown = false
+            rightClickTriggered = false
+        }
+
+        if rightClickTriggered { return [] }
+        if buttonDown {
+            return [.button(.left, down: false, clickCount: buttonClickCount)]
+        }
+        guard zone == .move, maximumTravel < Self.movementTolerance else {
+            lastTap = nil
+            return []
+        }
+
+        let clickCount = secondContact ? buttonClickCount : 1
+        if clickCount >= 3 {
+            lastTap = nil
+        } else {
+            lastTap = (lastPoint, timestamp, clickCount)
+        }
+        return [
+            .button(.left, down: true, clickCount: clickCount),
+            .button(.left, down: false, clickCount: clickCount),
+        ]
     }
 
     public mutating func reset() {

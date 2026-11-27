@@ -1,12 +1,20 @@
 import AppKit
 import TNTCore
 
-/// Draws the virtual trackpad: drag handle on top, pointer surface, then the
-/// left/right button row. All geometry comes from `VirtualTrackpadLayout`, so
-/// what is drawn and what is hit tested cannot drift apart.
-final class VirtualTrackpadView: NSView {
-    var pressedZone: VirtualPanelZone = .none {
-        didSet { if pressedZone != oldValue { needsDisplay = true } }
+/// The virtual trackpad is one compact origin. Its ring brightens on contact;
+/// a filled accent ring shows that a long press or double-tap drag is holding
+/// the left mouse button.
+final class VirtualTrackpadView: VirtualPanelTouchBlockingView {
+    var interaction: VirtualTrackpadInteraction = .idle {
+        didSet {
+            if interaction != oldValue { needsDisplay = true }
+        }
+    }
+
+    var contactOffset: CGSize = .zero {
+        didSet {
+            if contactOffset != oldValue { needsDisplay = true }
+        }
     }
 
     override var isFlipped: Bool { true }
@@ -17,45 +25,36 @@ final class VirtualTrackpadView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let layout = self.layout
-        VirtualPanelDrawing.fillPanel(in: bounds)
-        VirtualPanelDrawing.drawHandle(layout.handleIndicatorRect)
+        let ringRect = bounds.insetBy(dx: 5, dy: 5)
+        let ring = NSBezierPath(ovalIn: ringRect)
+        let holding = interaction == .longPress || interaction == .doubleTapDrag
+        let touching = interaction != .idle
 
-        NSColor.virtualSurface.setFill()
-        let surface = NSBezierPath(roundedRect: layout.moveRect.insetBy(dx: 8, dy: 6), xRadius: 14, yRadius: 14)
-        surface.fill()
+        NSColor(srgbRed: 0.11, green: 0.12, blue: 0.14, alpha: touching ? 0.9 : 0.68).setFill()
+        ring.fill()
 
-        // The two button halves are told apart by fill only: a neutral left
-        // zone and a warmer right zone, each with a stronger press state. No
-        // "左键"/"右键" text, so the whole strip stays a tappable surface.
-        buttonFill(for: .left, pressed: pressedZone == .leftButton).setFill()
-        NSBezierPath(roundedRect: layout.leftButtonRect, xRadius: 10, yRadius: 10).fill()
-
-        buttonFill(for: .right, pressed: pressedZone == .rightButton).setFill()
-        NSBezierPath(roundedRect: layout.rightButtonRect, xRadius: 10, yRadius: 10).fill()
-
-        // Only the bottom strip is drawn as a resize hint. The left and right
-        // grips still resize but stay invisible, so the surface reads as one
-        // uninterrupted panel.
-        NSColor.virtualPanelHandle.setFill()
-        NSBezierPath(
-            roundedRect: CGRect(
-                x: layout.bottomGripRect.midX - 26,
-                y: layout.bottomGripRect.midY - 1.5,
-                width: 52,
-                height: 3
-            ),
-            xRadius: 1.5,
-            yRadius: 1.5
-        ).fill()
-    }
-
-    private func buttonFill(for button: VirtualPointerButton, pressed: Bool) -> NSColor {
-        switch (button, pressed) {
-        case (.left, false): return .virtualButtonFill
-        case (.left, true): return .virtualButtonPressedFill
-        case (.right, false): return .virtualButtonSecondaryFill
-        case (.right, true): return .virtualButtonSecondaryPressedFill
+        if holding {
+            NSColor.controlAccentColor.withAlphaComponent(0.9).setStroke()
+            ring.lineWidth = 4
+        } else {
+            NSColor(white: 1, alpha: touching ? 0.85 : 0.42).setStroke()
+            ring.lineWidth = touching ? 3 : 2
         }
+        ring.stroke()
+
+        let dotDiameter: CGFloat = holding ? 18 : (touching ? 14 : 10)
+        let indicatorOffset = layout.indicatorOffset(for: contactOffset)
+        let dotRect = CGRect(
+            x: bounds.midX + indicatorOffset.width - dotDiameter / 2,
+            y: bounds.midY + indicatorOffset.height - dotDiameter / 2,
+            width: dotDiameter,
+            height: dotDiameter
+        )
+        if holding {
+            NSColor.controlAccentColor.setFill()
+        } else {
+            NSColor(white: 1, alpha: touching ? 1 : 0.82).setFill()
+        }
+        NSBezierPath(ovalIn: dotRect).fill()
     }
 }

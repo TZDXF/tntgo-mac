@@ -54,9 +54,8 @@ public enum TouchRouting {
     /// native side effect (edge gesture, pointer visibility) — that is the whole
     /// point of the enum.
     public enum Decision: Equatable, Sendable {
-        /// Touch processing is off: drop the report entirely. Checked before the
-        /// native branch, so an active native driver cannot still reveal the Dock
-        /// while the user has "启用触屏" turned off.
+        /// Touch processing is off, or the touch origin has exclusive use of
+        /// the screen: drop the report before either normal touch pipeline.
         case ignored
         /// The owning contact is still down: drive the panel with it.
         case panelContinue(id: UInt8)
@@ -82,6 +81,7 @@ public enum TouchRouting {
         touchEnabled: Bool,
         nativeTouchActive: Bool,
         pipelineInProgress: Bool,
+        touchOriginExclusive: Bool = false,
         state: State
     ) -> (decision: Decision, state: State) {
         var state = state
@@ -109,7 +109,15 @@ public enum TouchRouting {
             return (.panelRelease(id: owner), state)
         }
 
-        // 3. A fresh contact on a visible panel takes ownership, ahead of the
+        // 3. A two-finger chord including the touch origin always belongs to the
+        //    origin, even if the other finger started a compat gesture first.
+        //    The caller releases that gesture and turns the chord into right-click.
+        if contacts.count > 1, let hit = firstTrackpadHit(contacts: contacts, panels: panels) {
+            state.owner = .panel(id: hit.id, panel: .trackpad)
+            return (.panelBegin(id: hit.id, panel: .trackpad), state)
+        }
+
+        // 4. A fresh contact on a visible panel takes ownership, ahead of the
         //    native driver. An in-flight compat gesture keeps its contacts
         //    (`pipelineInProgress`): hijacking a pan that already started would
         //    drop its touches mid-gesture. Extra contacts in the same frame are
@@ -120,12 +128,21 @@ public enum TouchRouting {
             return (.panelBegin(id: hit.contact.id, panel: hit.panel), state)
         }
 
-        // 4. No panel contact: the native driver owns the report.
+        // 5. The touch origin is a mouse mode, not an overlay on top of direct
+        //    touch. While it is visible, contacts outside every virtual panel
+        //    must not click/drag the app underneath or trigger native gestures.
+        //    Panel contacts were handled above, so the virtual keyboard remains
+        //    usable without reopening a path for ordinary screen touches.
+        if touchOriginExclusive {
+            return (.ignored, state)
+        }
+
+        // 6. No panel contact: the native driver owns the report.
         if nativeTouchActive {
             return (.native, state)
         }
 
-        // 5. Compat-mode suppression, only when no panel contact is involved.
+        // 7. Compat-mode suppression, only when no panel contact is involved.
         if state.suppressedUntilRelease {
             if contacts.isEmpty {
                 state.suppressedUntilRelease = false
@@ -149,6 +166,17 @@ public enum TouchRouting {
             if let panel = hitTesting.panel(at: contact.point.cgPoint) {
                 return (contact, panel)
             }
+        }
+        return nil
+    }
+
+    private static func firstTrackpadHit(
+        contacts: [Contact],
+        panels: [VirtualPanelFrame]
+    ) -> Contact? {
+        let hitTesting = VirtualPanelHitTesting(frames: panels)
+        for contact in contacts where hitTesting.panel(at: contact.point.cgPoint) == .trackpad {
+            return contact
         }
         return nil
     }

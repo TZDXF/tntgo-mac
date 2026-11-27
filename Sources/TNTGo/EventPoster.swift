@@ -6,6 +6,7 @@ import TNTCore
 
 final class EventPoster {
     var pointerSpeed = 1.0
+    var virtualTrackpadSpeed = 1.0
     var scrollSpeed = 1.0
     var reverseScroll = false
     var touchReverseScroll = false
@@ -226,6 +227,8 @@ final class EventPoster {
             if tapToClick { postClick(right: false, at: cursorLocation()) }
         case .leftDoubleClick:
             if tapToClick { postClick(right: false, at: cursorLocation(), clickCount: 2) }
+        case .leftTripleClick:
+            if tapToClick { postClick(right: false, at: cursorLocation(), clickCount: 3) }
         case .tapDragStarted:
             if tapToClick { postLeft(down: true, at: cursorLocation(), owner: .trackpad) }
         case .tapDragEnded:
@@ -289,11 +292,11 @@ final class EventPoster {
         switch action {
         case .movePointer(let delta):
             cancelMomentum()
-            postRelativeMove(delta: InputPoint(delta), gain: 0.9 * pointerSpeed)
-        case .button(let button, let down):
+            postRelativeMove(delta: InputPoint(delta), gain: 1.8 * virtualTrackpadSpeed)
+        case .button(let button, let down, let clickCount):
             if down { cancelMomentum() }
             if button == .left {
-                postLeft(down: down, at: cursorLocation(), owner: .virtual)
+                postLeft(down: down, at: cursorLocation(), owner: .virtual, clickCount: clickCount)
             } else {
                 if down {
                     rightButtonDown = true
@@ -306,7 +309,8 @@ final class EventPoster {
                 postMouse(
                     type: down ? .rightMouseDown : .rightMouseUp,
                     button: .right,
-                    at: cursorLocation()
+                    at: cursorLocation(),
+                    clickCount: clickCount
                 )
             }
         }
@@ -491,18 +495,18 @@ final class EventPoster {
         event.post(tap: .cghidEventTap)
     }
 
-    private func postLeft(down: Bool, at point: InputPoint, owner: ButtonOwner) {
+    private func postLeft(down: Bool, at point: InputPoint, owner: ButtonOwner, clickCount: Int = 1) {
         if down {
             if let previous = leftButtonOwner {
                 guard previous != owner else { return }
                 postMouse(type: .leftMouseUp, button: .left, at: point)
             }
             leftButtonOwner = owner
-            postMouse(type: .leftMouseDown, button: .left, at: point)
+            postMouse(type: .leftMouseDown, button: .left, at: point, clickCount: clickCount)
         } else {
             guard leftButtonOwner == owner else { return }
             leftButtonOwner = nil
-            postMouse(type: .leftMouseUp, button: .left, at: point)
+            postMouse(type: .leftMouseUp, button: .left, at: point, clickCount: clickCount)
         }
     }
 

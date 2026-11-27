@@ -2,7 +2,7 @@ import AppKit
 import TNTCore
 
 /// Draws the on-screen keyboard from `VirtualKeyboardLayout`.
-final class VirtualKeyboardView: NSView {
+final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
     var mode: VirtualKeyboardMode = .letters {
         didSet { if mode != oldValue { needsDisplay = true } }
     }

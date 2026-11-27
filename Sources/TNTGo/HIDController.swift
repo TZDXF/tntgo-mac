@@ -19,6 +19,7 @@ final class HIDController {
         let capacity: Int
         var isOpen = false
         var isKeyboardExclusive = false
+        var isTouchScreenExclusive = false
 
         init(device: IOHIDDevice, kind: InterfaceKind) {
             self.device = device
@@ -46,6 +47,16 @@ final class HIDController {
         didSet {
             guard keyboardEventPostingGranted != oldValue else { return }
             reconfigureKeyboardCapture()
+        }
+    }
+
+    /// Floating panels must stop the WindowServer from receiving the same HID
+    /// contacts. Dropping events in `AppModel` is not sufficient: a nonexclusive
+    /// IOHIDDevice still delivers them to macOS's own digitizer pipeline.
+    var touchScreenExclusive = false {
+        didSet {
+            guard touchScreenExclusive != oldValue else { return }
+            reconfigureTouchScreenCapture()
         }
     }
 
@@ -141,15 +152,21 @@ final class HIDController {
     private func open(_ peer: Peer) {
         guard !peer.isOpen else { return }
         peer.isKeyboardExclusive = false
+        peer.isTouchScreenExclusive = false
         var status = kIOReturnError
         var seizeStatus = kIOReturnSuccess
         if peer.kind == .touchpad && keyboardEventPostingGranted {
             status = IOHIDDeviceOpen(peer.device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
             seizeStatus = status
             peer.isKeyboardExclusive = status == kIOReturnSuccess
+        } else if peer.kind == .touchScreen && touchScreenExclusive {
+            status = IOHIDDeviceOpen(peer.device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
+            seizeStatus = status
+            peer.isTouchScreenExclusive = status == kIOReturnSuccess
         }
-        // Seizing is optional. If another client or a system policy rejects it,
-        // preserve the existing touchpad and native keyboard behavior.
+        // Seizing is optional for the keyboard. For a visible floating panel,
+        // the nonexclusive fallback keeps the panel usable but macOS may still
+        // deliver direct touches underneath it; surface that degraded state.
         if status != kIOReturnSuccess {
             status = IOHIDDeviceOpen(peer.device, IOOptionBits(kIOHIDOptionsTypeNone))
         }
@@ -167,6 +184,15 @@ final class HIDController {
             } else {
                 let code = UInt32(bitPattern: seizeStatus)
                 os_log("TNT go keyboard capture unavailable: 0x%x; using non-exclusive shortcut fallback", code)
+            }
+        }
+        if peer.kind == .touchScreen && touchScreenExclusive {
+            if peer.isTouchScreenExclusive {
+                os_log("TNT go touchscreen exclusive capture enabled for virtual panels")
+            } else {
+                let code = UInt32(bitPattern: seizeStatus)
+                os_log("TNT go touchscreen capture unavailable: 0x%x; virtual panels may pass through", code)
+                onError("无法独占触屏接口（0x\(String(code, radix: 16))），虚拟面板可能出现触控穿透。请检查输入监控权限后重试。")
             }
         }
 
@@ -193,6 +219,7 @@ final class HIDController {
         IOHIDDeviceClose(peer.device, IOOptionBits(kIOHIDOptionsTypeNone))
         peer.isOpen = false
         peer.isKeyboardExclusive = false
+        peer.isTouchScreenExclusive = false
         if hadKeyboard { onKeyboardReset() }
     }
 
@@ -204,6 +231,14 @@ final class HIDController {
         for peer in peers.values where peer.kind == .touchpad {
             let shouldCapture = keyboardEventPostingGranted
             guard peer.isOpen, peer.isKeyboardExclusive != shouldCapture else { continue }
+            close(peer)
+            open(peer)
+        }
+        onChange()
+    }
+
+    private func reconfigureTouchScreenCapture() {
+        for peer in peers.values where peer.kind == .touchScreen {
             close(peer)
             open(peer)
         }

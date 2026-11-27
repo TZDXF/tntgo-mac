@@ -134,6 +134,26 @@ final class InteractionTests: XCTestCase {
         )
     }
 
+    func testTrackpadTripleTapEmitsTripleClickThenStartsANewSequence() {
+        var engine = TrackpadGestureEngine()
+        let expected: [TrackpadAction] = [.leftClick, .leftDoubleClick, .leftTripleClick]
+        for (index, action) in expected.enumerated() {
+            let start = Double(index) * 0.2
+            _ = engine.process(report: makePad(id: 0, x: 100, y: 100), timestamp: start)
+            XCTAssertEqual(
+                engine.process(report: makePad(id: 0, x: 100, y: 100, tip: false, count: 0), timestamp: start + 0.1),
+                [action],
+                "tap \(index + 1)"
+            )
+        }
+
+        _ = engine.process(report: makePad(id: 0, x: 100, y: 100), timestamp: 0.7)
+        XCTAssertEqual(
+            engine.process(report: makePad(id: 0, x: 100, y: 100, tip: false, count: 0), timestamp: 0.8),
+            [.leftClick]
+        )
+    }
+
     func testTrackpadExpiredOrDistantSecondTapDoesNotStartDrag() {
         for secondTouch in [(time: 0.5, point: InputPoint(x: 100, y: 100)), (time: 0.2, point: InputPoint(x: 300, y: 100))] {
             var engine = TrackpadGestureEngine()

@@ -27,111 +27,208 @@ final class VirtualPanelTests: XCTestCase {
         )
     }
 
-    // MARK: - Trackpad zones
+    // MARK: - Trackpad origin and gestures
 
-    private var defaultTrackpadBounds: CGRect {
-        CGRect(origin: .zero, size: VirtualTrackpadLayout.defaultSize)
+    private let trackpadOrigin = CGPoint(x: 44, y: 44)
+
+    func testTrackpadIsACompactOriginWithOnlyAMoveZone() {
+        let size = VirtualTrackpadLayout.defaultSize
+        XCTAssertEqual(size.width, size.height)
+        XCTAssertEqual(size, VirtualTrackpadLayout.minimumSize)
+        let layout = VirtualTrackpadLayout(bounds: CGRect(origin: .zero, size: size))
+        XCTAssertEqual(layout.origin, trackpadOrigin)
+        XCTAssertEqual(layout.zone(at: layout.origin), .move)
+        XCTAssertEqual(layout.zone(at: CGPoint(x: 1, y: 1)), .move)
+        XCTAssertEqual(layout.zone(at: CGPoint(x: -1, y: 44)), .none)
     }
 
-    func testTrackpadDefaultSizeIsEnlargedOverPreviousPanel() {
-        let previous = CGSize(width: 320, height: 240)
-        let now = VirtualTrackpadLayout.defaultSize
-        let growth = (now.width * now.height) / (previous.width * previous.height)
-        XCTAssertGreaterThanOrEqual(growth, 1.8, "the pointer surface must be clearly larger")
-        XCTAssertGreaterThan(VirtualTrackpadLayout.minimumSize.height, 140)
-        XCTAssertGreaterThan(VirtualTrackpadLayout.minimumSize.width, 200)
-        // The old default still resizes and hits as a usable panel, but it is
-        // below the new minimum: the panel now starts bigger and stays bigger.
-        XCTAssertGreaterThanOrEqual(VirtualTrackpadLayout.minimumSize.width, 250)
+    func testCentreIndicatorFollowsDirectionAndStaysInsideTheRing() {
+        let layout = VirtualTrackpadLayout(bounds: CGRect(origin: .zero, size: VirtualTrackpadLayout.defaultSize))
+        XCTAssertEqual(layout.indicatorOffset(for: CGSize(width: 8, height: 0)), CGSize(width: 8, height: 0))
+        XCTAssertEqual(layout.indicatorOffset(for: CGSize(width: 0, height: -8)), CGSize(width: 0, height: -8))
+
+        let diagonal = layout.indicatorOffset(for: CGSize(width: 100, height: 100))
+        XCTAssertEqual(diagonal.width, diagonal.height, accuracy: 0.001)
+        XCTAssertEqual(hypot(diagonal.width, diagonal.height), 22, accuracy: 0.001)
+        XCTAssertGreaterThan(diagonal.width, 0)
+        XCTAssertGreaterThan(diagonal.height, 0)
+        XCTAssertEqual(layout.indicatorOffset(for: .zero), .zero)
     }
 
-    func testTrackpadZonesCoverHandleSurfaceButtonsAndGrips() {
-        let layout = VirtualTrackpadLayout(bounds: defaultTrackpadBounds)
-        let width = layout.bounds.width
-        let height = layout.bounds.height
-
-        XCTAssertEqual(layout.zone(at: CGPoint(x: width / 2, y: 13)), .handle)
-        XCTAssertEqual(layout.zone(at: CGPoint(x: width / 2, y: height / 2)), .move)
-        XCTAssertEqual(layout.zone(at: CGPoint(x: layout.leftButtonRect.midX, y: layout.leftButtonRect.midY)), .leftButton)
-        XCTAssertEqual(layout.zone(at: CGPoint(x: layout.rightButtonRect.midX, y: layout.rightButtonRect.midY)), .rightButton)
-        XCTAssertEqual(layout.zone(at: CGPoint(x: 3, y: height / 2)), .resizeLeft)
-        XCTAssertEqual(layout.zone(at: CGPoint(x: width - 3, y: height / 2)), .resizeRight)
-        XCTAssertEqual(layout.zone(at: CGPoint(x: width / 2, y: height - 2)), .resizeBottom)
-        XCTAssertEqual(layout.zone(at: CGPoint(x: width + 80, y: height / 2)), .none)
-    }
-
-    func testTrackpadLeftAndRightLabelsAreNotDrawnAnyMore() {
-        // The button halves are still two hit regions with equal width, but
-        // nothing addressable by text remains: they are colour blocks only.
-        let layout = VirtualTrackpadLayout(bounds: defaultTrackpadBounds)
-        XCTAssertEqual(layout.leftButtonRect.width, layout.rightButtonRect.width, accuracy: 0.5)
-        XCTAssertFalse(layout.leftButtonRect.intersects(layout.rightButtonRect))
-        XCTAssertGreaterThan(layout.leftButtonRect.width, 100, "halves stay comfortably tappable")
-    }
-
-    func testTrackpadButtonRowNeverOverlapsBottomGrip() {
-        let layout = VirtualTrackpadLayout(bounds: defaultTrackpadBounds)
-        XCTAssertFalse(layout.buttonRowRect.intersects(layout.bottomGripRect))
-        XCTAssertFalse(layout.moveRect.intersects(layout.buttonRowRect))
-        XCTAssertLessThanOrEqual(layout.moveRect.maxY, layout.buttonRowRect.minY)
-    }
-
-    func testTrackpadTopStripIsNeverAWidgetZone() {
-        // The top strip must stay a pure drag handle so pressing "up there" cannot
-        // accidentally click or move the pointer.
-        let layout = VirtualTrackpadLayout(bounds: defaultTrackpadBounds)
-        let engineZones = [VirtualPanelZone.handle, .resizeLeft, .resizeRight, .resizeBottom]
-        XCTAssertTrue(engineZones.contains(layout.zone(at: CGPoint(x: layout.bounds.midX, y: 5))))
-    }
-
-    func testTrackpadZonesStayDistinctAtMinimumSize() {
-        let bounds = CGRect(origin: .zero, size: VirtualTrackpadLayout.minimumSize)
-        let layout = VirtualTrackpadLayout(bounds: bounds)
-        XCTAssertGreaterThan(layout.moveRect.height, 0)
-        XCTAssertFalse(layout.moveRect.intersects(layout.buttonRowRect))
-        XCTAssertEqual(layout.zone(at: CGPoint(x: bounds.midX, y: bounds.midY)), .move)
-        XCTAssertEqual(
-            layout.zone(at: CGPoint(x: layout.leftButtonRect.midX, y: layout.leftButtonRect.midY)),
-            .leftButton
-        )
-    }
-
-    // MARK: - Trackpad engine
-
-    func testSurfaceMoveProducesPointerDeltaOnly() {
+    func testOriginDragMovesPointerWithoutClicking() {
         var engine = VirtualTrackpadEngine()
-        let layout = VirtualTrackpadLayout(bounds: defaultTrackpadBounds)
-        let start = CGPoint(x: layout.moveRect.midX, y: layout.moveRect.midY)
-        XCTAssertEqual(layout.zone(at: start), .move)
-        XCTAssertEqual(engine.begin(zone: .move, at: start), [])
-        XCTAssertEqual(
-            engine.move(to: CGPoint(x: start.x + 30, y: start.y + 20)),
-            [.movePointer(delta: CGPoint(x: 30, y: 20))]
-        )
-        XCTAssertEqual(engine.end(), [])
+        XCTAssertEqual(engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0), [])
+        XCTAssertEqual(engine.move(to: CGPoint(x: 49, y: 46)), [], "tap slop must not move the pointer")
+        XCTAssertEqual(engine.move(to: CGPoint(x: 74, y: 66)), [
+            .movePointer(delta: CGPoint(x: 25, y: 20)),
+        ])
+        XCTAssertEqual(engine.contactOffset, CGSize(width: 30, height: 22))
+        XCTAssertEqual(engine.end(timestamp: 0.2), [])
+        XCTAssertEqual(engine.interaction, .idle)
+        XCTAssertEqual(engine.contactOffset, .zero)
     }
 
-    func testButtonZonePressesAndKeepsDragging() {
+    func testSingleAndDoubleTapEmitMatchingClickStates() {
         var engine = VirtualTrackpadEngine()
-        XCTAssertEqual(engine.begin(zone: .leftButton, at: .zero), [.button(.left, down: true)])
-        XCTAssertEqual(engine.move(to: CGPoint(x: 8, y: 0)), [.movePointer(delta: CGPoint(x: 8, y: 0))])
-        XCTAssertEqual(engine.end(), [.button(.left, down: false)])
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        XCTAssertEqual(engine.end(timestamp: 0.1), [
+            .button(.left, down: true, clickCount: 1),
+            .button(.left, down: false, clickCount: 1),
+        ])
+
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0.2)
+        XCTAssertEqual(engine.end(timestamp: 0.28), [
+            .button(.left, down: true, clickCount: 2),
+            .button(.left, down: false, clickCount: 2),
+        ])
+    }
+
+    func testDoubleTapIntervalExpiryReturnsToSingleClick() {
+        var engine = VirtualTrackpadEngine()
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        _ = engine.end(timestamp: 0.1)
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0.5)
+        XCTAssertEqual(engine.end(timestamp: 0.6), [
+            .button(.left, down: true, clickCount: 1),
+            .button(.left, down: false, clickCount: 1),
+        ])
+    }
+
+    func testTripleTapEmitsClickStateThreeThenStartsANewSequence() {
+        var engine = VirtualTrackpadEngine()
+        let expected = [
+            (1, [
+                VirtualPointerAction.button(.left, down: true, clickCount: 1),
+                .button(.left, down: false, clickCount: 1),
+            ]),
+            (2, [
+                VirtualPointerAction.button(.left, down: true, clickCount: 2),
+                .button(.left, down: false, clickCount: 2),
+            ]),
+            (3, [
+                VirtualPointerAction.button(.left, down: true, clickCount: 3),
+                .button(.left, down: false, clickCount: 3),
+            ]),
+        ]
+        for (index, pair) in expected.enumerated() {
+            let start = Double(index) * 0.2
+            _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: start)
+            XCTAssertEqual(engine.end(timestamp: start + 0.1), pair.1, "click \(pair.0)")
+        }
+
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0.7)
+        XCTAssertEqual(engine.end(timestamp: 0.8), [
+            .button(.left, down: true, clickCount: 1),
+            .button(.left, down: false, clickCount: 1),
+        ], "a triple click completes the sequence instead of leaking click state into the next tap")
+    }
+
+    func testDoubleTapMoveHoldsButtonAndDragsForSelection() {
+        var engine = VirtualTrackpadEngine()
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        _ = engine.end(timestamp: 0.1)
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0.2)
+
+        XCTAssertEqual(engine.move(to: CGPoint(x: 50, y: 44)), [])
+        XCTAssertEqual(engine.move(to: CGPoint(x: 70, y: 60)), [
+            .button(.left, down: true, clickCount: 2),
+            .movePointer(delta: CGPoint(x: 20, y: 16)),
+        ])
+        XCTAssertEqual(engine.interaction, .doubleTapDrag)
+        XCTAssertEqual(engine.move(to: CGPoint(x: 90, y: 60)), [
+            .movePointer(delta: CGPoint(x: 20, y: 0)),
+        ])
+        XCTAssertEqual(engine.end(timestamp: 0.4), [
+            .button(.left, down: false, clickCount: 2),
+        ])
+    }
+
+    func testLongPressIsDrivenByTickAndCanDragSelection() {
+        var engine = VirtualTrackpadEngine()
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        XCTAssertEqual(engine.tick(timestamp: 0.44), [])
+        XCTAssertEqual(engine.tick(timestamp: 0.46), [
+            .button(.left, down: true, clickCount: 1),
+        ])
+        XCTAssertEqual(engine.interaction, .longPress)
+        XCTAssertEqual(engine.tick(timestamp: 0.5), [], "long press must not repeat mouse-down")
+        XCTAssertEqual(engine.move(to: CGPoint(x: 74, y: 64)), [
+            .movePointer(delta: CGPoint(x: 30, y: 20)),
+        ])
+        XCTAssertEqual(engine.end(timestamp: 0.6), [
+            .button(.left, down: false, clickCount: 1),
+        ])
+    }
+
+    func testLongPressWithoutMovementStillReleasesCleanly() {
+        var engine = VirtualTrackpadEngine()
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        _ = engine.tick(timestamp: 0.5)
+        XCTAssertEqual(engine.end(timestamp: 0.7), [
+            .button(.left, down: false, clickCount: 1),
+        ])
         XCTAssertEqual(engine.activeZone, .none)
     }
 
-    func testHandleAndResizeZonesEmitNoPointerEvents() {
-        for zone in [VirtualPanelZone.handle, .resizeLeft, .resizeRight, .resizeBottom] {
-            var engine = VirtualTrackpadEngine()
-            XCTAssertEqual(engine.begin(zone: zone, at: .zero), [])
-            XCTAssertEqual(engine.move(to: CGPoint(x: 40, y: 40)), [])
-            XCTAssertEqual(engine.end(), [])
-        }
+    func testSecondPhysicalContactTriggersOneRightClickAndCancelsTapAndHold() {
+        var engine = VirtualTrackpadEngine()
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        XCTAssertEqual(engine.secondaryTouch(), [
+            .button(.right, down: true, clickCount: 1),
+            .button(.right, down: false, clickCount: 1),
+        ])
+        XCTAssertEqual(engine.secondaryTouch(), [], "one chord must not repeat on every HID frame")
+        XCTAssertEqual(engine.tick(timestamp: 0.6), [])
+        XCTAssertEqual(engine.end(timestamp: 0.7), [])
     }
 
-    func testRightButtonPressAndReleaseArePaired() {
+    func testSecondPhysicalContactReleasesLongPressBeforeRightClick() {
         var engine = VirtualTrackpadEngine()
-        XCTAssertEqual(engine.begin(zone: .rightButton, at: .zero), [.button(.right, down: true)])
-        XCTAssertEqual(engine.end(), [.button(.right, down: false)])
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        _ = engine.tick(timestamp: 0.5)
+        XCTAssertEqual(engine.secondaryTouch(), [
+            .button(.left, down: false, clickCount: 1),
+            .button(.right, down: true, clickCount: 1),
+            .button(.right, down: false, clickCount: 1),
+        ])
+        XCTAssertEqual(engine.end(timestamp: 0.7), [])
+    }
+
+    func testSecondaryTapsRightClickAgainWhilePrimaryKeepsMoving() {
+        var engine = VirtualTrackpadEngine()
+        let rightClick: [VirtualPointerAction] = [
+            .button(.right, down: true, clickCount: 1),
+            .button(.right, down: false, clickCount: 1),
+        ]
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        _ = engine.move(to: CGPoint(x: 74, y: 44))
+
+        XCTAssertEqual(engine.secondaryTouch(), rightClick)
+        XCTAssertEqual(engine.secondaryTouch(), [], "holding the second finger must not repeat")
+        engine.secondaryTouchEnded()
+        XCTAssertEqual(engine.move(to: CGPoint(x: 94, y: 54)), [
+            .movePointer(delta: CGPoint(x: 20, y: 10)),
+        ])
+        XCTAssertEqual(engine.secondaryTouch(), rightClick, "a new tap re-arms without lifting the origin finger")
+        engine.secondaryTouchEnded()
+        XCTAssertEqual(engine.end(timestamp: 0.8), [])
+    }
+
+    func testMovementCancelsLongPressAndPreviousTapCandidate() {
+        var engine = VirtualTrackpadEngine()
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        _ = engine.end(timestamp: 0.1)
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0.2)
+        _ = engine.move(to: CGPoint(x: 90, y: 44))
+        XCTAssertEqual(engine.tick(timestamp: 0.8), [])
+        XCTAssertEqual(engine.end(timestamp: 0.8), [
+            .button(.left, down: false, clickCount: 2),
+        ], "the second-contact stroke is already a double-tap drag")
+
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 1.0)
+        _ = engine.move(to: CGPoint(x: 90, y: 44))
+        XCTAssertEqual(engine.tick(timestamp: 1.6), [])
+        XCTAssertEqual(engine.end(timestamp: 1.6), [])
     }
 
     // MARK: - Panel resize math
@@ -142,7 +239,7 @@ final class VirtualPanelTests: XCTestCase {
             frame: frame,
             edge: .left,
             delta: CGSize(width: -40, height: 0),
-            minimumSize: VirtualTrackpadLayout.minimumSize
+            minimumSize: CGSize(width: 288, height: 216)
         )
         XCTAssertEqual(resized.maxX, frame.maxX)
         XCTAssertEqual(resized.width, 520)
@@ -154,7 +251,7 @@ final class VirtualPanelTests: XCTestCase {
             frame: frame,
             edge: .right,
             delta: CGSize(width: 40, height: 0),
-            minimumSize: VirtualTrackpadLayout.minimumSize
+            minimumSize: CGSize(width: 288, height: 216)
         )
         XCTAssertEqual(resized.minX, frame.minX)
         XCTAssertEqual(resized.width, 520)
@@ -166,7 +263,7 @@ final class VirtualPanelTests: XCTestCase {
             frame: frame,
             edge: .bottom,
             delta: CGSize(width: 0, height: 40),
-            minimumSize: VirtualTrackpadLayout.minimumSize
+            minimumSize: CGSize(width: 288, height: 216)
         )
         XCTAssertEqual(resized.minY, frame.minY)
         XCTAssertEqual(resized.height, 400)
@@ -178,17 +275,17 @@ final class VirtualPanelTests: XCTestCase {
             frame: frame,
             edge: .right,
             delta: CGSize(width: -4000, height: 0),
-            minimumSize: VirtualTrackpadLayout.minimumSize
+            minimumSize: CGSize(width: 288, height: 216)
         )
-        XCTAssertEqual(widthShrunk.width, VirtualTrackpadLayout.minimumSize.width)
+        XCTAssertEqual(widthShrunk.width, CGSize(width: 288, height: 216).width)
 
         let heightShrunk = VirtualPanelResize.fromEdge(
             frame: frame,
             edge: .bottom,
             delta: CGSize(width: 0, height: -4000),
-            minimumSize: VirtualTrackpadLayout.minimumSize
+            minimumSize: CGSize(width: 288, height: 216)
         )
-        XCTAssertEqual(heightShrunk.height, VirtualTrackpadLayout.minimumSize.height)
+        XCTAssertEqual(heightShrunk.height, CGSize(width: 288, height: 216).height)
         XCTAssertEqual(heightShrunk.minY, frame.minY, "bottom resize must pin the top edge")
     }
 
@@ -197,15 +294,15 @@ final class VirtualPanelTests: XCTestCase {
         // back below today's minimum, or the panel would open unusable.
         let restored = VirtualPanelResize.clampedToMinimum(
             frame: CGRect(x: 120, y: 300, width: 200, height: 140),
-            minimumSize: VirtualTrackpadLayout.minimumSize
+            minimumSize: CGSize(width: 288, height: 216)
         )
         XCTAssertEqual(restored.origin, CGPoint(x: 120, y: 300))
-        XCTAssertEqual(restored.width, VirtualTrackpadLayout.minimumSize.width)
-        XCTAssertEqual(restored.height, VirtualTrackpadLayout.minimumSize.height)
+        XCTAssertEqual(restored.width, CGSize(width: 288, height: 216).width)
+        XCTAssertEqual(restored.height, CGSize(width: 288, height: 216).height)
 
         let large = CGRect(x: 10, y: 20, width: 600, height: 500)
         XCTAssertEqual(
-            VirtualPanelResize.clampedToMinimum(frame: large, minimumSize: VirtualTrackpadLayout.minimumSize),
+            VirtualPanelResize.clampedToMinimum(frame: large, minimumSize: CGSize(width: 288, height: 216)),
             large
         )
     }
@@ -319,7 +416,7 @@ final class VirtualPanelTests: XCTestCase {
         let dragged = VirtualPanelResize.dragged(
             frame: frame,
             delta: CGSize(width: 5000, height: 5000),
-            handleHeight: VirtualTrackpadLayout.handleHeight,
+            handleHeight: 26,
             visibleBounds: bounds
         )
         XCTAssertLessThanOrEqual(dragged.maxX, bounds.maxX)
@@ -328,7 +425,7 @@ final class VirtualPanelTests: XCTestCase {
         let draggedBack = VirtualPanelResize.dragged(
             frame: dragged,
             delta: CGSize(width: -5000, height: -5000),
-            handleHeight: VirtualTrackpadLayout.handleHeight,
+            handleHeight: 26,
             visibleBounds: bounds
         )
         XCTAssertGreaterThanOrEqual(draggedBack.minX, bounds.minX)
@@ -590,8 +687,9 @@ final class VirtualPanelTests: XCTestCase {
         ] {
             let frame = VirtualPanelPlacement.defaultFrame(kind: .trackpad, anchor: anchor)
             XCTAssertTrue(anchor.contains(frame), "\(frame) escaped \(anchor)")
-            XCTAssertGreaterThanOrEqual(frame.width, VirtualTrackpadLayout.minimumSize.width)
-            XCTAssertEqual(frame.height, min(VirtualTrackpadLayout.defaultSize.height, anchor.height - 2 * VirtualPanelPlacement.margin))
+            XCTAssertEqual(frame.size, VirtualTrackpadLayout.defaultSize)
+            XCTAssertEqual(frame.maxX, anchor.maxX - VirtualPanelPlacement.trackpadRightMargin)
+            XCTAssertEqual(frame.maxY, anchor.maxY - VirtualPanelPlacement.trackpadBottomMargin)
         }
     }
 
@@ -615,8 +713,8 @@ final class VirtualPanelTests: XCTestCase {
     func testDefaultPlacementUsesTheAnchorOriginOnASecondaryDisplay() {
         let anchor = CGRect(x: 1080, y: 0, width: 1920, height: 1080)
         let trackpad = VirtualPanelPlacement.defaultFrame(kind: .trackpad, anchor: anchor)
-        XCTAssertEqual(trackpad.minX, anchor.minX + VirtualPanelPlacement.margin)
-        XCTAssertEqual(trackpad.maxY, anchor.maxY - VirtualPanelPlacement.margin)
+        XCTAssertEqual(trackpad.maxX, anchor.maxX - VirtualPanelPlacement.trackpadRightMargin)
+        XCTAssertEqual(trackpad.maxY, anchor.maxY - VirtualPanelPlacement.trackpadBottomMargin)
     }
 
     // MARK: - Keyboard layout

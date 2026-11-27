@@ -5,10 +5,10 @@ import TNTCore
 
 /// Non-activating, borderless floating window used by both virtual panels.
 ///
-/// Touches reach the panels through `TNTGo`'s own HID touch pipeline, not
-/// through AppKit, so the window ignores real mouse events: a physical mouse
-/// click passes straight through to whatever is underneath, and only a finger
-/// on the TNT go screen drives the panel.
+/// Touches drive the panels through `TNTGo`'s own HID pipeline. The window also
+/// accepts AppKit hit testing so a loaded native-touch driver cannot deliver a
+/// second copy of the same contact to the app underneath. The content view
+/// swallows those native NSTouch events without turning them into mouse input.
 @MainActor
 final class VirtualPanelWindow {
     let kind: VirtualPanelKind
@@ -31,7 +31,7 @@ final class VirtualPanelWindow {
         panel.hasShadow = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        panel.ignoresMouseEvents = true
+        panel.ignoresMouseEvents = false
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .none
@@ -79,4 +79,15 @@ private final class BorderlessVirtualPanel: NSPanel {
     // is used with a finger; never take key or main-window status.
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+}
+
+/// Native direct touches are already represented by the HID report that drives
+/// `VirtualInputController`. Do not call `super`: no second AppKit touch/gesture
+/// pipeline should run for the same finger. Mouse events are likewise inert in
+/// the small panel region; the virtual pointer itself is posted at HID level.
+class VirtualPanelTouchBlockingView: NSView {
+    override func touchesBegan(with event: NSEvent) {}
+    override func touchesMoved(with event: NSEvent) {}
+    override func touchesEnded(with event: NSEvent) {}
+    override func touchesCancelled(with event: NSEvent) {}
 }

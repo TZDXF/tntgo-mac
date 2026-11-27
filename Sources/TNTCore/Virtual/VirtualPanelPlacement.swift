@@ -8,11 +8,12 @@ import CoreGraphics
 public enum VirtualPanelPlacement {
     /// Gap kept between the panel and the display edge.
     public static let margin: CGFloat = 24
+    public static let trackpadRightMargin: CGFloat = 48
+    public static let trackpadBottomMargin: CGFloat = 88
 
-    /// Shelf position for a panel: the trackpad hugs the bottom-left corner
-    /// (thumb-friendly, out of the way of the keyboard), the keyboard is
-    /// centred horizontally. Both are shrunk, never moved outside the anchor,
-    /// when the display is smaller than the preferred size.
+    /// Shelf position for a panel: the touch origin hugs the bottom-right
+    /// corner and the keyboard is centred horizontally. Both are shrunk, never
+    /// moved outside the anchor, when the display is smaller than preferred.
     public static func defaultFrame(
         kind: VirtualPanelKind,
         anchor: CGRect,
@@ -29,8 +30,8 @@ public enum VirtualPanelPlacement {
                 fixedAspect: nil
             )
             return CGRect(
-                x: anchor.minX + margin,
-                y: anchor.maxY - size.height - margin,
+                x: anchor.maxX - size.width - trackpadRightMargin,
+                y: anchor.maxY - size.height - trackpadBottomMargin,
                 width: size.width,
                 height: size.height
             )

@@ -104,6 +104,12 @@ final class AppModel: ObservableObject {
             poster.pointerSpeed = pointerSpeed
         }
     }
+    @Published var virtualTrackpadSpeed: Double {
+        didSet {
+            defaults.set(virtualTrackpadSpeed, forKey: "virtualTrackpadSpeed")
+            poster.virtualTrackpadSpeed = virtualTrackpadSpeed
+        }
+    }
     @Published var scrollSpeed: Double {
         didSet {
             defaults.set(scrollSpeed, forKey: "scrollSpeed")
@@ -141,6 +147,7 @@ final class AppModel: ObservableObject {
         didSet {
             guard virtualTrackpadVisible != oldValue else { return }
             virtual.setTrackpadVisible(virtualTrackpadVisible)
+            updateTouchScreenCapture()
             resetTouch()
         }
     }
@@ -148,6 +155,7 @@ final class AppModel: ObservableObject {
         didSet {
             guard virtualKeyboardVisible != oldValue else { return }
             virtual.setKeyboardVisible(virtualKeyboardVisible)
+            updateTouchScreenCapture()
             resetTouch()
             if !isApplyingAutoKeyboard {
                 autoKeyboard.noteManualKeyboardToggle(visible: virtualKeyboardVisible)
@@ -299,6 +307,7 @@ final class AppModel: ObservableObject {
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
         gesturesEnabled = defaults.object(forKey: "gesturesEnabled") as? Bool ?? true
         pointerSpeed = defaults.object(forKey: "pointerSpeed") as? Double ?? 1.0
+        virtualTrackpadSpeed = defaults.object(forKey: "virtualTrackpadSpeed") as? Double ?? 1.0
         scrollSpeed = defaults.object(forKey: "scrollSpeed") as? Double ?? 1.0
         reverseScroll = defaults.bool(forKey: "reverseScroll")
         touchReverseScroll = defaults.bool(forKey: "touchReverseScroll")
@@ -313,11 +322,13 @@ final class AppModel: ObservableObject {
 
         mapper.selectedDisplayID = selectedDisplayID
         poster.pointerSpeed = pointerSpeed
+        poster.virtualTrackpadSpeed = virtualTrackpadSpeed
         poster.scrollSpeed = scrollSpeed
         poster.reverseScroll = reverseScroll
         poster.touchReverseScroll = touchReverseScroll
         poster.tapToClick = tapToClick
         poster.gesturesEnabled = gesturesEnabled
+        hid.touchScreenExclusive = virtualTrackpadVisible || virtualKeyboardVisible
         poster.displayBounds = { [weak self] in self?.mapper.unitedBounds ?? .null }
         virtual.onPointerAction = { [weak self] action in
             guard let self else { return }
@@ -543,6 +554,10 @@ final class AppModel: ObservableObject {
         poster.releaseAll()
     }
 
+    private func updateTouchScreenCapture() {
+        hid.touchScreenExclusive = virtualTrackpadVisible || virtualKeyboardVisible
+    }
+
     private func handleKeyboardReport(reportID: UInt32, report: UnsafePointer<UInt8>, length: Int) {
         guard keyboardShortcutsEnabled, eventPostingGranted || keyboardShortcutsExclusive else { return }
         var bytes = Array(UnsafeBufferPointer(start: report, count: length))
@@ -685,6 +700,7 @@ final class AppModel: ObservableObject {
                     touchEnabled: touchEnabled,
                     nativeTouchActive: nativeTouchActive,
                     pipelineInProgress: touchInProgress,
+                    touchOriginExclusive: virtualTrackpadVisible,
                     state: TouchRouting.State(
                         owner: virtualTouch.map { .panel(id: $0.id, panel: $0.panel) } ?? .none,
                         suppressedUntilRelease: touchSuppressedUntilRelease
@@ -721,6 +737,11 @@ final class AppModel: ObservableObject {
                     }
                     return
                 case .panelContinue(let id):
+                    if rawContacts.count > 1 {
+                        virtual.secondaryTouch()
+                    } else {
+                        virtual.secondaryTouchEnded()
+                    }
                     guard let contact = rawContacts.first(where: { $0.id == id }) else { return }
                     virtual.continueTouch(id: id, at: contact.point)
                     return
@@ -743,6 +764,7 @@ final class AppModel: ObservableObject {
                     touchDragDecision = nil
                     touchOffset = .zero
                     virtual.beginTouch(id: id, panel: panel, at: rawContacts.first(where: { $0.id == id })?.point ?? .zero)
+                    if panel == .trackpad, rawContacts.count > 1 { virtual.secondaryTouch() }
                     return
                 case .panelRelease(let id):
                     // Directed cleanup only: end the panel contact and stop
