@@ -1,5 +1,7 @@
 #include <os/log.h>
 
+#include <string.h>
+
 #include <DriverKit/DriverKit.h>
 #include <HIDDriverKit/HIDDriverKit.h>
 
@@ -17,6 +19,13 @@ struct TNTGoTouchDriver_IVars {
     bool suppressBottomSession;
     bool compositeInput;
     uint64_t filteredPointerReports;
+    // Last contact frame actually forwarded to WindowServer. If the device goes
+    // away mid-contact, Stop replays this frame with every touch flag cleared so
+    // the system sees the lift it would otherwise never receive.
+    IOHIDDigitizerTouchData lastForwardedTouch[10];
+    uint32_t lastForwardedCount;
+    uint64_t lastForwardedTimestamp;
+    bool forwardedContactActive;
 };
 
 bool TNTGoTouchDriver::init()
@@ -107,6 +116,26 @@ kern_return_t TNTGoTouchDriver::Stop_Impl(IOService *provider)
     Log("Stop after %{public}llu digitizer events and %{public}llu filtered pointer reports",
         ivars == nullptr ? 0 : ivars->eventCount,
         ivars == nullptr ? 0 : ivars->filteredPointerReports);
+
+    // Unplugging the display while a finger is still down strands the contact in
+    // WindowServer: no further report ever arrives, so the system keeps the touch
+    // session open. If that contact was moving a window, the interrupted window
+    // drag never finishes either, and from then on every app-initiated window
+    // drag is refused while native title-bar drags, clicks and resizing keep
+    // working. Pair the session with an explicit all-fingers-up frame before the
+    // driver goes away. Contacts are released at their last known position so the
+    // interrupted drag is not completed against a bogus origin.
+    if (ivars != nullptr && ivars->forwardedContactActive && ivars->lastForwardedCount > 0) {
+        IOHIDDigitizerTouchData release[10];
+        memcpy(release, ivars->lastForwardedTouch, sizeof(release));
+        for (uint32_t index = 0; index < ivars->lastForwardedCount; index++) {
+            release[index].touch = 0;
+        }
+        Log("Release %{public}u forwarded contacts still down at disconnect", ivars->lastForwardedCount);
+        dispatchDigitizerTouchEvent(ivars->lastForwardedTimestamp + 1, release, ivars->lastForwardedCount);
+        ivars->forwardedContactActive = false;
+    }
+
     return Stop(provider, SUPERDISPATCH);
 }
 
@@ -131,6 +160,22 @@ kern_return_t TNTGoTouchDriver::dispatchDigitizerTouchEvent(
         }
         Log("Digitizer event=%{public}llu contacts=%u active=%u firstID=%u timestamp=%{public}llu",
             count, touchDataCount, active, firstID, timeStamp);
+    }
+
+    if (ivars != nullptr) {
+        ivars->forwardedContactActive = false;
+        ivars->lastForwardedCount = 0;
+        if (touchData != nullptr && touchDataCount <= 10) {
+            memcpy(ivars->lastForwardedTouch, touchData, touchDataCount * sizeof(IOHIDDigitizerTouchData));
+            ivars->lastForwardedCount = touchDataCount;
+            ivars->lastForwardedTimestamp = timeStamp;
+            for (uint32_t index = 0; index < touchDataCount; index++) {
+                if (touchData[index].touch) {
+                    ivars->forwardedContactActive = true;
+                    break;
+                }
+            }
+        }
     }
 
     return super::dispatchDigitizerTouchEvent(timeStamp, touchData, touchDataCount);
