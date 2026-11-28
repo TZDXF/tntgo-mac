@@ -10,5 +10,6 @@ for screen in NSScreen.screens {
     guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
           let value = displayUUID(CGDirectDisplayID(number.uint32Value))?.takeRetainedValue(),
           let uuid = CFUUIDCreateString(nil, value) else { continue }
-    print("\(number.uint32Value)\t\(uuid)\t\(screen.touchCapabilities.rawValue)\t\(screen.localizedName)")
+    let isMain = CGDisplayIsMain(number.uint32Value) != 0 ? 1 : 0
+    print("\(number.uint32Value)\t\(uuid)\t\(screen.touchCapabilities.rawValue)\t\(isMain)\t\(screen.localizedName)")
 }

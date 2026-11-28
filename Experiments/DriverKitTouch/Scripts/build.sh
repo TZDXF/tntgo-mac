@@ -18,7 +18,9 @@ DEXT="$REPO/dist/DriverKitTouch/TNT Touch Validation.app/Contents/Library/System
 APP="$REPO/dist/DriverKitTouch/TNT Touch Validation.app"
 
 if [[ -z "${DISPLAY_UUID:-}" ]]; then
-    DISPLAY_UUID=$(xcrun swift "$ROOT/Scripts/display-uuid.swift" | awk -F '\t' '$3 == "1" { print $2; found=1; exit } END { if (!found) exit 1 }')
+    # The touchscreen must be associated with the TNT go panel itself, never the
+    # main display, or WindowServer delivers direct touches to the wrong screen.
+    DISPLAY_UUID=$(xcrun swift "$ROOT/Scripts/display-uuid.swift" | tee /dev/stderr | awk -F '\t' '$4 == "0" { print $2; found=1; exit } END { if (!found) exit 1 }')
 fi
 if [[ ! "$DISPLAY_UUID" =~ '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$' ]]; then
     print -u2 "Invalid or unavailable DISPLAY_UUID: $DISPLAY_UUID"
@@ -44,6 +46,9 @@ COMMON_FLAGS=(
     -I"$DERIVED"
     "-DTNTGO_DISPLAY_UUID=\"$DISPLAY_UUID\""
 )
+if [[ "${TNTGO_HOVER_FILTER_ONLY:-0}" == "1" ]]; then
+    COMMON_FLAGS+=(-DTNTGO_HOVER_FILTER_ONLY=1)
+fi
 if [[ "$CONFIGURATION" == "release" ]]; then
     COMMON_FLAGS+=(-O2)
 else

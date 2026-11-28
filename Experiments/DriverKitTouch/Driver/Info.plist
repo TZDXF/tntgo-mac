@@ -10,7 +10,7 @@
     <key>CFBundlePackageType</key><string>DEXT</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>DriverKit</string></array>
-    <key>CFBundleVersion</key><string>7</string>
+    <key>CFBundleVersion</key><string>12</string>
     <key>IOKitPersonalities</key>
     <dict>
         <key>TNT go 31CE:5101 Touch Screen</key>
@@ -27,6 +27,8 @@
             <key>ProductID</key><integer>20737</integer>
             <key>PrimaryUsagePage</key><integer>13</integer>
             <key>PrimaryUsage</key><integer>4</integer>
+            <key>displayUUID</key><string>__DISPLAY_UUID__</string>
+            <key>DisplayIntegrated</key><false/>
         </dict>
         <key>TNT go 31CE:5101 Composite Input</key>
         <dict>

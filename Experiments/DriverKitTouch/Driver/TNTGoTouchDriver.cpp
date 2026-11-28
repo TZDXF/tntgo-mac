@@ -77,25 +77,53 @@ kern_return_t TNTGoTouchDriver::Start_Impl(IOService *provider)
     }
 
     // Keep the touch service owned by this driver so Apple does not propagate
-    // its digitizer button state to unrelated mice. Do not associate it with a
-    // display: displayUUID also makes AppKit retain help tags at stale pointer
-    // locations on this machine. The main app supplies compatibility touch.
-    OSDictionary *properties = OSDictionary::withCapacity(1);
+    // its digitizer button state to unrelated mice.
+    //
+    // Associating the service with the TNT go panel through displayUUID is what
+    // makes WindowServer deliver real .direct touches to apps. The association
+    // can also make AppKit retain help tags at stale pointer locations, so a
+    // filter-only fallback remains available via TNTGO_HOVER_FILTER_ONLY=1; in
+    // that mode the main app supplies compatibility touch instead.
+    OSDictionary *properties = OSDictionary::withCapacity(2);
+#ifdef TNTGO_HOVER_FILTER_ONLY
     OSString *marker = OSString::withCString("DriverKitTouch hover-safe input filter");
-    if (properties == nullptr || marker == nullptr) {
+#else
+    OSString *uuid = OSString::withCString(TNTGO_DISPLAY_UUID);
+    OSString *marker = OSString::withCString("DriverKitTouch direct touch");
+#endif
+    if (properties == nullptr || marker == nullptr
+#ifndef TNTGO_HOVER_FILTER_ONLY
+        || uuid == nullptr
+#endif
+    ) {
         Log("Failed to allocate service properties");
         OSSafeReleaseNULL(properties);
+#ifndef TNTGO_HOVER_FILTER_ONLY
+        OSSafeReleaseNULL(uuid);
+#endif
         OSSafeReleaseNULL(marker);
         Stop(provider);
         return kIOReturnNoMemory;
     }
 
+#ifndef TNTGO_HOVER_FILTER_ONLY
+    properties->setObject("displayUUID", uuid);
+    // displayUUID makes WindowServer treat the panel as a built-in ink
+    // touchscreen, which suppresses hover tracking for real mice while the
+    // built-in trackpad keeps working. Mark the panel as an external,
+    // non-ink digitizer so mouse hover keeps being dispatched to apps.
+    properties->setObject("DisplayIntegrated", kOSBooleanFalse);
+    properties->setObject("SupportsInk", kOSBooleanFalse);
+#endif
     properties->setObject("TNTGoTouchValidation", marker);
     result = SetProperties(properties);
     properties->release();
+#ifndef TNTGO_HOVER_FILTER_ONLY
+    uuid->release();
+#endif
     marker->release();
     if (result != kIOReturnSuccess) {
-        Log("SetProperties for touch filter failed: 0x%08x", result);
+        Log("SetProperties for touch service failed: 0x%08x", result);
         Stop(provider);
         return result;
     }
@@ -107,7 +135,11 @@ kern_return_t TNTGoTouchDriver::Start_Impl(IOService *provider)
         return result;
     }
 
+#ifdef TNTGO_HOVER_FILTER_ONLY
     Log("Registered touch filter without displayUUID");
+#else
+    Log("Registered direct touch with displayUUID=%{public}s", TNTGO_DISPLAY_UUID);
+#endif
     return kIOReturnSuccess;
 }
 
