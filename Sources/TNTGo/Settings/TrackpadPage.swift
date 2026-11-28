@@ -25,6 +25,18 @@ struct TrackpadPage: View {
                 Divider()
                 SettingsRows.gestureRow("双指滚动", detail: "支持惯性滚动", systemImage: "arrow.up.and.down")
                 Divider()
+                SettingsRows.settingsToggle(
+                    "双指旋转",
+                    detail: "旋转照片与预览内容；所用合成字段尚未在本机验证，默认关闭",
+                    isOn: $model.trackpadRotationEnabled
+                )
+                Divider()
+                SettingsRows.settingsToggle(
+                    "滚动轴向锁定",
+                    detail: "明显单方向的滑动只生效该轴，减少斜向泄漏，默认关闭",
+                    isOn: $model.trackpadAxisLockEnabled
+                )
+                Divider()
                 SettingsRows.gestureRow("三指 / 四指轻扫", detail: "应用与桌面操作 / 切换桌面", systemImage: "hand.draw")
                 Text("系统手势首次使用时，macOS 可能请求“自动化”权限。")
                     .font(.caption)

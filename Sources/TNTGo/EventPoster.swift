@@ -12,6 +12,10 @@ final class EventPoster {
     var touchReverseScroll = false
     var tapToClick = true
     var gesturesEnabled = true
+    /// Two-finger rotation / Smart Zoom, both off until the pad geometry and the
+    /// rotation field are verified on hardware.
+    var rotationEnabled = false
+    var smartZoomEnabled = false
     var keyboardDictationHoldToTalk = false
     var displayBounds: () -> CGRect = { CGRect.null }
 
@@ -249,6 +253,17 @@ final class EventPoster {
             )
         case .magnify(let value, let phase):
             if gesturesEnabled { postMagnify(value: value, phase: phase, location: cursorLocation()) }
+        case .rotate(let radians):
+            // Rotation ships off: the caller only enables it once the private
+            // Quartz field has been verified on this macOS.
+            if gesturesEnabled, rotationEnabled, radians != 0 {
+                postRotate(radians: radians, location: cursorLocation())
+            }
+        case .scrollAxisLock:
+            // The axis is already enforced in the recognizer; nothing to post.
+            break
+        case .smartZoom:
+            if gesturesEnabled, smartZoomEnabled { postHotkey(49, modifiers: [.control]) }
         case .system(let action):
             if gesturesEnabled { postSystemAction(action) }
         }
@@ -731,6 +746,22 @@ final class EventPoster {
         event.setIntegerValueField(subtypeField, value: 8)
         event.setDoubleValueField(magnificationField, value: value)
         event.setIntegerValueField(phaseField, value: phaseValue)
+        event.post(tap: .cghidEventTap)
+    }
+
+    /// Rotation uses its own private-field block, separate from `postMagnify`, so
+    /// a wrong field id can be disabled without touching pinch.
+    private func postRotate(radians: Double, location: InputPoint) {
+        guard let event = CGEvent(source: nil),
+              let typeField = CGEventField(rawValue: 55),
+              let subtypeField = CGEventField(rawValue: 110),
+              let rotationField = CGEventField(rawValue: 115),
+              let phaseField = CGEventField(rawValue: 132) else { return }
+        event.location = CGPoint(x: location.x, y: location.y)
+        event.setIntegerValueField(typeField, value: 29)
+        event.setIntegerValueField(subtypeField, value: 8)
+        event.setDoubleValueField(rotationField, value: radians)
+        event.setIntegerValueField(phaseField, value: 2)
         event.post(tap: .cghidEventTap)
     }
 

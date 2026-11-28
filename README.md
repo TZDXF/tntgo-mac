@@ -181,7 +181,10 @@ BlackHole 源码按 GPL v3 提供，完整许可证随源码和驱动分发。�
 | 单指移动 / 轻点 / 双击 / 三击 | 指针移动 / 左键单击 / 双击 / 三击（`clickState = 3`） |
 | 双击后按住并移动 | 左键拖拽，抬起后释放；第二次轻点直接抬起仍为双击 |
 | 双指轻点 | 右键 |
-| 双指滚动 / 捏合 | 惯性滚动 / 缩放 |
+| 双指滚动 / 捏合 | 惯性滚动 / 缩放（捏合以两指间距为准） |
+| 双指旋转（默认关） | 预览/照片旋转；合成字段尚未本机验证 |
+| 双指双击（默认关） | 智能缩放 |
+| 滚动轴向锁定（默认关） | 明显单方向的滑动只生效该轴 |
 | 双指或右下角物理按压 | 右键 |
 | 三指上滑 / 下滑 | 调度中心 / 显示桌面 |
 | 三指左右滑 / 轻点 | 切换应用 / Spotlight |
@@ -633,6 +636,27 @@ open -n "dist/TNT Go Probe.app" --args \
 `PADSTALL` **一次停滞只打一行**（越过阈值那一刻），之后不再重复打。所以日志里只有一行
 `PADSTALL` 并不代表只停滞了 32 条报文——真正的停滞长度看 `PADSTATS maxStallRun`。
 `emptySlot*` 只统计 `id == 0` 的空槽/抬起报文，其他 id 的抬起只进四象限。
+
+### 双指几何（S2）
+
+`TrackpadTwoFingerTrack`（`Sources/TNTCore/Interactions/TrackpadTwoFingerTrack.swift`）只吃
+**已关闭**的帧，四条 gate 都在它里面：`isComplete`（残帧与开帧一律不用）、
+`contactCount == 2`、按 `scanTime` 去重（一次物理接触被 `Limits` 拆成两帧时只算一次，见
+`TrackpadTick.isContinuationOf(_:)`）、以及配对连续性（相邻帧两指 id 集合变化就重置旋转
+基准，避免 id 复用换手指造成假旋转）。
+
+三项功能默认全关（`TrackpadTwoFingerOptions.disabled`）：旋转（合成用的私有 Quartz 字段
+仍未在本机验证）、双指双击智能缩放、滚动轴向锁定。设置页“触控板手势”里可分别开启；
+全关时 `TrackpadGestureEngine` 的输出与改动前逐条相同（有单元测试钉住，另有一份 39 行
+构造流与改动前的二进制差分逐字节一致）。
+捏合中心取两指中点（`pinchCenter`），但触控板上报的是设备坐标而非屏幕坐标，所以缩放
+事件仍按指针位置投递。
+
+S2 的验收口径固定为三条：① 帧必须 `isComplete` 且 `contactCount` 等于手势所需触点数；
+② 旋转基准要求相邻帧两指 id 集合完全一致，否则重置（`rotateEnded`）；
+③ **同一次物理接触只触发一次**——`Limits` 拆帧产生的两个 tick 共享同一个 `scanTime`
+且时间上连续，第二个半帧即使 `isComplete` 也不再触发。这三条由
+`TrackpadTwoFingerTrack` 内部实现并有单元测试覆盖，调用方无法绕过。
 
 ## 代码结构
 
