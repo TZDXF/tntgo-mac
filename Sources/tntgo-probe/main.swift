@@ -9,6 +9,27 @@ private func property<T>(_ device: IOHIDDevice, _ key: String, as type: T.Type =
     IOHIDDeviceGetProperty(device, key as CFString) as? T
 }
 
+/// Aggregates what a touchpad capture revealed about the hardware.
+private struct PadObservation {
+    var reportCount = 0
+    var tickCount = 0
+    var maximumSimultaneousContacts = 0
+    var maximumContactsPerTick = 0
+    var observedIDs: Set<UInt8> = []
+    var minimumX = UInt16.max
+    var maximumX: UInt16 = 0
+    var minimumY = UInt16.max
+    var maximumY: UInt16 = 0
+
+    var isEmpty: Bool { reportCount == 0 }
+
+    var summary: String {
+        let spanX = maximumX > minimumX ? Int(maximumX) - Int(minimumX) : 0
+        let spanY = maximumY > minimumY ? Int(maximumY) - Int(minimumY) : 0
+        return "PADSTATS reports=\(reportCount) ticks=\(tickCount) maxContacts=\(maximumSimultaneousContacts) maxContactsInTick=\(maximumContactsPerTick) ids=[\(observedIDs.sorted().map(String.init).joined(separator: ","))] x=\(minimumX)...\(maximumX) (span \(spanX)/\(Int(TouchpadReport.maximumX))) y=\(minimumY)...\(maximumY) (span \(spanY)/\(Int(TouchpadReport.maximumY)))"
+    }
+}
+
 private final class DeviceProbe {
     let device: IOHIDDevice
     let usagePage: Int
@@ -18,6 +39,11 @@ private final class DeviceProbe {
     var reportBuffer: UnsafeMutablePointer<UInt8>
     var lastReports: [UInt8: [UInt8]] = [:]
     var isOpen = false
+    /// Per-contact reports grouped by `scanTime`, so a capture can answer "how
+    /// many fingers were down at once" and "how much span did they cover"
+    /// instead of only showing a flat list of reports.
+    private var padFrames = TrackpadFrameBuilder()
+    private var padObservation = PadObservation()
 
     init?(device: IOHIDDevice, showRaw: Bool) {
         self.device = device
@@ -85,12 +111,54 @@ private final class DeviceProbe {
             decoded = " PEN pressure=\(pen.pressure)/\(PenReport.maximumPressure) tip=\(pen.tipSwitch) range=\(pen.inRange) barrel=\(pen.barrelSwitch) eraser=\(pen.eraser) tilt=(\(pen.tiltX),\(pen.tiltY)) x=\(pen.x) y=\(pen.y) scan=\(pen.scanTime)"
         } else if usagePage == 0x01, usage == 0x06, let pad = TouchpadReport(bytes: report, count: length) {
             decoded = " PAD id=\(pad.contactID) tip=\(pad.tipSwitch) confidence=\(pad.confidence) x=\(pad.x) y=\(pad.y) count=\(pad.contactCount) button=\(pad.button) scan=\(pad.scanTime)"
+            let update = padFrames.append(pad, timestamp: Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000)
+            observe(pad, update: update)
         } else if usagePage == 0x01, usage == 0x06, let mouse = RelativeMouseReport(bytes: report, count: length) {
             decoded = " MOUSE buttons=\(mouse.buttons) dx=\(mouse.deltaX) dy=\(mouse.deltaY) wheel=\(mouse.wheel)"
         }
 
         print("\(timestamp) \(label) id=\(id) [\(hex)]\(decoded)")
     }
+
+    /// Folds a touchpad report into `padObservation` and prints one line per
+    /// completed tick. A tick is the set of contacts sharing one `scanTime`,
+    /// which is the unit a multi-finger recognizer actually reasons about.
+    private func observe(_ pad: TouchpadReport, update: TrackpadFrameUpdate) {
+        padObservation.reportCount += 1
+        if pad.tipSwitch {
+            padObservation.observedIDs.insert(pad.contactID)
+            padObservation.minimumX = min(padObservation.minimumX, pad.x)
+            padObservation.maximumX = max(padObservation.maximumX, pad.x)
+            padObservation.minimumY = min(padObservation.minimumY, pad.y)
+            padObservation.maximumY = max(padObservation.maximumY, pad.y)
+        }
+        if let completed = update.completedTick {
+            record(completed, tickIndex: update.tickIndex)
+        }
+        // The trailing tick is still open: count it, because a static multi-finger
+        // hold sends no further scanTime and would otherwise be invisible.
+        let openCount = padFrames.currentTick?.contactCount ?? 0
+        padObservation.maximumSimultaneousContacts = max(padObservation.maximumSimultaneousContacts, openCount)
+    }
+
+    private func record(_ tick: TrackpadTick, tickIndex: UInt64) {
+        padObservation.tickCount += 1
+        padObservation.maximumContactsPerTick = max(padObservation.maximumContactsPerTick, tick.contactCount)
+        padObservation.maximumSimultaneousContacts = max(padObservation.maximumSimultaneousContacts, tick.contactCount)
+        guard tick.contactCount > 1 else { return }
+        let ids = tick.activeContacts.map(\.contactID).sorted()
+        let span = tick.firstTwoContactDistance.map { String(format: "%.0f", $0) } ?? "-"
+        print("TICK \(tickIndex) scan=\(tick.scanTime) contacts=\(tick.contactCount) ids=\(ids) firstTwoSpan=\(span)")
+    }
+
+    /// Folds the still-open tick in when the capture ends, so the last gesture
+    /// before the deadline is not lost.
+    func finish() {
+        if let tick = padFrames.currentTick { record(tick, tickIndex: padFrames.tickIndex) }
+    }
+
+    var summary: String { padObservation.summary }
+    var isSilent: Bool { padObservation.isEmpty }
 }
 
 private final class Probe {
@@ -130,6 +198,10 @@ private final class Probe {
         print("Waiting up to \(Int(duration))s for TNT go \(String(TNTGoUSB.vendorID, radix: 16)):\(String(TNTGoUSB.productID, radix: 16)); raw=\(showRaw)")
         RunLoop.current.run(until: Date().addingTimeInterval(duration))
         IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+        for deviceProbe in devices.values {
+            deviceProbe.finish()
+            if !deviceProbe.isSilent { print(deviceProbe.summary) }
+        }
         print("Captured \(devices.count) HID interfaces")
     }
 }

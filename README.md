@@ -549,6 +549,17 @@ Developer ID。若安装后只有“虚拟设备未加载”，可用
 `ContactCount` 写成 0，因此手势引擎按触点 ID 和存活时间维护集合，不依赖该字段
 统计手指数。
 
+触控板一个报文只带一个触点，同一 `scanTime` 的若干报文才是同一帧。手势引擎内部
+用 `TrackpadFrameBuilder`（`Sources/TNTCore/Interactions/TrackpadFrame.swift`）把
+它们按 `scanTime` 归帧，识别本身仍逐报文进行，时序与之前完全一致；分帧只给后续
+多指几何（两指间距、两指夹角、质心）提供稳定输入。
+
+手势的“哪个手势对应哪个动作、默认开还是关”集中在
+`TrackpadGestureMapping`（`Sources/TNTCore/Interactions/TrackpadGestureMapping.swift`），
+阈值集中在 `TrackpadThresholds`。两者默认值就是当前行为，`currentBehavior` 与
+`macBookReference` 两套预设都有单元测试；引擎可用 `updateThresholds(_:)` 调整阈值，
+`reset()` 不会丢掉配置。
+
 ## 诊断
 
 ```zsh
@@ -559,6 +570,11 @@ open -n "dist/TNT Go Probe.app" --args \
 
 触控板接口需要输入监控权限，触屏接口通常可独立读取。可使用任意长文档手动
 检查点击、滚动方向和坐标映射。
+
+多指取证时，每帧超过一个触点会额外打印一行 `TICK`，包含该帧触点数和前两指的
+间距；结束时每个接口输出一行 `PADSTATS`，给出报文数、帧数、最大同时触点数、
+出现过的 contact ID 以及 X/Y 的实际范围。单指、双指、三指、四指各做十次即可
+判断这块板子能同时识别几指、可用的几何跨度是多少。
 
 ## 代码结构
 
