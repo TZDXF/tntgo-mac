@@ -77,8 +77,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let menu = NSMenu()
         menu.delegate = self
-        // SwiftUI sliders live in a custom item without a menu action. Keep
-        // that item interactive instead of letting AppKit disable it.
         menu.autoenablesItems = false
         let batteryPercentage = NSMenuItem(title: "电池电量：读取中…", action: nil, keyEquivalent: "")
         batteryPercentage.isEnabled = false
@@ -89,15 +87,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         batteryStateMenuItem = batteryState
         menu.addItem(batteryState)
         menu.addItem(.separator())
-        if let systemControls {
-            let controlsItem = NSMenuItem()
-            let controlsView = NSHostingView(rootView: SystemControlView(model: systemControls))
-            controlsView.frame = NSRect(origin: .zero, size: controlsView.fittingSize)
-            controlsItem.view = controlsView
-            controlsItem.isEnabled = true
-            menu.addItem(controlsItem)
-            menu.addItem(.separator())
-        }
         let settings = NSMenuItem(title: "设置与权限…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
