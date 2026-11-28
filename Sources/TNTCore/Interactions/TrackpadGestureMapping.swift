@@ -166,22 +166,22 @@ public struct TrackpadGestureMapping: Equatable, Sendable {
     /// Applies one user-facing toggle. Switching on a gesture whose exclusive
     /// partner is on turns that partner off, so the mapping never carries a
     /// conflict that the recognizer would have to guess about.
+    ///
+    /// A gesture without a rule is left untouched: appending one would create an
+    /// "enabled but does nothing" entry (`binding: .none`), which reads like a
+    /// working gesture in the settings page. Call `withBinding` first to
+    /// introduce a gesture, then toggle it.
     public func withEnabled(_ enabled: Bool, for gesture: TrackpadGesture) -> TrackpadGestureMapping {
         var updatedRules = rules
-        if let index = updatedRules.firstIndex(where: { $0.gesture == gesture }) {
-            let existing = updatedRules[index]
-            updatedRules[index] = TrackpadGestureRule(
-                gesture: existing.gesture,
-                enabled: enabled,
-                binding: existing.binding
-            )
-        } else {
-            updatedRules.append(TrackpadGestureRule(
-                gesture: gesture,
-                enabled: enabled,
-                binding: .none
-            ))
+        guard let index = updatedRules.firstIndex(where: { $0.gesture == gesture }) else {
+            return self
         }
+        let existing = updatedRules[index]
+        updatedRules[index] = TrackpadGestureRule(
+            gesture: existing.gesture,
+            enabled: enabled,
+            binding: existing.binding
+        )
         if enabled {
             for other in gesture.mutuallyExclusiveWith {
                 guard let index = updatedRules.firstIndex(where: { $0.gesture == other }) else { continue }

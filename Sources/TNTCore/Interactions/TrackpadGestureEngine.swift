@@ -63,7 +63,7 @@ public struct TrackpadGestureEngine: Sendable {
     private var thresholds: TrackpadThresholds
     /// Which gesture is bound to what. The engine only consults the binding of
     /// one of two three-finger swipes that are mutually exclusive.
-    private let mapping: TrackpadGestureMapping
+    private var mapping: TrackpadGestureMapping
     /// Groups per-contact reports into `scanTime` ticks. Kept in lockstep with
     /// the report stream so later slices can evaluate multi-contact geometry
     /// per tick; recognition itself still runs per report (unchanged timeline).
@@ -92,6 +92,12 @@ public struct TrackpadGestureEngine: Sendable {
         self.thresholds = thresholds
     }
 
+    /// Swaps the mapping in place. Rebuilding the engine would drop the frame
+    /// counter and the in-flight contact state, so S2/S4 change mappings here.
+    public mutating func updateMapping(_ mapping: TrackpadGestureMapping) {
+        self.mapping = mapping
+    }
+
     public mutating func reset() {
         self = Self(thresholds: thresholds, mapping: mapping)
     }
@@ -101,7 +107,11 @@ public struct TrackpadGestureEngine: Sendable {
         return process(sample: TrackpadContactSample(report: report, timestamp: timestamp))
     }
 
-    public mutating func process(sample: TrackpadContactSample) -> [TrackpadAction] {
+    /// Report-level entry point after framing. Deliberately not public: the
+    /// only supported way in is `process(report:timestamp:)`, which also keeps
+    /// `frames` in lockstep. A public sample-only entry would silently leave
+    /// `frames` empty for whoever calls it next.
+    mutating func process(sample: TrackpadContactSample) -> [TrackpadAction] {
         let report = sample.report
         let timestamp = sample.timestamp
         let id = report.contactID

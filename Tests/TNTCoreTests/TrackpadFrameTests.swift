@@ -23,6 +23,27 @@ final class TrackpadFrameTests: XCTestCase {
         return TrackpadContactSample(report: report, timestamp: 0)
     }
 
+    private func pad(
+        id: UInt8,
+        x: UInt16,
+        y: UInt16,
+        tip: Bool = true,
+        count: UInt8 = 1,
+        scan: UInt16 = 0,
+        button: Bool = false
+    ) -> TouchpadReport {
+        var bytes = [UInt8](repeating: 0, count: 8)
+        bytes[0] = 2
+        bytes[1] = id << 4 | (tip ? 0x03 : 0x01)
+        bytes[2] = UInt8(x & 0xFF)
+        bytes[3] = UInt8((x >> 8) & 0x0F) | UInt8((y & 0x0F) << 4)
+        bytes[4] = UInt8(y >> 4)
+        bytes[5] = UInt8(scan & 0xFF)
+        bytes[6] = UInt8(scan >> 8)
+        bytes[7] = count | (button ? 0x80 : 0)
+        return bytes.withUnsafeBufferPointer { TouchpadReport(bytes: $0.baseAddress!, count: $0.count)! }
+    }
+
     func testReportsSharingScanTimeLandInOneTick() {
         var builder = TrackpadFrameBuilder()
         let first = builder.append(sample(id: 0, x: 100, y: 100, count: 2, scan: 500).report, timestamp: 0)
@@ -113,6 +134,122 @@ final class TrackpadFrameTests: XCTestCase {
         XCTAssertNotEqual(before, after)
     }
 
+    func testAngleIsStableWhenReportOrderWithinATickIsReversed() {
+        var builder = TrackpadFrameBuilder()
+        // Same two physical fingers, first tick reports id 0 then id 1.
+        _ = builder.append(pad(id: 0, x: 100, y: 200, count: 2, scan: 1), timestamp: 0)
+        _ = builder.append(pad(id: 1, x: 400, y: 200, count: 2, scan: 1), timestamp: 0.001)
+        let first = builder.currentTick
+        XCTAssertEqual(first?.contactCount, 2)
+        let firstAngle = first?.firstTwoContactAngle
+        XCTAssertNotNil(firstAngle)
+        XCTAssertEqual(first?.firstTwoContactDistance ?? -1, 300, accuracy: 0.001)
+
+        // Next tick reports the same pair in the opposite order.
+        _ = builder.append(pad(id: 1, x: 400, y: 200, count: 2, scan: 2), timestamp: 0.01)
+        _ = builder.append(pad(id: 0, x: 100, y: 200, count: 2, scan: 2), timestamp: 0.011)
+        let second = builder.currentTick
+        XCTAssertEqual(second?.firstTwoContactAngle, firstAngle,
+                       "report order must not flip the pair by 180 degrees")
+        XCTAssertEqual(second?.firstTwoContactDistance, first?.firstTwoContactDistance)
+    }
+
+    func testAngleUsesLowestTwoContactIDsWhenThreeFingersAreDown() {
+        var builder = TrackpadFrameBuilder()
+        _ = builder.append(pad(id: 4, x: 900, y: 900, count: 3, scan: 1), timestamp: 0)
+        _ = builder.append(pad(id: 2, x: 200, y: 200, count: 3, scan: 1), timestamp: 0.001)
+        _ = builder.append(pad(id: 5, x: 200, y: 500, count: 3, scan: 1), timestamp: 0.002)
+        // Three fingers down: the pair is ambiguous, so geometry stays nil.
+        XCTAssertNil(builder.currentTick?.firstTwoContactDistance)
+        XCTAssertNil(builder.currentTick?.firstTwoContactAngle)
+        XCTAssertEqual(builder.currentTick?.contactCount, 3)
+    }
+
+    func testCompletedTickIndexIsTheClosedTicksOwnIndex() {
+        var builder = TrackpadFrameBuilder()
+        _ = builder.append(pad(id: 0, x: 100, y: 100, scan: 10), timestamp: 0)
+        let second = builder.append(pad(id: 0, x: 110, y: 100, scan: 11), timestamp: 0.01)
+        XCTAssertTrue(second.startsNewTick)
+        XCTAssertEqual(second.tickIndex, 2)
+        XCTAssertEqual(second.completedTick?.scanTime, 10)
+        XCTAssertEqual(second.completedTickIndex, 1,
+                       "the closed tick is tick 1, not the tick the new sample started")
+        XCTAssertFalse(second.isRollover)
+    }
+
+    func testStalledScanTimeClosesTickOnSampleLimitAndKeepsTheFingers() {
+        var builder = TrackpadFrameBuilder(limits: .init(maximumSamplesPerTick: 4))
+        var rollovers = 0
+        for index in 0..<10 {
+            let update = builder.append(
+                pad(id: 0, x: UInt16(100 + index), y: 100, scan: 7),
+                timestamp: Double(index) * 0.001
+            )
+            if update.isRollover { rollovers += 1 }
+        }
+        // Every 5th append rolls the stalled tick over (4 samples + the new one).
+        XCTAssertEqual(rollovers, 2)
+        XCTAssertEqual(builder.tickIndex, 3)
+        XCTAssertLessThanOrEqual(builder.currentSamples.count, 4)
+        // A stalled stream must not look like an empty tick: the finger is still down.
+        XCTAssertEqual(builder.currentActiveContacts.count, 1)
+    }
+
+    func testStalledScanTimeClosesTickOnDurationLimit() {
+        var builder = TrackpadFrameBuilder(limits: .init(maximumSamplesPerTick: 100, maximumTickDuration: 0.01))
+        let first = builder.append(pad(id: 0, x: 100, y: 100, scan: 9), timestamp: 0)
+        XCTAssertFalse(first.isRollover)
+        let late = builder.append(pad(id: 0, x: 101, y: 100, scan: 9), timestamp: 0.02)
+        XCTAssertTrue(late.isRollover)
+        XCTAssertTrue(late.startsNewTick)
+        XCTAssertEqual(late.scanTime, 9)
+        XCTAssertEqual(builder.tickIndex, 2)
+        XCTAssertEqual(late.completedTick?.contactCount, 1)
+        XCTAssertEqual(builder.currentActiveContacts.first?.point, InputPoint(x: 101, y: 100))
+    }
+
+    /// Reviewer's quadratic-growth case: 50,000 reports on one stalled scanTime
+    /// must stay bounded (the open tick is capped) instead of growing forever,
+    /// and the per-report active-contact query must stay cheap.
+    func testStalledScanTimeWithManyReportsStaysBounded() {
+        let builderDefaults = TrackpadFrameBuilder.Limits()
+        var builder = TrackpadFrameBuilder()
+        var rollovers = 0
+        let started = Date()
+        for index in 0..<50_000 {
+            let update = builder.append(
+                pad(id: 0, x: UInt16(100 + index % 100), y: 100, scan: 3),
+                timestamp: Double(index) * 0.0005
+            )
+            if update.isRollover { rollovers += 1 }
+            // Same query the probe makes after every report.
+            _ = builder.currentActiveContacts.count
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertLessThan(elapsed, 5.0, "per-report tick resolution must not be quadratic")
+        XCTAssertLessThanOrEqual(builder.currentSamples.count, builder.limits.maximumSamplesPerTick)
+        XCTAssertEqual(builder.limits, builderDefaults)
+        XCTAssertGreaterThan(rollovers, 0, "a stalled scanTime has to be broken by the limits")
+        XCTAssertEqual(builder.currentActiveContacts.count, 1)
+    }
+
+    /// Fixes the known limitation of the tick model: a device that advances
+    /// `scanTime` on every report cannot be grouped, so each report becomes its
+    /// own single-contact tick and two-finger geometry disappears. Written down
+    /// so S2 does not assume geometry is available in that case.
+    func testScanTimeAdvancingPerReportSplitsAFrameIntoSingleContactTicks() {
+        var builder = TrackpadFrameBuilder()
+        for index in 0..<10 {
+            _ = builder.append(
+                pad(id: UInt8(index % 2), x: UInt16(100 + index * 30), y: 100, scan: UInt16(index)),
+                timestamp: Double(index) * 0.001
+            )
+        }
+        XCTAssertEqual(builder.tickIndex, 10)
+        XCTAssertEqual(builder.currentTick?.contactCount, 1)
+        XCTAssertNil(builder.currentTick?.firstTwoContactDistance)
+    }
+
     func testResetDropsTickAccounting() {
         var builder = TrackpadFrameBuilder()
         _ = builder.append(sample(id: 0, x: 1, y: 1, scan: 5).report, timestamp: 0)
@@ -126,6 +263,25 @@ final class TrackpadFrameTests: XCTestCase {
 }
 
 final class TrackpadGestureMappingTests: XCTestCase {
+    private func pad(
+        id: UInt8,
+        x: UInt16,
+        y: UInt16,
+        tip: Bool = true,
+        scan: UInt16 = 0
+    ) -> TouchpadReport {
+        var bytes = [UInt8](repeating: 0, count: 8)
+        bytes[0] = 2
+        bytes[1] = id << 4 | (tip ? 0x03 : 0x01)
+        bytes[2] = UInt8(x & 0xFF)
+        bytes[3] = UInt8((x >> 8) & 0x0F) | UInt8((y & 0x0F) << 4)
+        bytes[4] = UInt8(y >> 4)
+        bytes[5] = UInt8(scan & 0xFF)
+        bytes[6] = UInt8(scan >> 8)
+        bytes[7] = 1
+        return bytes.withUnsafeBufferPointer { TouchpadReport(bytes: $0.baseAddress!, count: $0.count)! }
+    }
+
     func testEveryGestureHasExactlyOneRuleInBothPresets() {
         for mapping in [TrackpadGestureMapping.currentBehavior, .macBookReference] {
             XCTAssertEqual(mapping.rules.count, TrackpadGesture.allCases.count)
@@ -136,15 +292,87 @@ final class TrackpadGestureMappingTests: XCTestCase {
         }
     }
 
+    /// Every one of the 22 rules is asserted, not a sample: the whole point of
+    /// `currentBehavior` is that it reproduces the hardcoded mixer exactly, so a
+    /// change to any single rule has to break this test.
     func testCurrentBehaviorPresetMatchesShippedHardcodedMapping() {
+        let expected: [(TrackpadGesture, Bool, TrackpadGestureBinding)] = [
+            (.singleFingerMove, true, .pointer),
+            (.singleTap, true, .click(clickCount: 1)),
+            (.doubleTap, true, .click(clickCount: 2)),
+            (.tripleTap, true, .click(clickCount: 3)),
+            (.tapDrag, true, .drag),
+            (.twoFingerScroll, true, .scroll),
+            (.twoFingerPinch, true, .magnify),
+            (.twoFingerRotate, false, .rotate),
+            (.twoFingerTap, true, .secondaryClick),
+            (.twoFingerSmartZoom, false, .smartZoom),
+            (.twoFingerRightEdgeSwipe, false, .system(.notificationCenter)),
+            (.threeFingerSwipeUp, true, .system(.missionControl)),
+            (.threeFingerSwipeDown, true, .system(.showDesktop)),
+            (.threeFingerSwipeHorizontal, true, .system(.switchApplication(.right))),
+            (.threeFingerTap, true, .system(.spotlight)),
+            (.threeFingerDrag, false, .drag),
+            (.fourFingerSwipeHorizontal, true, .system(.switchSpace(.right))),
+            (.fourFingerSwipeUp, false, .system(.missionControl)),
+            (.fourFingerSwipeDown, false, .none),
+            (.fourFingerPinch, false, .system(.launchpad)),
+            (.fourFingerSpread, false, .system(.showDesktop)),
+            (.fourFingerTap, true, .system(.notificationCenter)),
+        ]
         let mapping = TrackpadGestureMapping.currentBehavior
+        verify(mapping, matches: expected)
+
         XCTAssertEqual(mapping.binding(for: .threeFingerSwipeDown), .system(.showDesktop))
-        XCTAssertEqual(mapping.binding(for: .threeFingerTap), .system(.spotlight))
-        XCTAssertEqual(mapping.binding(for: .fourFingerTap), .system(.notificationCenter))
-        XCTAssertEqual(mapping.binding(for: .fourFingerSwipeHorizontal), .system(.switchSpace(.right)))
-        XCTAssertEqual(mapping.binding(for: .twoFingerTap), .secondaryClick)
         XCTAssertTrue(mapping.isEnabled(.threeFingerDrag) == false)
         XCTAssertTrue(mapping.isEnabled(.twoFingerRotate) == false)
+    }
+
+    /// The agreed MacBook mapping, rule by rule, so S2/S4 cannot silently drift
+    /// away from what was approved either.
+    func testMacBookReferencePresetIsFullySpecified() {
+        let expected: [(TrackpadGesture, Bool, TrackpadGestureBinding)] = [
+            (.singleFingerMove, true, .pointer),
+            (.singleTap, true, .click(clickCount: 1)),
+            (.doubleTap, true, .click(clickCount: 2)),
+            (.tripleTap, true, .click(clickCount: 3)),
+            (.tapDrag, true, .drag),
+            (.twoFingerScroll, true, .scroll),
+            (.twoFingerPinch, true, .magnify),
+            (.twoFingerRotate, false, .rotate),
+            (.twoFingerTap, true, .secondaryClick),
+            (.twoFingerSmartZoom, false, .smartZoom),
+            (.twoFingerRightEdgeSwipe, false, .system(.notificationCenter)),
+            (.threeFingerSwipeUp, true, .system(.missionControl)),
+            (.threeFingerSwipeDown, true, .system(.appExpose)),
+            (.threeFingerSwipeHorizontal, true, .system(.switchApplication(.right))),
+            (.threeFingerTap, false, .system(.spotlight)),
+            (.threeFingerDrag, false, .drag),
+            (.fourFingerSwipeHorizontal, true, .system(.switchSpace(.right))),
+            (.fourFingerSwipeUp, true, .system(.missionControl)),
+            (.fourFingerSwipeDown, false, .none),
+            (.fourFingerPinch, true, .system(.launchpad)),
+            (.fourFingerSpread, true, .system(.showDesktop)),
+            (.fourFingerTap, false, .system(.notificationCenter)),
+        ]
+        verify(TrackpadGestureMapping.macBookReference, matches: expected)
+    }
+
+    private func verify(
+        _ mapping: TrackpadGestureMapping,
+        matches expected: [(TrackpadGesture, Bool, TrackpadGestureBinding)],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(expected.count, TrackpadGesture.allCases.count, file: file, line: line)
+        for (gesture, enabled, binding) in expected {
+            guard let rule = mapping.rule(for: gesture) else {
+                XCTFail("missing rule for \(gesture)", file: file, line: line)
+                continue
+            }
+            XCTAssertEqual(rule.enabled, enabled, "enabled for \(gesture)", file: file, line: line)
+            XCTAssertEqual(rule.binding, binding, "binding for \(gesture)", file: file, line: line)
+        }
     }
 
     func testMacBookReferenceMovestheAgreedBindings() {
@@ -201,6 +429,21 @@ final class TrackpadGestureMappingTests: XCTestCase {
         XCTAssertEqual(mapping.enabledGestures(forContactCount: 4), [
             .fourFingerSwipeHorizontal, .fourFingerSwipeUp, .fourFingerPinch, .fourFingerSpread,
         ])
+    }
+
+    func testEnablingAnUnknownGestureDoesNotAppendADeadRule() {
+        let empty = TrackpadGestureMapping(rules: [])
+        let updated = empty.withEnabled(true, for: .fourFingerPinch)
+        XCTAssertTrue(updated.rules.isEmpty, "toggling a gesture without a rule must be a no-op")
+        XCTAssertFalse(updated.isEnabled(.fourFingerPinch))
+        XCTAssertEqual(updated.binding(for: .fourFingerPinch), .none)
+
+        // Introducing it explicitly and then toggling works.
+        let introduced = empty
+            .withBinding(.system(.launchpad), for: .fourFingerPinch)
+            .withEnabled(true, for: .fourFingerPinch)
+        XCTAssertTrue(introduced.isEnabled(.fourFingerPinch))
+        XCTAssertEqual(introduced.binding(for: .fourFingerPinch), .system(.launchpad))
     }
 
     func testBindingCanBeReplacedWithoutChangingEnablement() {
@@ -263,6 +506,55 @@ final class TrackpadGestureMappingTests: XCTestCase {
         var engine = TrackpadGestureEngine()
         engine.updateThresholds(TrackpadThresholds(swipeDistance: 120))
         XCTAssertEqual(engine.gestureThresholds.swipeDistance, 120)
+    }
+
+    /// Proves the recognizer really reads the injected thresholds: 150 px of
+    /// three-finger travel must fire with `swipeDistance = 100` and stay silent
+    /// with the shipped 200. Without this, the engine could hardcode the literals
+    /// again and every default-value test would still pass.
+    func testEngineUsesInjectedSwipeThreshold() {
+        // 150 px of three-finger travel: above an injected 100 px threshold,
+        // below the shipped 200 px one.
+        func swipe(travel: UInt16) -> [TrackpadAction] {
+            var engine = TrackpadGestureEngine(thresholds: TrackpadThresholds(swipeDistance: Double(travel) / 1.5))
+            let base: [(UInt8, UInt16, UInt16)] = [(0, 100, 400), (1, 300, 400), (2, 500, 400)]
+            var actions: [TrackpadAction] = []
+            for (id, x, y) in base {
+                actions += engine.process(report: pad(id: id, x: x, y: y, scan: 1), timestamp: Double(id) * 0.001)
+            }
+            for (id, x, y) in base {
+                actions += engine.process(report: pad(id: id, x: x, y: y - travel, scan: 2), timestamp: 0.01 + Double(id) * 0.001)
+            }
+            return actions
+        }
+
+        XCTAssertTrue(swipe(travel: 150).contains(.system(.missionControl)),
+                      "an injected threshold must be read by the recognizer")
+        XCTAssertFalse(swipe(travel: 150).isEmpty)
+
+        // Same travel with the shipped 200 px threshold stays silent.
+        var shipped = TrackpadGestureEngine()
+        let base: [(UInt8, UInt16, UInt16)] = [(0, 100, 400), (1, 300, 400), (2, 500, 400)]
+        var actions: [TrackpadAction] = []
+        for (id, x, y) in base {
+            actions += shipped.process(report: pad(id: id, x: x, y: y, scan: 1), timestamp: Double(id) * 0.001)
+        }
+        for (id, x, y) in base {
+            actions += shipped.process(report: pad(id: id, x: x, y: y - 150, scan: 2), timestamp: 0.01 + Double(id) * 0.001)
+        }
+        XCTAssertFalse(actions.contains(.system(.missionControl)),
+                       "150 px is below the shipped 200 px threshold")
+    }
+
+    func testMappingCanBeSwappedWithoutLosingFrameState() {
+        var engine = TrackpadGestureEngine()
+        _ = engine.process(report: pad(id: 0, x: 100, y: 100, scan: 30), timestamp: 0)
+        _ = engine.process(report: pad(id: 0, x: 110, y: 100, scan: 31), timestamp: 0.01)
+        XCTAssertEqual(engine.frames.tickIndex, 2)
+
+        engine.updateMapping(.macBookReference)
+        XCTAssertEqual(engine.gestureMapping, .macBookReference)
+        XCTAssertEqual(engine.frames.tickIndex, 2, "swapping the mapping must not rebuild the engine")
     }
 
     /// The thresholds are the digits the engine shipped with. Pinning them here

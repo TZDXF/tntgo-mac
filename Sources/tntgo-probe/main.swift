@@ -15,18 +15,30 @@ private struct PadObservation {
     var tickCount = 0
     var maximumSimultaneousContacts = 0
     var maximumContactsPerTick = 0
+    var rolloverCount = 0
     var observedIDs: Set<UInt8> = []
     var minimumX = UInt16.max
     var maximumX: UInt16 = 0
     var minimumY = UInt16.max
     var maximumY: UInt16 = 0
+    /// Distribution of `tipSwitch` × `confidence` (the descriptor's Touch Valid
+    /// `0x47` bit). S0 needs this to decide whether the "empty slot" report the
+    /// device sends (`id=0 & tip=0`) also clears Touch Valid; until then the
+    /// frame layer must not filter on it.
+    var tipOnConfidenceOn = 0
+    var tipOnConfidenceOff = 0
+    var tipOffConfidenceOn = 0
+    var tipOffConfidenceOff = 0
+    /// Reports that look like the empty slot: `id == 0 && tip == false`.
+    var emptySlotZeroID = 0
 
     var isEmpty: Bool { reportCount == 0 }
 
     var summary: String {
         let spanX = maximumX > minimumX ? Int(maximumX) - Int(minimumX) : 0
         let spanY = maximumY > minimumY ? Int(maximumY) - Int(minimumY) : 0
-        return "PADSTATS reports=\(reportCount) ticks=\(tickCount) maxContacts=\(maximumSimultaneousContacts) maxContactsInTick=\(maximumContactsPerTick) ids=[\(observedIDs.sorted().map(String.init).joined(separator: ","))] x=\(minimumX)...\(maximumX) (span \(spanX)/\(Int(TouchpadReport.maximumX))) y=\(minimumY)...\(maximumY) (span \(spanY)/\(Int(TouchpadReport.maximumY)))"
+        let confidence = "confidence=(tip1/conf1:\(tipOnConfidenceOn) tip1/conf0:\(tipOnConfidenceOff) tip0/conf1:\(tipOffConfidenceOn) tip0/conf0:\(tipOffConfidenceOff)) emptySlot(id0&tip0)=\(emptySlotZeroID)"
+        return "PADSTATS reports=\(reportCount) ticks=\(tickCount) maxContacts=\(maximumSimultaneousContacts) maxContactsInTick=\(maximumContactsPerTick) rollovers=\(rolloverCount) ids=[\(observedIDs.sorted().map(String.init).joined(separator: ","))] x=\(minimumX)...\(maximumX) (span \(spanX)/\(Int(TouchpadReport.maximumX))) y=\(minimumY)...\(maximumY) (span \(spanY)/\(Int(TouchpadReport.maximumY))) \(confidence)"
     }
 }
 
@@ -125,6 +137,14 @@ private final class DeviceProbe {
     /// which is the unit a multi-finger recognizer actually reasons about.
     private func observe(_ pad: TouchpadReport, update: TrackpadFrameUpdate) {
         padObservation.reportCount += 1
+        switch (pad.tipSwitch, pad.confidence) {
+        case (true, true): padObservation.tipOnConfidenceOn += 1
+        case (true, false): padObservation.tipOnConfidenceOff += 1
+        case (false, true): padObservation.tipOffConfidenceOn += 1
+        case (false, false): padObservation.tipOffConfidenceOff += 1
+        }
+        if !pad.tipSwitch && pad.contactID == 0 { padObservation.emptySlotZeroID += 1 }
+        if update.isRollover { padObservation.rolloverCount += 1 }
         if pad.tipSwitch {
             padObservation.observedIDs.insert(pad.contactID)
             padObservation.minimumX = min(padObservation.minimumX, pad.x)
@@ -133,11 +153,13 @@ private final class DeviceProbe {
             padObservation.maximumY = max(padObservation.maximumY, pad.y)
         }
         if let completed = update.completedTick {
-            record(completed, tickIndex: update.tickIndex)
+            record(completed, tickIndex: update.completedTickIndex ?? update.tickIndex)
         }
         // The trailing tick is still open: count it, because a static multi-finger
         // hold sends no further scanTime and would otherwise be invisible.
-        let openCount = padFrames.currentTick?.contactCount ?? 0
+        // `currentActiveContacts` is O(contacts); resolving a whole tick per
+        // report would make the probe quadratic in the sample count.
+        let openCount = padFrames.currentActiveContacts.count
         padObservation.maximumSimultaneousContacts = max(padObservation.maximumSimultaneousContacts, openCount)
     }
 
