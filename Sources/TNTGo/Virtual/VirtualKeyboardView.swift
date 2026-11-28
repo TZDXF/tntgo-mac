@@ -9,6 +9,9 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
     var isShifted = false {
         didSet { if isShifted != oldValue { needsDisplay = true } }
     }
+    var isCapsLocked = false {
+        didSet { if isCapsLocked != oldValue { needsDisplay = true } }
+    }
     var modifiers: VirtualModifiers = [] {
         didSet { if modifiers != oldValue { needsDisplay = true } }
     }
@@ -29,6 +32,7 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
             bounds: bounds,
             mode: mode,
             isShifted: isShifted,
+            isCapsLocked: isCapsLocked,
             modifiers: modifiers,
             lastArmedModifierSide: lastArmedModifierSide
         )
@@ -53,7 +57,8 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
                 fill = layout.isSecondary(key) ? .virtualKeyModifierFill : .virtualKeyFill
             }
             fill.setFill()
-            NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).fill()
+            let cornerRadius = min(5, frame.height * 0.12)
+            NSBezierPath(roundedRect: frame, xRadius: cornerRadius, yRadius: cornerRadius).fill()
             let size = labelSize(for: key, in: frame)
             VirtualPanelDrawing.drawLabel(
                 label,
@@ -65,11 +70,15 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
     }
 
     private func labelSize(for key: VirtualKey, in frame: CGRect) -> CGFloat {
-        let base = min(frame.height * 0.5, 19)
+        let label = layout.label(for: key)
+        let byHeight = min(frame.height * 0.42, 18)
+        let characterCount = max(1, CGFloat(label.count))
+        let byWidth = max(1, frame.width - 6) / max(1, characterCount * 0.68)
         switch key {
-        case .shift, .delete, .returnKey, .modifier, .mode, .inputSource: return min(base, 13)
-        case .space: return min(base, 13)
-        default: return base
+        case .shift, .rightShift, .capsLock, .tab, .delete, .returnKey, .modifier, .mode, .inputSource, .space:
+            return max(8, min(byHeight, byWidth, 13))
+        default:
+            return max(9, min(byHeight, byWidth))
         }
     }
 }

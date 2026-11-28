@@ -316,7 +316,7 @@ final class AutoKeyboardTests: XCTestCase {
 
     func testRestoreGrowsASmallerThanMinimumFrameThenClamps() {
         // A frame saved before the shrink path existed, sitting low on screen.
-        let tooSmallAndLow = CGRect(x: 300, y: 520, width: 320, height: 160)
+        let tooSmallAndLow = CGRect(x: 300, y: 520, width: 180, height: 160)
         let restored = VirtualPanelResize.sanitizedForRestore(
             frame: tooSmallAndLow,
             minimumSize: keyboardMinimumSize,

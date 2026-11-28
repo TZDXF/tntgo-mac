@@ -446,6 +446,7 @@ final class VirtualInputController {
     private func applyKeyboardState() {
         keyboardView?.mode = keyboardState.mode
         keyboardView?.isShifted = keyboardState.isShifted
+        keyboardView?.isCapsLocked = keyboardState.isCapsLocked
         keyboardView?.modifiers = keyboardState.modifiers
         keyboardView?.lastArmedModifierSide = keyboardState.lastArmedModifierSide
     }
@@ -495,6 +496,7 @@ final class VirtualInputController {
         let view = VirtualKeyboardView(frame: CGRect(origin: .zero, size: frame.size))
         view.mode = keyboardState.mode
         view.isShifted = keyboardState.isShifted
+        view.isCapsLocked = keyboardState.isCapsLocked
         view.modifiers = keyboardState.modifiers
         view.lastArmedModifierSide = keyboardState.lastArmedModifierSide
         let window = VirtualPanelWindow(kind: .keyboard, frame: frame, contentView: view)
@@ -532,6 +534,7 @@ final class VirtualInputController {
 
     private func storedFrame(for panel: VirtualPanelKind) -> CGRect? {
         guard panel == .keyboard,
+              defaults.integer(forKey: Keys.keyboardFrameVersion) == Keys.currentKeyboardFrameVersion,
               let string = defaults.string(forKey: Keys.keyboardFrame) else {
             return nil
         }
@@ -560,6 +563,7 @@ final class VirtualInputController {
         guard !keyboardFrameIsAutoPlaced else { return }
         guard let frame = keyboardWindow?.frame else { return }
         defaults.set(NSStringFromRect(frame), forKey: Keys.keyboardFrame)
+        defaults.set(Keys.currentKeyboardFrameVersion, forKey: Keys.keyboardFrameVersion)
     }
 
     private func saveVisibility() {
@@ -568,6 +572,10 @@ final class VirtualInputController {
     }
 
     private enum Keys {
+        // Ignore frames from earlier layouts once so the wider default takes
+        // effect on existing installs. New manual resizes continue to persist.
+        static let currentKeyboardFrameVersion = 3
+        static let keyboardFrameVersion = "virtualKeyboardFrameVersion"
         static let trackpadVisible = "virtualTrackpadVisible"
         static let keyboardVisible = "virtualKeyboardVisible"
         static let trackpadFrame = "virtualTrackpadFrame"
