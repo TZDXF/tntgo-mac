@@ -15,6 +15,8 @@ struct TNTGoTouchDriver_IVars {
     uint64_t eventCount;
     bool touchSessionStarted;
     bool suppressBottomSession;
+    bool compositeInput;
+    uint64_t filteredPointerReports;
 };
 
 bool TNTGoTouchDriver::init()
@@ -39,11 +41,30 @@ void TNTGoTouchDriver::free()
 
 kern_return_t TNTGoTouchDriver::Start_Impl(IOService *provider)
 {
-    Log("Start provider for TNT go touchscreen");
+    OSDictionary *providerProperties = nullptr;
+    if (provider->CopyProperties(&providerProperties) == kIOReturnSuccess && providerProperties != nullptr) {
+        OSNumber *usagePage = OSDynamicCast(OSNumber, providerProperties->getObject("PrimaryUsagePage"));
+        OSNumber *usage = OSDynamicCast(OSNumber, providerProperties->getObject("PrimaryUsage"));
+        ivars->compositeInput = usagePage != nullptr && usage != nullptr
+            && usagePage->unsigned32BitValue() == 1 && usage->unsigned32BitValue() == 6;
+    }
+    OSSafeReleaseNULL(providerProperties);
+    Log("Start provider for TNT go %{public}s", ivars->compositeInput ? "composite input" : "touchscreen");
     kern_return_t result = Start(provider, SUPERDISPATCH);
     if (result != kIOReturnSuccess) {
         Log("Parent Start failed: 0x%08x", result);
         return result;
+    }
+
+    if (ivars->compositeInput) {
+        result = RegisterService();
+        if (result != kIOReturnSuccess) {
+            Log("RegisterService for composite input failed: 0x%08x", result);
+            Stop(provider);
+            return result;
+        }
+        Log("Composite input pointer reports will be handled by the main app");
+        return kIOReturnSuccess;
     }
 
     OSDictionary *properties = OSDictionary::withCapacity(2);
@@ -83,7 +104,9 @@ kern_return_t TNTGoTouchDriver::Start_Impl(IOService *provider)
 
 kern_return_t TNTGoTouchDriver::Stop_Impl(IOService *provider)
 {
-    Log("Stop after %{public}llu digitizer events", ivars == nullptr ? 0 : ivars->eventCount);
+    Log("Stop after %{public}llu digitizer events and %{public}llu filtered pointer reports",
+        ivars == nullptr ? 0 : ivars->eventCount,
+        ivars == nullptr ? 0 : ivars->filteredPointerReports);
     return Stop(provider, SUPERDISPATCH);
 }
 
@@ -122,7 +145,24 @@ void TNTGoTouchDriver::handleReport(
 {
     constexpr uint32_t touchReportID = 43;
     constexpr uint32_t touchReportLength = 54;
+    constexpr uint32_t touchpadReportID = 2;
+    constexpr uint32_t relativeMouseReportID = 10;
     constexpr double bottomEdgeStart = 0.94;
+
+    // This USB interface combines a keyboard, a digitizer touchpad and a
+    // relative mouse. AppleUserHIDEventService can leave its global pointer
+    // button state in a drag when this device is connected, which also breaks
+    // hover for unrelated mice. The main app consumes both raw reports and
+    // posts their input with explicit button transitions. Keep only those two
+    // pointer collections away from WindowServer; keyboard reports are untouched.
+    if (ivars != nullptr && ivars->compositeInput && type == kIOHIDReportTypeInput
+        && (reportID == touchpadReportID || reportID == relativeMouseReportID)) {
+        uint64_t count = ivars->filteredPointerReports++;
+        if (count < 4 || count % 120 == 0) {
+            Log("Filter composite pointer report=%u length=%u", reportID, reportLength);
+        }
+        return;
+    }
 
     if (ivars != nullptr && type == kIOHIDReportTypeInput
         && reportID == touchReportID && reportLength >= touchReportLength - 1 && report != nullptr) {

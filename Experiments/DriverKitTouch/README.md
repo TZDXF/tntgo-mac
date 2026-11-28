@@ -1,8 +1,9 @@
 # TNT go DriverKit 原生触控验证
 
-这是与 `TNT Go.app` 分离的实验，不会被主程序构建脚本打包。目标是验证
-HIDDriverKit 创建的触屏 Event Service 能否通过 `displayUUID` 与显示器关联，进而让
-AppKit 收到真正的 `NSTouchType.direct`。
+这是与 `TNT Go.app` 分离的实验，默认不被主程序构建脚本打包；使用
+`TNTGO_NATIVE_TOUCH=1` 时会嵌入主 App。目标是验证 HIDDriverKit 创建的触屏
+Event Service 能否通过 `displayUUID` 与显示器关联，进而让 AppKit 收到真正的
+`NSTouchType.direct`。
 
 ## 已确认的基线
 
@@ -27,6 +28,28 @@ AppKit 收到真正的 `NSTouchType.direct`。
 公开研究 <https://github.com/glasses666/macOS27-external-touch> 指出，WindowServer
 可能因缺少 `displayUUID` 而拒绝关联 Digitizer。这是尚未被 Apple 公开文档确认的私有
 行为，本实验只验证，不修改 Feature Flags、WindowServer、SIP 或系统文件。
+
+## 复合接口指针过滤（Dext 4）
+
+macOS 27.2.1 下，TNT go 接入后，Apple 原生 HID Event Driver 可能把其他鼠标的
+普通移动也生成为 `otherMouseDragged`。页面中的位置命中仍可能有效，但依赖完整
+hover 状态的 `NSStatusItem.toolTip` 会被抑制；完全断开 TNT go 后恢复。
+
+Dext 4 因此增加 `PrimaryUsagePage=1`、`PrimaryUsage=6` 的复合输入匹配。该驱动只
+在 WindowServer 前过滤触控板报告 `2` 和相对鼠标报告 `10`，键盘报告保持不变。
+主 App 继续从原始 HID 接口读取并转换这两类报告，所以启用驱动后应保持主 App
+运行，才能使用 TNT go 触控板和相对鼠标输入。触屏匹配与 `displayUUID` 逻辑不变。
+
+可用以下命令确认两个接口均已由本驱动接管：
+
+```zsh
+hidutil list | grep 'Smartisan TNT go'
+systemextensionsctl list | grep dev.tntgo.mac.touchdriver
+```
+
+预期两个接口的 `UserClass` 都是 `TNTGoTouchDriver`，扩展状态为
+`activated enabled`。停用或卸载驱动会恢复 Apple 原生输入路径，但上述 hover
+问题也可能随之恢复。
 
 ## 构建
 
