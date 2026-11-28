@@ -115,7 +115,7 @@ final class TrackpadFrameTests: XCTestCase {
         XCTAssertNil(builder.currentTick?.firstTwoContactDistance)
         XCTAssertEqual(builder.currentTick?.isComplete, false)
 
-        let tick = builder.captureEndSnapshot()
+        let tick = builder.diagnosticCaptureEndSnapshot()
         XCTAssertEqual(tick?.centroid, InputPoint(x: 250, y: 200))
         XCTAssertEqual(tick?.firstTwoContactDistance, 300)
         XCTAssertEqual(tick?.firstTwoContactAngle, 0)
@@ -124,8 +124,8 @@ final class TrackpadFrameTests: XCTestCase {
         XCTAssertNil(builder.currentTick?.firstTwoContactDistance)
         XCTAssertNil(builder.currentTick?.firstTwoContactAngle)
         XCTAssertEqual(builder.currentTick?.contactCount, 3)
-        XCTAssertEqual(builder.captureEndSnapshot()?.contactCount, 3)
-        XCTAssertNil(builder.captureEndSnapshot()?.firstTwoContactDistance)
+        XCTAssertEqual(builder.diagnosticCaptureEndSnapshot()?.contactCount, 3)
+        XCTAssertNil(builder.diagnosticCaptureEndSnapshot()?.firstTwoContactDistance)
     }
 
     func testAngleTracksRotationAcrossTicks() {
@@ -297,7 +297,7 @@ final class TrackpadFrameTests: XCTestCase {
         var builder = TrackpadFrameBuilder(limits: .init(maximumSamplesPerTick: 2))
         _ = builder.append(pad(id: 0, x: 100, y: 100, count: 2, scan: 11), timestamp: 0)
         _ = builder.append(pad(id: 1, x: 400, y: 100, count: 2, scan: 11), timestamp: 0.001)
-        XCTAssertEqual(builder.captureEndSnapshot()?.firstTwoContactDistance, 300)
+        XCTAssertEqual(builder.diagnosticCaptureEndSnapshot()?.firstTwoContactDistance, 300)
 
         let rollover = builder.append(pad(id: 0, x: 130, y: 100, count: 2, scan: 11), timestamp: 0.002)
         XCTAssertTrue(rollover.isRollover)
@@ -306,9 +306,9 @@ final class TrackpadFrameTests: XCTestCase {
         XCTAssertNil(builder.currentTick?.firstTwoContactDistance)
         XCTAssertEqual(builder.currentTick?.isComplete, false)
         // ... but the carried pair really is there, as the end-of-capture view shows.
-        XCTAssertEqual(builder.captureEndSnapshot()?.firstTwoContactDistance, 270,
+        XCTAssertEqual(builder.diagnosticCaptureEndSnapshot()?.firstTwoContactDistance, 270,
                        "the carried pair must keep its geometry across the rollover")
-        XCTAssertEqual(builder.captureEndSnapshot()?.isComplete, true)
+        XCTAssertEqual(builder.diagnosticCaptureEndSnapshot()?.isComplete, true)
     }
 
     /// Carried samples belong to two ticks at once; the contract is documented,
@@ -382,7 +382,7 @@ final class TrackpadFrameTests: XCTestCase {
         // recognizer must not read geometry from it until it closes.
         XCTAssertEqual(builder.currentTick?.isComplete, false)
         XCTAssertEqual(builder.currentTick?.isPartial, false)
-        XCTAssertEqual(builder.captureEndSnapshot()?.isComplete, true)
+        XCTAssertEqual(builder.diagnosticCaptureEndSnapshot()?.isComplete, true)
     }
 
     /// The probe's per-report counter must agree with the tick-level
@@ -470,6 +470,133 @@ final class TrackpadFrameTests: XCTestCase {
         XCTAssertEqual(first?.isContinuationOf(nil), false, "no previous tick means not a continuation")
     }
 
+    // MARK: - Continuation needs time, not just scanTime
+
+    /// A stalled `scanTime` produces a long run of ticks sharing one value.
+    /// Comparing only `scanTime` declared nearly all of them a continuation
+    /// (reviewer measured 18 of 19), which would suppress rotation for a whole
+    /// stall. Only the immediate successor of a truncated tick may be one.
+    func testFrozenScanTimeRunHasExactlyOneContinuation() {
+        var builder = TrackpadFrameBuilder(limits: .init(maximumSamplesPerTick: 1, maximumTickDuration: 1))
+        var track: [TrackpadTick] = []
+        for index in 0..<19 {
+            let update = builder.append(
+                pad(id: 0, x: UInt16(100 + index), y: 200, scan: 4242),
+                timestamp: Double(index) * 0.002
+            )
+            if let closed = update.completedTick { track.append(closed) }
+        }
+        XCTAssertGreaterThanOrEqual(track.count, 2)
+        var continuations = 0
+        for (previous, current) in zip(track, track.dropFirst()) {
+            if current.isContinuationOf(previous) { continuations += 1 }
+        }
+        XCTAssertEqual(continuations, 1, "only the pair that Limits actually split is a continuation")
+    }
+
+    func testSameScanTimeHoursApartIsNotAContinuation() {
+        var tickA: TrackpadTick?
+        var tickB: TrackpadTick?
+        var builder = TrackpadFrameBuilder()
+        _ = builder.append(pad(id: 0, x: 100, y: 200, scan: 6), timestamp: 0)
+        tickA = builder.append(pad(id: 0, x: 100, y: 200, scan: 7), timestamp: 0.01).completedTick
+        // Long later, the device happens to reuse scanTime 6 again.
+        _ = builder.append(pad(id: 0, x: 900, y: 900, scan: 6), timestamp: 4000)
+        tickB = builder.append(pad(id: 0, x: 900, y: 900, scan: 7), timestamp: 4000.01).completedTick
+        XCTAssertEqual(tickB?.scanTime, 6)
+        XCTAssertEqual(tickB?.isContinuationOf(tickA), false,
+                       "the same scanTime values 4000 s apart are not one contact")
+    }
+
+    /// The gap is a parameter, not a constant hidden in the comparison.
+    func testContinuationGapIsInjectable() {
+        let first = TrackpadTick(
+            scanTime: 31, samples: [], isPartial: true,
+            index: 1, startedAt: 0, endedAt: 0.1
+        )
+        let second = TrackpadTick(
+            scanTime: 31, samples: [], isPartial: false,
+            index: 2, startedAt: 0.3, endedAt: 0.4
+        )
+        XCTAssertEqual(second.isContinuationOf(first), false, "200 ms exceeds the default 50 ms gap")
+        XCTAssertEqual(second.isContinuationOf(first, maximumGap: 0.5), true,
+                       "the gap is injectable so callers can widen it")
+    }
+
+    /// Only the immediate successor of a truncated tick is a continuation, even
+    /// when the scan value and the timing both line up: a tick three indices
+    /// later is a different contact that happens to reuse the value.
+    func testContinuationRequiresTheImmediateSuccessorIndex() {
+        let truncated = TrackpadTick(
+            scanTime: 12, samples: [], isPartial: true,
+            index: 4, startedAt: 0, endedAt: 0.01
+        )
+        let successor = TrackpadTick(
+            scanTime: 12, samples: [], index: 5, startedAt: 0.02, endedAt: 0.03
+        )
+        let later = TrackpadTick(
+            scanTime: 12, samples: [], index: 7, startedAt: 0.02, endedAt: 0.03
+        )
+        XCTAssertTrue(successor.isContinuationOf(truncated))
+        XCTAssertFalse(later.isContinuationOf(truncated), "index 7 is not the split half")
+        XCTAssertFalse(truncated.isContinuationOf(truncated), "a tick is not its own continuation")
+    }
+
+    /// The engine's latch is not an event: the event must report one closure and
+    /// then clear, or a poller replays the same frame (reviewer saw it 8 times).
+    func testClosedTickEventFiresOnlyOnTheReportThatCloses() {
+        var engine = TrackpadGestureEngine()
+        _ = engine.process(report: pad(id: 0, x: 100, y: 200, scan: 55), timestamp: 0)
+        XCTAssertFalse(engine.closedTickThisReport)
+
+        let closing = engine.process(report: pad(id: 0, x: 110, y: 200, scan: 56), timestamp: 0.01)
+        _ = closing
+        XCTAssertTrue(engine.closedTickThisReport)
+        XCTAssertEqual(engine.lastClosedTickEvent?.scanTime, 55)
+        XCTAssertEqual(engine.lastClosedTickEventIndex, 1)
+
+        // Eight more reports on the same scanTime close nothing.
+        for index in 0..<8 {
+            _ = engine.process(
+                report: pad(id: 0, x: UInt16(120 + index), y: 200, scan: 56),
+                timestamp: 0.02 + Double(index) * 0.001
+            )
+            XCTAssertFalse(engine.closedTickThisReport, "report \(index) closed no tick")
+            XCTAssertNil(engine.lastClosedTickEvent)
+        }
+        // The latch still holds the frame that was closed earlier.
+        XCTAssertEqual(engine.lastCompletedTick?.scanTime, 55)
+    }
+
+    func testClosedTickEventReportsOneClosurePerRealFrame() {
+        var engine = TrackpadGestureEngine()
+        var closures = 0
+        for index in 0..<5 {
+            _ = engine.process(
+                report: pad(id: 0, x: UInt16(100 + index), y: 200, scan: UInt16(200 + index)),
+                timestamp: Double(index) * 0.01
+            )
+            if engine.closedTickThisReport { closures += 1 }
+        }
+        // Five frames: the first opens, the last four close their predecessor.
+        XCTAssertEqual(closures, 4)
+        XCTAssertEqual(engine.lastClosedTickEvent?.scanTime, 203)
+    }
+
+    func testResetClearsTheCompletedTickLatchAndTheEvent() {
+        var engine = TrackpadGestureEngine()
+        _ = engine.process(report: pad(id: 0, x: 100, y: 200, scan: 70), timestamp: 0)
+        _ = engine.process(report: pad(id: 0, x: 110, y: 200, scan: 71), timestamp: 0.01)
+        XCTAssertNotNil(engine.lastCompletedTick)
+        XCTAssertTrue(engine.closedTickThisReport)
+
+        engine.reset()
+        XCTAssertNil(engine.lastCompletedTick, "reset has to drop the latched frame")
+        XCTAssertNil(engine.lastClosedTickEvent)
+        XCTAssertNil(engine.lastClosedTickEventIndex)
+        XCTAssertFalse(engine.closedTickThisReport)
+    }
+
     func testResetDropsTickAccounting() {
         var builder = TrackpadFrameBuilder()
         _ = builder.append(sample(id: 0, x: 1, y: 1, scan: 5).report, timestamp: 0)
@@ -514,7 +641,7 @@ final class TrackpadTickLineTests: XCTestCase {
             let report = bytes.withUnsafeBufferPointer { TouchpadReport(bytes: $0.baseAddress!, count: $0.count)! }
             _ = builder.append(report, timestamp: 0)
         }
-        return builder.captureEndSnapshot()!
+        return builder.diagnosticCaptureEndSnapshot()!
     }
 
     /// `contacts` and `ids` must come from the same set; a trailing empty slot

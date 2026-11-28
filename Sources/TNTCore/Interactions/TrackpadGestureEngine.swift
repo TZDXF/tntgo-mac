@@ -75,6 +75,20 @@ public struct TrackpadGestureEngine: Sendable {
     ///
     /// `nil` until the first frame is closed. Reset by `reset()`.
     public private(set) var lastCompletedTick: TrackpadTick?
+    /// The tick this very call closed, or `nil` when the call did not close one.
+    ///
+    /// `lastCompletedTick` above is a **latch**: once a frame closes, the value
+    /// stays until the next one does. A consumer polling that property after
+    /// every report therefore sees the *same* frame again and again — with a
+    /// frozen report stream it re-read one frame eight times in the reviewer's
+    /// reproduction. This event exists so "a frame just closed" and "here is the
+    /// frame that was closed some time ago" cannot be confused.
+    public private(set) var lastClosedTickEvent: TrackpadTick?
+    /// Index of the tick `lastClosedTickEvent` closed, or `nil` when this call
+    /// closed nothing.
+    public private(set) var lastClosedTickEventIndex: UInt64?
+    /// Whether the last report closed a frame, i.e. `lastClosedTickEvent != nil`.
+    public var closedTickThisReport: Bool { lastClosedTickEvent != nil }
 
     public init() {
         self.init(thresholds: .currentBehavior, mapping: .currentBehavior)
@@ -111,6 +125,10 @@ public struct TrackpadGestureEngine: Sendable {
 
     public mutating func process(report: TouchpadReport, timestamp: TimeInterval) -> [TrackpadAction] {
         let update = frames.append(report, timestamp: timestamp)
+        // Per-call event first, latch second: the event is cleared on every
+        // report that closes nothing, so a poller cannot replay a stale frame.
+        lastClosedTickEvent = update.completedTick
+        lastClosedTickEventIndex = update.completedTickIndex
         if let completed = update.completedTick {
             lastCompletedTick = completed
         }

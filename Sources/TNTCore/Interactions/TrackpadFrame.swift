@@ -55,6 +55,20 @@ public struct TrackpadTick: Equatable, Sendable {
     /// frame. Recognition therefore only ever sees closed ticks (through
     /// `TrackpadGestureEngine.lastCompletedTick`); `currentTick` is for diagnostics.
     public let isClosed: Bool
+    /// Monotonic builder counter of this tick. Only the tick with
+    /// `previous.index + 1` can be a continuation of `previous`.
+    public let index: UInt64
+    /// Arrival time of the first report that **opened** this tick. Not derived
+    /// from `samples`, because a rollover successor carries the previous
+    /// tick's samples and their older timestamps.
+    public let startedAt: TimeInterval
+    /// Arrival time of the last report that belonged to this tick.
+    public let endedAt: TimeInterval
+    /// 0 for a tick that started a contact; 1 for the tick that a `Limits`
+    /// rollover carried over into. Capped at 1 so a truncated tick can never
+    /// chain: a stall would otherwise make every later tick a "continuation" of
+    /// the first one, suppressing recognition for as long as the stall lasts.
+    public let continuationDepth: Int
     private let resolvedContacts: [TrackpadContactSample]
 
     init(
@@ -62,12 +76,20 @@ public struct TrackpadTick: Equatable, Sendable {
         samples: [TrackpadContactSample],
         activeContacts: [TrackpadContactSample]? = nil,
         isPartial: Bool = false,
-        isClosed: Bool = true
+        isClosed: Bool = true,
+        index: UInt64 = 0,
+        startedAt: TimeInterval? = nil,
+        endedAt: TimeInterval? = nil,
+        continuationDepth: Int = 0
     ) {
         self.scanTime = scanTime
         self.samples = samples
         self.isPartial = isPartial
         self.isClosed = isClosed
+        self.index = index
+        self.startedAt = startedAt ?? samples.first?.timestamp ?? 0
+        self.endedAt = endedAt ?? samples.last?.timestamp ?? 0
+        self.continuationDepth = continuationDepth
         self.resolvedContacts = activeContacts ?? Self.resolve(samples)
     }
 
@@ -109,17 +131,41 @@ public struct TrackpadTick: Equatable, Sendable {
         return ids
     }
 
-    /// When this tick and `previous` are two halves of **one physical
-    /// contact**, rather than two device frames.
+    /// Default maximum gap between two halves of one physical contact.
     ///
-    /// `Limits` splits a slow frame into two ticks that share one `scanTime`; the
-    /// second half is carried over and can therefore look `isComplete`. A
-    /// recognizer that fires per tick would then fire twice for one gesture, so
-    /// it must require `scanTime != previous.scanTime` (this helper) before
-    /// treating a closed tick as new input.
-    public func isContinuationOf(_ previous: TrackpadTick?) -> Bool {
+    /// A `Limits` rollover fires once the tick has been open for
+    /// `Limits.maximumTickDuration` (50 ms), so both halves are at most one
+    /// report period apart. Anything beyond this gap is a new contact that
+    /// merely reused the same `scanTime` value.
+    public static let defaultContinuationGap: TimeInterval = 0.05
+
+    /// When this tick is the **second half** of one physical contact that
+    /// `Limits` split, rather than a new device frame.
+    ///
+    /// Three conditions, all required, because any one alone is wrong:
+    ///
+    /// - `previous.index + 1 == index`: only the immediate successor can be a
+    ///   continuation. Without this, a **stalled** `scanTime` made every later
+    ///   tick a "continuation" of the whole run (the reviewer measured 18 of 19
+    ///   consecutive ticks), which would silently suppress rotation for the
+    ///   entire stall — precisely the hardware behaviour S0 has to measure.
+    /// - the same `scanTime`, because a rollover keeps the value it splits.
+    /// - `previous.isPartial`, `previous.continuationDepth == 0` and a small
+    ///   time gap: only a tick truncated by `Limits` leaves a half behind, the
+    ///   successor must start right after it, and a half that was itself carried
+    ///   over cannot spawn another one — otherwise a stalled stream chains every
+    ///   tick into the first contact. A stream that reuses the same `scanTime`
+    ///   hours apart satisfies none of the above.
+    public func isContinuationOf(
+        _ previous: TrackpadTick?,
+        maximumGap: TimeInterval = TrackpadTick.defaultContinuationGap
+    ) -> Bool {
         guard let previous else { return false }
-        return scanTime == previous.scanTime
+        guard previous.isPartial, scanTime == previous.scanTime else { return false }
+        guard previous.continuationDepth == 0 else { return false }
+        guard index == previous.index + 1 else { return false }
+        let gap = startedAt - previous.endedAt
+        return gap >= 0 && gap <= maximumGap
     }
 
     /// Centroid of the contacts still down in this tick.
@@ -255,6 +301,8 @@ public struct TrackpadFrameBuilder: Sendable {
     /// samples. Mirrors `TrackpadTick.peakContactCount`.
     private var currentPeakIDs: Set<UInt8> = []
     private var tickStartedAt: TimeInterval = 0
+    /// Depth of the **open** tick in a carried chain (0 or 1).
+    private var continuationDepth = 0
     /// Incremented for every tick that starts; 0 while no tick has started.
     public private(set) var tickIndex: UInt64 = 0
 
@@ -281,19 +329,32 @@ public struct TrackpadFrameBuilder: Sendable {
             scanTime: currentScanTime,
             samples: currentSamples,
             activeContacts: currentActiveContacts,
-            isClosed: false
+            isClosed: false,
+            index: tickIndex,
+            startedAt: tickStartedAt,
+            endedAt: currentSamples.last?.timestamp
         )
     }
 
-    /// Turns the open tick into a closed one at the end of a capture, once no
-    /// further report can arrive. Diagnostics only; recognition never calls it.
-    public func captureEndSnapshot() -> TrackpadTick? {
+    /// Turns the open tick into a closed **for diagnostics** at the end of a
+    /// capture, once no further report can arrive.
+    ///
+    /// The name carries `diagnostic` because the result is **not** a
+    /// recognisable frame: a half-reported frame (three fingers where only two
+    /// reports arrived yet) comes back with `isComplete == true` and a plausible
+    /// two-contact geometry. Only the probe's end-of-capture summary may use it;
+    /// a recognizer that needs a trustworthy frame reads a real closed tick
+    /// (`TrackpadFrameUpdate.completedTick` / `TrackpadGestureEngine`).
+    public func diagnosticCaptureEndSnapshot() -> TrackpadTick? {
         guard let currentScanTime else { return nil }
         return TrackpadTick(
             scanTime: currentScanTime,
             samples: currentSamples,
             activeContacts: currentActiveContacts,
-            isClosed: true
+            isClosed: true,
+            index: tickIndex,
+            startedAt: tickStartedAt,
+            endedAt: currentSamples.last?.timestamp
         )
     }
 
@@ -320,7 +381,11 @@ public struct TrackpadFrameBuilder: Sendable {
                     activeContacts: currentActiveContacts,
                     // A rollover means the device stopped advancing its scan
                     // counter, so this tick may hold only some of the fingers.
-                    isPartial: overLimit
+                    isPartial: overLimit,
+                    index: tickIndex,
+                    startedAt: tickStartedAt,
+                    endedAt: currentSamples.last?.timestamp,
+                    continuationDepth: continuationDepth
                 )
                 completedIndex = tickIndex
             }
@@ -336,6 +401,9 @@ public struct TrackpadFrameBuilder: Sendable {
             for carriedSample in carried { remember(carriedSample) }
             tickIndex += 1
             tickStartedAt = sample.timestamp
+            // Only a genuine limit truncation hands over a half, and that half
+            // may not hand over again: a stalled stream must not chain.
+            continuationDepth = overLimit ? 1 : 0
         }
 
         currentSamples.append(sample)

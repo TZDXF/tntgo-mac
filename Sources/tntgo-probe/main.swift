@@ -212,7 +212,7 @@ private final class DeviceProbe {
     /// Folds the still-open tick in when the capture ends, so the last gesture
     /// before the deadline is not lost.
     func finish() {
-        if let tick = padFrames.captureEndSnapshot() { record(tick, tickIndex: padFrames.tickIndex) }
+        if let tick = padFrames.diagnosticCaptureEndSnapshot() { record(tick, tickIndex: padFrames.tickIndex) }
     }
 
     var summary: String { padObservation.summary }

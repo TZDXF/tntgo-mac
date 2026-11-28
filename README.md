@@ -576,7 +576,20 @@ Developer ID。若安装后只有“虚拟设备未加载”，可用
 另有两处坑要显式处理：过继会让同一批报文同时出现在相邻两帧的 `samples` 里（设备只发了
 一次），按帧求位移/行程时要用 `activeContacts` 而不是遍历 `samples`；`Limits` 拆帧产生的
 两个 tick 共享同一个 `scanTime`，`TrackpadTick.isContinuationOf(_:)` 就是用来判「同一个
-物理接触的下半段」，避免一次手势触发两次。
+物理接触的下半段」，避免一次手势触发两次。它的判据是三条同时成立：**同一个 `scanTime`**、
+**上一帧确实是被 `Limits` 截断的（`isPartial` 且不是又一次过继的半帧）**、**本帧的序号紧接
+上一帧且间隔不超过 `defaultContinuationGap`（50 ms，可注入）**。只比 `scanTime` 会在
+`scanTime` 停滞时把整段帧都判成"同一接触的下半段"（实测 19 帧里有 18 帧被误判），从而静默
+抑制旋转。
+
+`TrackpadFrameBuilder.diagnosticCaptureEndSnapshot()` 给采集结束时的汇总用：对**只报了部分
+触点**的帧也会返回 `isComplete == true`，名字里的 `diagnostic` 就是提醒它不能当可识别帧。
+需要可信帧的一方读真正的关闭事件（`TrackpadFrameUpdate.completedTick`，见下）。
+
+`TrackpadGestureEngine.lastCompletedTick` 是**闩锁**（关一帧后一直留着），
+`lastClosedTickEvent` / `lastClosedTickEventIndex` / `closedTickThisReport` 才是**事件**：
+只在关闭帧的那一次 `process(report:)` 调用里非 nil。逐报文轮询必须用后者，否则同一帧会被
+重复消费（实测连读 8 次）。`reset()` 两者都会清空。
 
 手势的“哪个手势对应哪个动作、默认开还是关”集中在
 `TrackpadGestureMapping`（`Sources/TNTCore/Interactions/TrackpadGestureMapping.swift`），
@@ -616,6 +629,9 @@ open -n "dist/TNT Go Probe.app" --args \
 表示该帧被强制截断，几何不可信。若日志里出现 `PADSTALL`（同一 `scanTime` 连续 32 条
 未推进），说明扫描计数器停住了，此时 `maxContacts` 可能偏高（同一 `scanTime` 里
 「一只抬起、另一只落下」会被算成两只），这时请以 `PAD` 行手工核对，或换一段采集。
+
+`PADSTALL` **一次停滞只打一行**（越过阈值那一刻），之后不再重复打。所以日志里只有一行
+`PADSTALL` 并不代表只停滞了 32 条报文——真正的停滞长度看 `PADSTATS maxStallRun`。
 `emptySlot*` 只统计 `id == 0` 的空槽/抬起报文，其他 id 的抬起只进四象限。
 
 ## 代码结构
