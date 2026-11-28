@@ -20,6 +20,8 @@ final class HIDController {
         var isOpen = false
         var isKeyboardExclusive = false
         var isTouchScreenExclusive = false
+        var hasCompletedInitialOpen = false
+        var deferredTouchScreenSeize: DispatchWorkItem?
 
         init(device: IOHIDDevice, kind: InterfaceKind) {
             self.device = device
@@ -59,6 +61,8 @@ final class HIDController {
             reconfigureTouchScreenCapture()
         }
     }
+
+    private static let initialTouchScreenSeizeDelay: TimeInterval = 3
 
     private var manager: IOHIDManager?
     private var peers: [ObjectIdentifier: Peer] = [:]
@@ -153,13 +157,21 @@ final class HIDController {
         guard !peer.isOpen else { return }
         peer.isKeyboardExclusive = false
         peer.isTouchScreenExclusive = false
+        // At login the auto keyboard may already be visible when the USB touch
+        // interface appears. Seizing it immediately prevents the native Dext
+        // (and even Apple's fallback event driver) from opening the interface.
+        // Open the first touch client nonexclusively so DriverKit can match;
+        // AppModel's refresh observes native mode before this delay expires and
+        // cancels the seize. Compat-only setups still seize after the delay.
+        let deferTouchScreenSeize = peer.kind == .touchScreen
+            && touchScreenExclusive && !peer.hasCompletedInitialOpen
         var status = kIOReturnError
         var seizeStatus = kIOReturnSuccess
         if peer.kind == .touchpad && keyboardEventPostingGranted {
             status = IOHIDDeviceOpen(peer.device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
             seizeStatus = status
             peer.isKeyboardExclusive = status == kIOReturnSuccess
-        } else if peer.kind == .touchScreen && touchScreenExclusive {
+        } else if peer.kind == .touchScreen && touchScreenExclusive && !deferTouchScreenSeize {
             status = IOHIDDeviceOpen(peer.device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
             seizeStatus = status
             peer.isTouchScreenExclusive = status == kIOReturnSuccess
@@ -187,7 +199,9 @@ final class HIDController {
             }
         }
         if peer.kind == .touchScreen && touchScreenExclusive {
-            if peer.isTouchScreenExclusive {
+            if deferTouchScreenSeize {
+                os_log("TNT go deferring initial touchscreen exclusive capture for native driver matching")
+            } else if peer.isTouchScreenExclusive {
                 os_log("TNT go touchscreen exclusive capture enabled for virtual panels")
             } else {
                 let code = UInt32(bitPattern: seizeStatus)
@@ -197,6 +211,7 @@ final class HIDController {
         }
 
         peer.isOpen = true
+        peer.hasCompletedInitialOpen = true
         let context = Unmanaged.passUnretained(peer).toOpaque()
         IOHIDDeviceRegisterInputReportCallback(peer.device, peer.buffer, peer.capacity, { context, result, _, _, reportID, report, length in
             guard let context, result == kIOReturnSuccess else { return }
@@ -208,10 +223,31 @@ final class HIDController {
             owner.onReport(peer.kind, reportID, UnsafePointer(report), length)
         }, context)
         IOHIDDeviceScheduleWithRunLoop(peer.device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue as CFString)
+        if deferTouchScreenSeize { scheduleInitialTouchScreenSeize(peer) }
         onChange()
     }
 
+    private func scheduleInitialTouchScreenSeize(_ peer: Peer) {
+        peer.deferredTouchScreenSeize?.cancel()
+        let key = ObjectIdentifier(peer)
+        let work = DispatchWorkItem { [weak self, weak peer] in
+            guard let self, let peer, self.peers[key] === peer else { return }
+            peer.deferredTouchScreenSeize = nil
+            guard peer.isOpen, self.touchScreenExclusive, !peer.isTouchScreenExclusive else { return }
+            self.close(peer)
+            self.open(peer)
+            self.onChange()
+        }
+        peer.deferredTouchScreenSeize = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + Self.initialTouchScreenSeizeDelay,
+            execute: work
+        )
+    }
+
     private func close(_ peer: Peer) {
+        peer.deferredTouchScreenSeize?.cancel()
+        peer.deferredTouchScreenSeize = nil
         guard peer.isOpen else { return }
         let hadKeyboard = peer.kind == .touchpad
         IOHIDDeviceRegisterInputReportCallback(peer.device, peer.buffer, peer.capacity, nil, nil)
