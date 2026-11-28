@@ -541,37 +541,65 @@ extension TrackpadTwoFingerTrackTests {
 // MARK: - Per-frame rotation clamp (stalled scanTime split into 4 pieces)
 
 extension TrackpadTwoFingerTrackTests {
-    /// Reviewer's `SPLIT7` scenario: one contact, stalled `scanTime`, split into
-    /// four segments. `continuationDepth` caps the chain at one, so from the
-    /// third segment on the track sees a "new" contact and the angles of the
-    /// segments add up to 0.291 rad (~17°) of fake rotation.
+    /// Reviewer's `SPLIT7` scenario: one contact at a stalled `scanTime`, split
+    /// into four segments. `continuationDepth` caps the carry chain, so every
+    /// segment after the first looks like a fresh closed frame while the pair
+    /// ids stay identical — the angle of the last segment is then measured
+    /// against a baseline from the very start of the contact, which is how the
+    /// reviewer got 0.291 rad (~17°) of rotation that the fingers never made.
     func testStalledScanTimeSplitIntoFourSegmentsCannotFakeARotation() {
-        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001, maximumRotationPerTick: 1)
+        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001)
         let options = TrackpadTwoFingerOptions(rotationEnabled: true)
         var total = 0.0
-        // Each segment turns the pair by ~0.097 rad, 0.291 rad over four.
-        let angles = [0.0, 0.0973, 0.1946, 0.2919]
-        for (segment, angle) in angles.enumerated() {
-            let from = Double(segment) * 0.01
-            let to = from + 0.001
+        var changes: [Double] = []
+
+        // Segment 1: accepted, this is the rotation baseline (angle 0).
+        _ = track.consume(
+            tick: makeTick(scan: 11, index: 1, partial: false, from: 0, to: 0.001,
+                           contacts: [(0, 100, 200), (1, 500, 200)]),
+            options: options,
+            timestamp: 0.001
+        )
+        XCTAssertEqual(track.pairing, [0, 1])
+
+        // Segments 2–4 are the split halves of the same physical contact. The
+        // first is still a depth-0 continuation; from the second on, the caller
+        // sees a "new" frame whose angle is 0.29 rad away from the baseline.
+        let segments: [(UInt64, Bool, Double, Double)] = [
+            (2, true, 0.000, 0.0973),
+            (3, true, 0.0973, 0.1946),
+            (4, false, 0.1946, 0.2919),
+        ]
+        for (index, partial, from, angle) in segments {
             let tick = makeTick(
                 scan: 11,
-                index: UInt64(segment + 1),
-                partial: segment % 2 == 1,
+                index: index,
+                partial: partial,
                 from: from,
-                to: to,
+                to: from + 0.001,
                 contacts: [
                     (0, 100, 200),
-                    (1, UInt16(300 + Int(cos(angle) * 200)), UInt16(200 + Int(sin(angle) * 200))),
-                ]
+                    (1, UInt16(500 + Int(cos(angle) * 200 - 200)), UInt16(200 + Int(sin(angle) * 200))),
+                ],
+                depth: index == 2 ? 0 : 1
             )
-            for signal in track.consume(tick: tick, options: options, timestamp: to) {
-                if case .rotateChanged(let delta) = signal { total += abs(delta) }
+            if index != 4 {
+                // Rejected before the geometry: only the baseline is recorded.
+                XCTAssertEqual(track.consume(tick: tick, options: options, timestamp: tick.endedAt), [])
+                continue
+            }
+            for signal in track.consume(tick: tick, options: options, timestamp: tick.endedAt) {
+                if case .rotateChanged(let delta) = signal {
+                    total += abs(delta)
+                    changes.append(delta)
+                }
             }
         }
-        XCTAssertLessThanOrEqual(total, TrackpadTwoFingerTrack.defaultMaximumRotationPerTick,
-                                 "one frame may never carry more than the per-frame clamp")
-        XCTAssertLessThan(total, 0.291, "the 0.291 rad of fake rotation must be clamped away")
+
+        XCTAssertTrue(changes.isEmpty,
+                      "a 0.29 rad jump across split segments is a discontinuity, not a rotation: \(changes)")
+        XCTAssertEqual(total, 0)
+        XCTAssertEqual(track.accumulatedRotation, 0)
     }
 
     func testPerFrameRotationClampIsInjectable() {
