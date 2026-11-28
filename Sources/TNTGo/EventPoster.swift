@@ -25,6 +25,7 @@ final class EventPoster {
     private var keyboardRepeatTime = TimeInterval(0)
     private var dockRevealGeneration: UInt64 = 0
     private var dockRevealOriginalPointer: CGPoint?
+    private var pendingTouchClick: (point: InputPoint, clickCount: Int, up: DispatchWorkItem)?
 
     private var penLocation = InputPoint.zero
     private var penTabletX: Int64 = 0
@@ -180,10 +181,11 @@ final class EventPoster {
     }
 
     func post(_ action: TouchAction) {
+        completePendingTouchClick()
         switch action {
         case .tap(let point, let clickCount):
             cancelMomentum()
-            postClick(right: false, at: point, clickCount: clickCount)
+            postTouchClick(at: point, clickCount: clickCount)
         case .directDragStarted(let point):
             cancelMomentum()
             postLeft(down: true, at: point, owner: .touch)
@@ -373,6 +375,7 @@ final class EventPoster {
     /// the compat pipeline nor the native one, so it must not change the cursor
     /// state either side owns.
     func releaseInputs() {
+        completePendingTouchClick()
         cancelDockReveal()
         cancelMomentum()
         let point = cursorLocation()
@@ -447,6 +450,7 @@ final class EventPoster {
     var pendingScrollResidual: InputPoint { scrollResidual }
 
     private func prepareForPointerInput() {
+        completePendingTouchClick()
         pointerVisibility.pointerDeviceUsed()
         cancelMomentum()
         // A synthetic touch drag must not suppress subsequent hardware mouse
@@ -544,6 +548,33 @@ final class EventPoster {
         let upType: CGEventType = right ? .rightMouseUp : .leftMouseUp
         postMouse(type: downType, button: button, at: point, clickCount: clickCount)
         postMouse(type: upType, button: button, at: point, clickCount: clickCount)
+    }
+
+    /// AppKit outline rows can miss a click whose down and up events arrive in
+    /// the same run-loop turn. Touch taps are recognized on finger release, so
+    /// give AppKit a short press interval just like a physical mouse click.
+    private func postTouchClick(at point: InputPoint, clickCount: Int) {
+        postLeft(down: true, at: point, owner: .touch, clickCount: clickCount)
+        let up = DispatchWorkItem { [weak self] in
+            self?.completePendingTouchClick()
+        }
+        pendingTouchClick = (point, clickCount, up)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.035, execute: up)
+    }
+
+    /// Finishes a delayed tap before another input source or teardown takes
+    /// over. The posted up keeps WindowServer and AppKit button state balanced;
+    /// cancelling the work item prevents a second, stale up from arriving later.
+    private func completePendingTouchClick() {
+        guard let pendingTouchClick else { return }
+        self.pendingTouchClick = nil
+        pendingTouchClick.up.cancel()
+        postLeft(
+            down: false,
+            at: pendingTouchClick.point,
+            owner: .touch,
+            clickCount: pendingTouchClick.clickCount
+        )
     }
 
     private func handleScroll(
