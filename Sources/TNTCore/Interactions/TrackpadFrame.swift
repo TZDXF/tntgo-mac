@@ -37,18 +37,33 @@ public struct TrackpadContactSample: Equatable, Sendable {
 /// and a per-report recomputation over the whole sample array is quadratic.
 public struct TrackpadTick: Equatable, Sendable {
     public let scanTime: UInt16
+    /// Every report that belongs to this tick. **After a limit rollover the
+    /// carried contacts appear in both the closed tick and its successor**,
+    /// because the device sent them once; walking `samples` to measure per-frame
+    /// travel or a frame total therefore double counts. Use `activeContacts`
+    /// (the resolved contact set) for anything per-frame.
     public let samples: [TrackpadContactSample]
+    /// True when this tick was closed by `TrackpadFrameBuilder.Limits` rather
+    /// than by the device moving on to a new `scanTime`. A partial tick can hold
+    /// only some of the fingers that were really down, yet still reports
+    /// two-contact geometry — a recognizer must require `!isPartial` before
+    /// trusting a distance or an angle.
+    public let isPartial: Bool
     private let resolvedContacts: [TrackpadContactSample]
 
-    public init(
+    init(
         scanTime: UInt16,
         samples: [TrackpadContactSample],
-        activeContacts: [TrackpadContactSample]? = nil
+        activeContacts: [TrackpadContactSample]? = nil,
+        isPartial: Bool = false
     ) {
         self.scanTime = scanTime
         self.samples = samples
+        self.isPartial = isPartial
         self.resolvedContacts = activeContacts ?? Self.resolve(samples)
     }
+
+    public var isComplete: Bool { !isPartial }
 
     /// "Later sample wins", first-seen order, contacts still touching.
     public static func resolve(_ samples: [TrackpadContactSample]) -> [TrackpadContactSample] {
@@ -67,6 +82,17 @@ public struct TrackpadTick: Equatable, Sendable {
     public var activeContactIDs: Set<UInt8> { Set(resolvedContacts.map(\.contactID)) }
 
     public var contactCount: Int { resolvedContacts.count }
+
+    /// How many distinct contacts this tick **ever** saw down, ignoring the
+    /// "later sample wins" resolution. This is the report-level count: an empty-slot
+    /// report (`id=0 & tip=0`) that arrives after a real finger 0 hides it from
+    /// `contactCount`, but not from this. Statistics that answer "how many fingers
+    /// fit on the pad" must use this or a per-report count, never `contactCount`.
+    public var peakContactCount: Int {
+        var ids: Set<UInt8> = []
+        for sample in samples where sample.tipSwitch { ids.insert(sample.contactID) }
+        return ids.count
+    }
 
     /// Centroid of the contacts still down in this tick.
     public var centroid: InputPoint? {
@@ -193,6 +219,10 @@ public struct TrackpadFrameBuilder: Sendable {
     /// O(contacts) instead of O(samples).
     private var currentContacts: [UInt8: TrackpadContactSample] = [:]
     private var currentOrder: [UInt8] = []
+    /// Every contact id that was down at any point in the open tick, so the
+    /// report-level "how many fingers" answer is available without walking the
+    /// samples. Mirrors `TrackpadTick.peakContactCount`.
+    private var currentPeakIDs: Set<UInt8> = []
     private var tickStartedAt: TimeInterval = 0
     /// Incremented for every tick that starts; 0 while no tick has started.
     public private(set) var tickIndex: UInt64 = 0
@@ -206,6 +236,11 @@ public struct TrackpadFrameBuilder: Sendable {
     public var currentActiveContacts: [TrackpadContactSample] {
         currentOrder.compactMap { currentContacts[$0] }.filter(\.tipSwitch)
     }
+
+    /// Report-level finger count of the open tick: how many distinct contacts
+    /// were ever down in it, ignoring later reports that clear the same id.
+    /// Cheaper than building `currentTick` after every report.
+    public var currentPeakContactCount: Int { currentPeakIDs.count }
 
     public var currentTick: TrackpadTick? {
         guard let currentScanTime else { return nil }
@@ -236,7 +271,10 @@ public struct TrackpadFrameBuilder: Sendable {
                 completed = TrackpadTick(
                     scanTime: previousScanTime,
                     samples: currentSamples,
-                    activeContacts: currentActiveContacts
+                    activeContacts: currentActiveContacts,
+                    // A rollover means the device stopped advancing its scan
+                    // counter, so this tick may hold only some of the fingers.
+                    isPartial: overLimit
                 )
                 completedIndex = tickIndex
             }
@@ -248,6 +286,7 @@ public struct TrackpadFrameBuilder: Sendable {
             currentSamples = carried
             currentContacts = [:]
             currentOrder = []
+            currentPeakIDs = []
             for carriedSample in carried { remember(carriedSample) }
             tickIndex += 1
             tickStartedAt = sample.timestamp
@@ -269,5 +308,68 @@ public struct TrackpadFrameBuilder: Sendable {
     private mutating func remember(_ sample: TrackpadContactSample) {
         if currentContacts[sample.contactID] == nil { currentOrder.append(sample.contactID) }
         currentContacts[sample.contactID] = sample
+        if sample.tipSwitch { currentPeakIDs.insert(sample.contactID) }
+    }
+}
+
+/// Log lines the diagnostic probe prints, kept in `TNTCore` so their shape is
+/// unit-tested instead of drifting away from the external analyzer.
+///
+/// `s0-analyze.py` (the S0 capture analyzer) parses `tip`, `confidence` and
+/// `button` as single digits, so these must never print Swift's `true`/`false`.
+public enum TrackpadProbeLog {
+    public static func padLine(_ report: TouchpadReport) -> String {
+        " PAD id=\(report.contactID) tip=\(report.tipSwitch ? 1 : 0) confidence=\(report.confidence ? 1 : 0) x=\(report.x) y=\(report.y) count=\(report.contactCount) button=\(report.button ? 1 : 0) scan=\(report.scanTime)"
+    }
+
+    /// The analyzer's own framing rule spans the whole log line, so the probe
+    /// prefix is part of the contract too: `<timestamp> page=0x1 usage=0x6 …`.
+    public static func logLine(
+        timestamp: String,
+        usagePage: Int,
+        usage: Int,
+        reportID: UInt8,
+        hex: String,
+        decoded: String
+    ) -> String {
+        "\(timestamp) page=0x\(String(usagePage, radix: 16)) usage=0x\(String(usage, radix: 16)) id=\(reportID) [\(hex)]\(decoded)"
+    }
+}
+
+/// Counts how many reports in a row share one stalled `scanTime`.
+///
+/// The external S0 analyzer groups only by `scanTime` and has no such fallback,
+/// so a device that freezes its scan counter would hand the user a log where a
+/// whole capture collapses into one frame. The probe prints one warning per run
+/// so that case is visible in the captured log instead of silently corrupting
+/// the analysis.
+public struct TrackpadStallWatchdog: Equatable, Sendable {
+    /// Reports in one stalled run that trigger the warning. Comfortably above a
+    /// real multi-finger frame (a tick carries one report per finger, at most 6
+    /// contact ids), so a healthy capture never prints it.
+    public static let defaultWarningRun = 32
+
+    public let warningRun: Int
+    public private(set) var currentRun = 0
+    public private(set) var maximumRun = 0
+    public private(set) var warnings = 0
+
+    public init(warningRun: Int = TrackpadStallWatchdog.defaultWarningRun) {
+        self.warningRun = warningRun
+    }
+
+    /// Returns true exactly when this report crosses `warningRun`.
+    public mutating func record(startsNewTick: Bool) -> Bool {
+        if startsNewTick {
+            currentRun = 0
+            return false
+        }
+        currentRun += 1
+        maximumRun = max(maximumRun, currentRun)
+        if currentRun == warningRun {
+            warnings += 1
+            return true
+        }
+        return false
     }
 }

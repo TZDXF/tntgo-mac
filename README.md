@@ -563,6 +563,12 @@ Developer ID。若安装后只有“虚拟设备未加载”，可用
 两指夹角按 contact ID 的最小/最大序计算，而不是按报文到达顺序，否则同一对手指只因
 设备在一个帧内换上报顺序就会让角度翻转 180°。
 
+被 `Limits` 强制关闭的那一帧标记为 `isPartial`（`isComplete` 取反）：慢速上报的正常
+多指帧也可能被时长上限截断，而残帧照样能给出两指间距/夹角，所以消费几何的一方必须
+要求 `isComplete` 且 `contactCount` 等于手势所需触点数。另外过继会让同一批报文同时
+出现在相邻两帧的 `samples` 里（设备只发了一次），按帧求位移/行程时要用 `activeContacts`
+而不是遍历 `samples`，否则会重复计数。
+
 手势的“哪个手势对应哪个动作、默认开还是关”集中在
 `TrackpadGestureMapping`（`Sources/TNTCore/Interactions/TrackpadGestureMapping.swift`），
 阈值集中在 `TrackpadThresholds`。两者默认值就是当前行为，`currentBehavior` 与
@@ -580,12 +586,21 @@ open -n "dist/TNT Go Probe.app" --args \
 触控板接口需要输入监控权限，触屏接口通常可独立读取。可使用任意长文档手动
 检查点击、滚动方向和坐标映射。
 
-多指取证时，每帧超过一个触点会额外打印一行 `TICK`（帧号取被关闭那一帧自己的序号），
-包含该帧触点数和前两指的间距；结束时每个接口输出一行 `PADSTATS`，给出报文数、帧数、
-最大同时触点数、被 `Limits` 强制关闭的帧数、出现过的 contact ID、X/Y 的实际范围，
-以及 `tipSwitch` × `confidence`（Touch Valid `0x47`）的四象限分布和 `id=0 & tip=0`
-空槽报文条数。最后两项用于确认空槽位型；在确认之前帧层不会按 `confidence` 过滤。
-单指、双指、三指、四指各做十次即可判断这块板子能同时识别几指、可用的几何跨度是多少。
+多指取证时，每帧超过一个触点会额外打印一行 `TICK`（帧号取被关闭那一帧自己的序号，
+残帧带 `partial=1`），包含该帧触点数和前两指的间距；`scanTime` 连续 32 条报文没有推进
+会打一行 `PADSTALL`。结束时每个接口输出一行 `PADSTATS`，给出报文数、帧数、最大同时
+触点数、被 `Limits` 强制关闭的帧数、出现过的 contact ID、X/Y 的实际范围，以及
+`tipSwitch` × `confidence`（Touch Valid `0x47`）的四象限分布、`id=0 & tip=0` 空槽
+报文条数（按 `confidence` 拆成 `emptySlotConf0` / `emptySlotConf1`）和最长的
+`scanTime` 停滞长度。最后几项用于确认空槽位型；在确认之前帧层不会按 `confidence` 过滤。
+
+`PAD` 行的 `tip`/`confidence`/`button` 打印成 `0/1`（不是 Swift 的 `true`/`false`），
+因为外部分析脚本 `s0-analyze.py` 的正则要求单数字；这条契约由
+`TrackpadProbeLogTests` 钉住。
+
+判读口径：**判断能否同时落 4 指以 `PADSTATS maxContacts` 为准**（报文级口径，空槽补在
+报文尾部也不会低报），`maxContactsInTick` 只是帧级参考；`rollovers` / `partial=1`
+表示该帧被强制截断，几何不可信。
 
 ## 代码结构
 

@@ -250,6 +250,137 @@ final class TrackpadFrameTests: XCTestCase {
         XCTAssertNil(builder.currentTick?.firstTwoContactDistance)
     }
 
+    /// The rollover carries the fingers that are still down into the new tick.
+    /// Without that carry a stalled stream looks like every finger lifting and
+    /// re-landing mid-gesture, which is exactly the multi-finger loss this
+    /// builder must not introduce. Deleting the carry has to break this test.
+    func testRolloverCarriesTheThreeFingersAndTheirGeometry() {
+        var builder = TrackpadFrameBuilder(limits: .init(maximumSamplesPerTick: 3))
+        _ = builder.append(pad(id: 0, x: 100, y: 200, count: 3, scan: 40), timestamp: 0)
+        _ = builder.append(pad(id: 1, x: 400, y: 200, count: 3, scan: 40), timestamp: 0.001)
+        let third = builder.append(pad(id: 2, x: 700, y: 200, count: 3, scan: 40), timestamp: 0.002)
+        XCTAssertEqual(third.tickIndex, 1)
+        XCTAssertEqual(builder.currentActiveContacts.count, 3)
+
+        // Fourth report exceeds maximumSamplesPerTick = 3: the tick rolls over.
+        let rollover = builder.append(pad(id: 0, x: 110, y: 200, count: 3, scan: 40), timestamp: 0.003)
+        XCTAssertTrue(rollover.isRollover)
+        XCTAssertEqual(rollover.tickIndex, 2)
+        XCTAssertEqual(rollover.completedTick?.contactCount, 3)
+        XCTAssertEqual(rollover.completedTick?.isPartial, true,
+                       "a limit-closed tick cannot be trusted as complete")
+
+        // All three fingers survive into the new tick, with the fresh coordinate.
+        XCTAssertEqual(builder.currentActiveContacts.count, 3)
+        XCTAssertEqual(Set(builder.currentActiveContacts.map(\.contactID)), [0, 1, 2])
+        XCTAssertEqual(builder.currentActiveContacts.first?.point, InputPoint(x: 110, y: 200))
+        XCTAssertEqual(builder.currentTick?.contactCount, 3)
+        // +1 for the carried copy of the three fingers, +1 for the new report.
+        XCTAssertEqual(builder.currentSamples.count, 4)
+    }
+
+    func testRolloverCarriesTheTwoFingerPairAndItsSpan() {
+        var builder = TrackpadFrameBuilder(limits: .init(maximumSamplesPerTick: 2))
+        _ = builder.append(pad(id: 0, x: 100, y: 100, count: 2, scan: 11), timestamp: 0)
+        _ = builder.append(pad(id: 1, x: 400, y: 100, count: 2, scan: 11), timestamp: 0.001)
+        XCTAssertEqual(builder.currentTick?.firstTwoContactDistance, 300)
+
+        let rollover = builder.append(pad(id: 0, x: 130, y: 100, count: 2, scan: 11), timestamp: 0.002)
+        XCTAssertTrue(rollover.isRollover)
+        XCTAssertEqual(builder.currentActiveContacts.count, 2)
+        XCTAssertEqual(builder.currentTick?.firstTwoContactDistance, 270,
+                       "the carried pair must keep its geometry across the rollover")
+        XCTAssertEqual(builder.currentTick?.isComplete, true)
+    }
+
+    /// Carried samples belong to two ticks at once; the contract is documented,
+    /// so pin it rather than let S2 discover the double count.
+    func testRolloverSamplesAreSharedBetweenTheClosedAndTheOpenTick() {
+        var builder = TrackpadFrameBuilder(limits: .init(maximumSamplesPerTick: 2))
+        _ = builder.append(pad(id: 0, x: 100, y: 100, count: 2, scan: 5), timestamp: 0)
+        _ = builder.append(pad(id: 1, x: 200, y: 100, count: 2, scan: 5), timestamp: 0.001)
+        let rollover = builder.append(pad(id: 0, x: 120, y: 100, count: 2, scan: 5), timestamp: 0.002)
+
+        let closed = rollover.completedTick
+        let overlapping = Set(closed?.samples.map(\.contactID) ?? [])
+            .intersection(builder.currentSamples.map(\.contactID))
+        XCTAssertEqual(overlapping, [0, 1], "carried contacts appear in both ticks by design")
+        // Resolved contact sets stay distinct: the open tick holds the new point.
+        XCTAssertEqual(builder.currentActiveContacts.first?.point, InputPoint(x: 120, y: 100))
+    }
+
+    /// Pins the two `Limits` defaults as literals: the sample cap and the
+    /// duration cap decide when a tick is split, so a silent change of either
+    /// must turn this red. (Comparing `Limits()` against `Limits()` proves
+    /// nothing.)
+    func testLimitsDefaultsArePinnedLiterals() {
+        let limits = TrackpadFrameBuilder.Limits()
+        XCTAssertEqual(limits.maximumSamplesPerTick, 64)
+        XCTAssertEqual(limits.maximumTickDuration, 0.05)
+    }
+
+    func testPeakContactCountIgnoresAnEmptySlotOverwritingFingerZero() {
+        var builder = TrackpadFrameBuilder()
+        _ = builder.append(pad(id: 0, x: 100, y: 100, count: 1, scan: 60), timestamp: 0)
+        _ = builder.append(pad(id: 1, x: 400, y: 100, count: 2, scan: 60), timestamp: 0.001)
+        _ = builder.append(pad(id: 2, x: 700, y: 100, count: 3, scan: 60), timestamp: 0.002)
+        // The device closes the frame with an empty slot that overwrites id 0.
+        _ = builder.append(pad(id: 0, x: 0, y: 0, tip: false, count: 0, scan: 60), timestamp: 0.003)
+
+        let tick = builder.currentTick
+        XCTAssertEqual(tick?.contactCount, 2, "the resolved set loses finger 0 to the empty slot")
+        XCTAssertEqual(tick?.peakContactCount, 3, "the report-level count still saw three fingers")
+    }
+
+    /// Reviewer's problem A: a slow per-contact cadence (here 16.7 ms between
+    /// reports of the same frame) makes the duration cap split a normal
+    /// four-finger frame. The closed tick then holds only some fingers yet still
+    /// exposes two-finger geometry, so the truncation has to be visible on the
+    /// tick itself — `isPartial` is that signal, and S2 must gate on it.
+    func testSlowCadenceMarksTheTruncatedTickAsPartial() {
+        var builder = TrackpadFrameBuilder()
+        // Three fingers of one frame arrive 25 ms and 60 ms after the first:
+        // the last one lands past `maximumTickDuration` (50 ms), so the frame is
+        // split even though the device was sending one normal three-finger frame.
+        let arrivals: [TimeInterval] = [0, 0.025, 0.060]
+        var partials = 0
+        var sawTwoFingerGeometryOnAPartialTick = false
+        for (index, time) in arrivals.enumerated() {
+            let update = builder.append(
+                pad(id: UInt8(index), x: UInt16(100 + index * 300), y: 200, count: 3, scan: 77),
+                timestamp: time
+            )
+            if let closed = update.completedTick, closed.isPartial {
+                partials += 1
+                if closed.firstTwoContactDistance != nil { sawTwoFingerGeometryOnAPartialTick = true }
+            }
+        }
+        XCTAssertEqual(partials, 1, "the duration cap has to fire on this slow-cadence frame")
+        XCTAssertTrue(sawTwoFingerGeometryOnAPartialTick,
+                      "a partial tick holding two of three fingers still exposes geometry — this is exactly why the flag exists")
+        // The fingers are carried, so no finger is lost across the split.
+        XCTAssertEqual(builder.currentActiveContacts.count, 3)
+        XCTAssertEqual(builder.currentTick?.isComplete, true)
+        XCTAssertEqual(builder.currentTick?.isPartial, false)
+    }
+
+    /// The probe's per-report counter must agree with the tick-level
+    /// `peakContactCount`; it is the number S0 reports as "how many fingers can
+    /// land at once", so a divergence would corrupt the S0 answer.
+    func testCurrentPeakContactCountMatchesTickPeakAcrossAnEmptySlot() {
+        var builder = TrackpadFrameBuilder()
+        _ = builder.append(pad(id: 0, x: 100, y: 100, scan: 21), timestamp: 0)
+        XCTAssertEqual(builder.currentPeakContactCount, 1)
+        _ = builder.append(pad(id: 1, x: 400, y: 100, scan: 21), timestamp: 0.001)
+        _ = builder.append(pad(id: 2, x: 700, y: 100, scan: 21), timestamp: 0.002)
+        XCTAssertEqual(builder.currentPeakContactCount, 3)
+        // Empty slot overwriting a real finger 0: resolved set shrinks, peak does not.
+        _ = builder.append(pad(id: 0, x: 0, y: 0, tip: false, scan: 21), timestamp: 0.003)
+        XCTAssertEqual(builder.currentActiveContacts.count, 2)
+        XCTAssertEqual(builder.currentPeakContactCount, 3)
+        XCTAssertEqual(builder.currentPeakContactCount, builder.currentTick?.peakContactCount)
+    }
+
     func testResetDropsTickAccounting() {
         var builder = TrackpadFrameBuilder()
         _ = builder.append(sample(id: 0, x: 1, y: 1, scan: 5).report, timestamp: 0)
@@ -262,13 +393,92 @@ final class TrackpadFrameTests: XCTestCase {
     }
 }
 
+/// The probe's PAD line is the input contract of the external S0 analyzer
+/// (`s0-analyze.py`), so its exact shape is pinned here. The regex below is a
+/// copy of the analyzer's; a `true`/`false` regression must break this test.
+final class TrackpadStallWatchdogTests: XCTestCase {
+    func testWarningFiresOncePerStalledRun() {
+        var watchdog = TrackpadStallWatchdog(warningRun: 3)
+        XCTAssertFalse(watchdog.record(startsNewTick: true))
+        XCTAssertFalse(watchdog.record(startsNewTick: false))
+        XCTAssertFalse(watchdog.record(startsNewTick: false))
+        XCTAssertTrue(watchdog.record(startsNewTick: false), "third stale report has to warn")
+        XCTAssertEqual(watchdog.currentRun, 3)
+        XCTAssertEqual(watchdog.warnings, 1)
+        XCTAssertFalse(watchdog.record(startsNewTick: false), "the warning fires once per run")
+        XCTAssertEqual(watchdog.maximumRun, 4)
+    }
+
+    func testHealthyCaptureNeverWarns() {
+        var watchdog = TrackpadStallWatchdog()
+        // A normal frame sends one report per finger, six fingers at most.
+        for _ in 0..<200 {
+            for _ in 0..<6 { _ = watchdog.record(startsNewTick: false) }
+            _ = watchdog.record(startsNewTick: true)
+        }
+        XCTAssertEqual(watchdog.warnings, 0)
+        XCTAssertEqual(watchdog.maximumRun, 6)
+        XCTAssertEqual(TrackpadStallWatchdog.defaultWarningRun, 32)
+    }
+}
+
+final class TrackpadProbeLogTests: XCTestCase {
+    private let analyzerPattern = #"^(\d+\.\d+)\s+page=0x1\s+usage=0x6.*?\bPAD id=(\d+) tip=(\d) confidence=(\d) x=(\d+) y=(\d+) count=(\d+) button=(\d) scan=(\d+)"#
+
+    private func report(id: UInt8, x: UInt16, y: UInt16, tip: Bool, confidence: Bool, count: UInt8, button: Bool, scan: UInt16) -> TouchpadReport {
+        var bytes = [UInt8](repeating: 0, count: 8)
+        bytes[0] = 2
+        bytes[1] = id << 4 | (tip ? 0x02 : 0) | (confidence ? 0x01 : 0)
+        bytes[2] = UInt8(x & 0xFF)
+        bytes[3] = UInt8((x >> 8) & 0x0F) | UInt8((y & 0x0F) << 4)
+        bytes[4] = UInt8(y >> 4)
+        bytes[5] = UInt8(scan & 0xFF)
+        bytes[6] = UInt8(scan >> 8)
+        bytes[7] = count | (button ? 0x80 : 0)
+        return bytes.withUnsafeBufferPointer { TouchpadReport(bytes: $0.baseAddress!, count: $0.count)! }
+    }
+
+    func testPadLineUsesSingleDigitFlagsSoTheS0AnalyzerCanParse() throws {
+        let touching = report(id: 3, x: 1000, y: 900, tip: true, confidence: true, count: 1, button: false, scan: 1234)
+        let line = TrackpadProbeLog.logLine(
+            timestamp: "1764400000.123",
+            usagePage: 0x1,
+            usage: 0x6,
+            reportID: 2,
+            hex: "02 13 e8 03 84 00 d2 04",
+            decoded: TrackpadProbeLog.padLine(touching)
+        )
+        XCTAssertTrue(line.contains(" PAD id=3 tip=1 confidence=1 "), line)
+        XCTAssertFalse(line.contains("tip=true"), "Swift Bool interpolation would break the analyzer")
+
+        let regex = try NSRegularExpression(pattern: analyzerPattern)
+        let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line))
+        XCTAssertNotNil(match, "the analyzer regex must match a real probe line: \(line)")
+
+        let lifted = report(id: 0, x: 0, y: 0, tip: false, confidence: false, count: 0, button: true, scan: 9)
+        let liftedLine = TrackpadProbeLog.logLine(
+            timestamp: "1764400000.200",
+            usagePage: 0x1,
+            usage: 0x6,
+            reportID: 2,
+            hex: "02 00 00 00 00 09 00 80",
+            decoded: TrackpadProbeLog.padLine(lifted)
+        )
+        XCTAssertTrue(liftedLine.contains(" tip=0 confidence=0 "), liftedLine)
+        XCTAssertTrue(liftedLine.contains(" button=1 "), liftedLine)
+        let liftedMatch = regex.firstMatch(in: liftedLine, range: NSRange(liftedLine.startIndex..., in: liftedLine))
+        XCTAssertNotNil(liftedMatch)
+    }
+}
+
 final class TrackpadGestureMappingTests: XCTestCase {
     private func pad(
         id: UInt8,
         x: UInt16,
         y: UInt16,
         tip: Bool = true,
-        scan: UInt16 = 0
+        scan: UInt16 = 0,
+        button: Bool = false
     ) -> TouchpadReport {
         var bytes = [UInt8](repeating: 0, count: 8)
         bytes[0] = 2
@@ -278,7 +488,7 @@ final class TrackpadGestureMappingTests: XCTestCase {
         bytes[4] = UInt8(y >> 4)
         bytes[5] = UInt8(scan & 0xFF)
         bytes[6] = UInt8(scan >> 8)
-        bytes[7] = 1
+        bytes[7] = 1 | (button ? 0x80 : 0)
         return bytes.withUnsafeBufferPointer { TouchpadReport(bytes: $0.baseAddress!, count: $0.count)! }
     }
 
@@ -544,6 +754,154 @@ final class TrackpadGestureMappingTests: XCTestCase {
         }
         XCTAssertFalse(actions.contains(.system(.missionControl)),
                        "150 px is below the shipped 200 px threshold")
+    }
+
+    // MARK: - Every threshold is really read by the recognizer
+
+    private typealias PadStep = (id: UInt8, x: UInt16, y: UInt16, tip: Bool, button: Bool, time: TimeInterval)
+
+    private func step(
+        _ id: UInt8,
+        _ x: UInt16,
+        _ y: UInt16,
+        tip: Bool = true,
+        button: Bool = false,
+        at time: TimeInterval
+    ) -> PadStep {
+        (id: id, x: x, y: y, tip: tip, button: button, time: time)
+    }
+
+    private func run(_ steps: [PadStep], thresholds: TrackpadThresholds) -> [TrackpadAction] {
+        var engine = TrackpadGestureEngine(thresholds: thresholds)
+        var actions: [TrackpadAction] = []
+        for item in steps {
+            actions += engine.process(
+                report: pad(
+                    id: item.id,
+                    x: item.x,
+                    y: item.y,
+                    tip: item.tip,
+                    scan: UInt16(truncatingIfNeeded: Int(item.time * 1000)),
+                    button: item.button
+                ),
+                timestamp: item.time
+            )
+        }
+        return actions
+    }
+
+    /// One scenario per threshold, each run twice: with the field injected far
+    /// from its default and with the shipped default. The two action sequences
+    /// must disagree — that is only possible if the recognizer actually reads the
+    /// field. The reviewer measured 9 of these 10 fields could be hardcoded back
+    /// into the engine with every test still green; this table closes that hole.
+    func testEveryThresholdFieldChangesRecognizerBehaviourWhenInjected() {
+        let defaults = TrackpadThresholds.currentBehavior
+
+        // Name, thresholds with one field moved, and a stream whose recognizer
+        // output differs between the two. Every scenario was checked to really
+        // diverge (see the pairs printed in the failure message).
+        let cases: [(String, TrackpadThresholds, [PadStep])] = [
+            // A second finger that stops reporting while still down only keeps
+            // the stroke alive when the staleness window is wide enough.
+            ("contactStaleness", TrackpadThresholds(contactStaleness: 0.9), [
+                step(0, 100, 100, at: 0),
+                step(1, 500, 100, at: 0.001),
+                step(1, 500, 140, at: 0.5),
+            ]),
+            // The second tap 0.45 s later only counts as a double click when the
+            // interval limit covers that gap.
+            ("doubleTapInterval", TrackpadThresholds(doubleTapInterval: 0.6), [
+                step(0, 100, 100, at: 0),
+                step(0, 100, 100, tip: false, at: 0.05),
+                step(0, 100, 100, at: 0.5),
+                step(0, 100, 100, tip: false, at: 0.55),
+            ]),
+            // The same pair is a double click, not two clicks, only when the
+            // tap distance limit is raised past the 200-count move.
+            ("doubleTapDistance", TrackpadThresholds(doubleTapDistance: 400), [
+                step(0, 100, 100, at: 0),
+                step(0, 100, 100, tip: false, at: 0.05),
+                step(0, 300, 100, at: 0.2),
+                step(0, 300, 100, tip: false, at: 0.25),
+            ]),
+            // A 0.4 s stationary hold only resolves to a tap when the duration
+            // cap covers it.
+            ("tapMaximumDuration", TrackpadThresholds(tapMaximumDuration: 0.6), [
+                step(0, 100, 100, at: 0),
+                step(0, 100, 100, tip: false, at: 0.4),
+            ]),
+            // 40 counts of travel still ends in a click only when the travel cap
+            // is raised above it.
+            ("tapMaximumTravel", TrackpadThresholds(tapMaximumTravel: 60), [
+                step(0, 100, 100, at: 0),
+                step(0, 140, 100, at: 0.05),
+                step(0, 140, 100, tip: false, at: 0.1),
+            ]),
+            // Fingers spreading symmetrically stay a scroll unless the distance
+            // change needed to enter pinch is lowered below the actual spread.
+            ("pinchDistanceChange", TrackpadThresholds(pinchDistanceChange: 100), [
+                step(0, 100, 200, at: 0),
+                step(1, 400, 200, at: 0.001),
+                step(0, 80, 200, at: 0.02),
+                step(1, 420, 200, at: 0.021),
+                step(0, 70, 200, at: 0.03),
+                step(1, 430, 200, at: 0.031),
+            ]),
+            // Two fingers sliding only emit the early scroll phases when the
+            // travel needed to enter scrolling is raised.
+            ("scrollTravel", TrackpadThresholds(scrollTravel: 60), [
+                step(0, 100, 100, at: 0),
+                step(1, 400, 100, at: 0.001),
+                step(0, 100, 120, at: 0.02),
+                step(1, 400, 120, at: 0.021),
+                step(0, 100, 150, at: 0.03),
+                step(1, 400, 150, at: 0.031),
+                step(0, 100, 200, at: 0.04),
+                step(1, 400, 200, at: 0.041),
+            ]),
+            // A wide pinch followed by one-count steps only reports the small
+            // magnifications when the epsilon is small enough.
+            ("magnificationEpsilon", TrackpadThresholds(magnificationEpsilon: 0.01), [
+                step(0, 100, 200, at: 0),
+                step(1, 400, 200, at: 0.001),
+                step(0, 80, 200, at: 0.02),
+                step(1, 420, 200, at: 0.021),
+                step(0, 79, 200, at: 0.03),
+                step(1, 421, 200, at: 0.031),
+                step(0, 78, 200, at: 0.04),
+                step(1, 422, 200, at: 0.041),
+            ]),
+            // A press in the middle of the pad is a right click only when the
+            // "lower right" zone starts earlier.
+            ("rightClickZoneRatio", TrackpadThresholds(rightClickZoneRatio: 0.5), [
+                step(0, 1500, 1300, button: true, at: 0),
+                step(0, 1500, 1300, tip: false, button: true, at: 0.05),
+            ]),
+            // 150 counts of three-finger travel is a swipe only when the distance
+            // required is lowered below it.
+            ("swipeDistance", TrackpadThresholds(swipeDistance: 100), [
+                step(0, 100, 400, at: 0),
+                step(1, 300, 400, at: 0.001),
+                step(2, 500, 400, at: 0.002),
+                step(0, 100, 250, at: 0.03),
+                step(1, 300, 250, at: 0.031),
+                step(2, 500, 250, at: 0.032),
+            ]),
+        ]
+
+        XCTAssertEqual(cases.count, 10)
+        for (name, injected, steps) in cases {
+            let injectedActions = run(steps, thresholds: injected)
+            let defaultActions = run(steps, thresholds: defaults)
+            XCTAssertNotEqual(
+                injectedActions,
+                defaultActions,
+                "threshold '\(name)' has no effect: injected=\(injectedActions) default=\(defaultActions)"
+            )
+            XCTAssertFalse(injectedActions.isEmpty && defaultActions.isEmpty,
+                           "threshold '\(name)' scenario produced no action at all")
+        }
     }
 
     func testMappingCanBeSwappedWithoutLosingFrameState() {

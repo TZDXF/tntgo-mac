@@ -29,15 +29,22 @@ private struct PadObservation {
     var tipOnConfidenceOff = 0
     var tipOffConfidenceOn = 0
     var tipOffConfidenceOff = 0
-    /// Reports that look like the empty slot: `id == 0 && tip == false`.
-    var emptySlotZeroID = 0
+    /// `id == 0 && tip == false` reports, split by `confidence`. A real finger 0
+    /// lifting off (Touch Valid still set) and an empty slot (Touch Valid clear)
+    /// are the same two fields otherwise, so one combined counter cannot decide
+    /// which the device sends.
+    var emptySlotZeroIDConf0 = 0
+    var emptySlotZeroIDConf1 = 0
+    /// Stall watchdog, so a frozen `scanTime` shows up in the captured log
+    /// instead of silently merging the capture into one frame.
+    var stall = TrackpadStallWatchdog()
 
     var isEmpty: Bool { reportCount == 0 }
 
     var summary: String {
         let spanX = maximumX > minimumX ? Int(maximumX) - Int(minimumX) : 0
         let spanY = maximumY > minimumY ? Int(maximumY) - Int(minimumY) : 0
-        let confidence = "confidence=(tip1/conf1:\(tipOnConfidenceOn) tip1/conf0:\(tipOnConfidenceOff) tip0/conf1:\(tipOffConfidenceOn) tip0/conf0:\(tipOffConfidenceOff)) emptySlot(id0&tip0)=\(emptySlotZeroID)"
+        let confidence = "confidence=(tip1/conf1:\(tipOnConfidenceOn) tip1/conf0:\(tipOnConfidenceOff) tip0/conf1:\(tipOffConfidenceOn) tip0/conf0:\(tipOffConfidenceOff)) emptySlot(id0&tip0)=\(emptySlotZeroIDConf0 + emptySlotZeroIDConf1) emptySlotConf0=\(emptySlotZeroIDConf0) emptySlotConf1=\(emptySlotZeroIDConf1) maxStallRun=\(stall.maximumRun)"
         return "PADSTATS reports=\(reportCount) ticks=\(tickCount) maxContacts=\(maximumSimultaneousContacts) maxContactsInTick=\(maximumContactsPerTick) rollovers=\(rolloverCount) ids=[\(observedIDs.sorted().map(String.init).joined(separator: ","))] x=\(minimumX)...\(maximumX) (span \(spanX)/\(Int(TouchpadReport.maximumX))) y=\(minimumY)...\(maximumY) (span \(spanY)/\(Int(TouchpadReport.maximumY))) \(confidence)"
     }
 }
@@ -122,14 +129,24 @@ private final class DeviceProbe {
         } else if usagePage == 0x0D, usage == 0x04, let pen = PenReport(bytes: report, count: length) {
             decoded = " PEN pressure=\(pen.pressure)/\(PenReport.maximumPressure) tip=\(pen.tipSwitch) range=\(pen.inRange) barrel=\(pen.barrelSwitch) eraser=\(pen.eraser) tilt=(\(pen.tiltX),\(pen.tiltY)) x=\(pen.x) y=\(pen.y) scan=\(pen.scanTime)"
         } else if usagePage == 0x01, usage == 0x06, let pad = TouchpadReport(bytes: report, count: length) {
-            decoded = " PAD id=\(pad.contactID) tip=\(pad.tipSwitch) confidence=\(pad.confidence) x=\(pad.x) y=\(pad.y) count=\(pad.contactCount) button=\(pad.button) scan=\(pad.scanTime)"
+            // The exact shape of this line is the contract with `s0-analyze.py`,
+            // so it lives in `TNTCore` where a unit test pins it. 0/1 instead of
+            // Swift's `true`/`false` is required by the analyzer's regex.
+            decoded = TrackpadProbeLog.padLine(pad)
             let update = padFrames.append(pad, timestamp: Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000)
             observe(pad, update: update)
         } else if usagePage == 0x01, usage == 0x06, let mouse = RelativeMouseReport(bytes: report, count: length) {
             decoded = " MOUSE buttons=\(mouse.buttons) dx=\(mouse.deltaX) dy=\(mouse.deltaY) wheel=\(mouse.wheel)"
         }
 
-        print("\(timestamp) \(label) id=\(id) [\(hex)]\(decoded)")
+        print(TrackpadProbeLog.logLine(
+            timestamp: timestamp,
+            usagePage: usagePage,
+            usage: usage,
+            reportID: id,
+            hex: hex,
+            decoded: decoded
+        ))
     }
 
     /// Folds a touchpad report into `padObservation` and prints one line per
@@ -143,8 +160,17 @@ private final class DeviceProbe {
         case (false, true): padObservation.tipOffConfidenceOn += 1
         case (false, false): padObservation.tipOffConfidenceOff += 1
         }
-        if !pad.tipSwitch && pad.contactID == 0 { padObservation.emptySlotZeroID += 1 }
+        if !pad.tipSwitch && pad.contactID == 0 {
+            if pad.confidence {
+                padObservation.emptySlotZeroIDConf1 += 1
+            } else {
+                padObservation.emptySlotZeroIDConf0 += 1
+            }
+        }
         if update.isRollover { padObservation.rolloverCount += 1 }
+        if padObservation.stall.record(startsNewTick: update.startsNewTick) {
+            print("PADSTALL scan=\(pad.scanTime) run=\(padObservation.stall.currentRun) reports=\(padObservation.reportCount) — scanTime 未推进，已连续 \(padObservation.stall.currentRun) 条报文；分析器会把它们并成一帧")
+        }
         if pad.tipSwitch {
             padObservation.observedIDs.insert(pad.contactID)
             padObservation.minimumX = min(padObservation.minimumX, pad.x)
@@ -159,18 +185,27 @@ private final class DeviceProbe {
         // hold sends no further scanTime and would otherwise be invisible.
         // `currentActiveContacts` is O(contacts); resolving a whole tick per
         // report would make the probe quadratic in the sample count.
-        let openCount = padFrames.currentActiveContacts.count
-        padObservation.maximumSimultaneousContacts = max(padObservation.maximumSimultaneousContacts, openCount)
+        let resolvedCount = padFrames.currentActiveContacts.count
+        let peakCount = padFrames.currentPeakContactCount
+        padObservation.maximumSimultaneousContacts = max(
+            padObservation.maximumSimultaneousContacts,
+            max(resolvedCount, peakCount)
+        )
     }
 
     private func record(_ tick: TrackpadTick, tickIndex: UInt64) {
         padObservation.tickCount += 1
-        padObservation.maximumContactsPerTick = max(padObservation.maximumContactsPerTick, tick.contactCount)
-        padObservation.maximumSimultaneousContacts = max(padObservation.maximumSimultaneousContacts, tick.contactCount)
-        guard tick.contactCount > 1 else { return }
+        // Same measure as `maxContacts`: how many distinct fingers this tick ever
+        // saw down. The resolved `contactCount` under-counts when an empty-slot
+        // report (`id=0 & tip=0`) lands after a real finger 0.
+        let peak = tick.peakContactCount
+        padObservation.maximumContactsPerTick = max(padObservation.maximumContactsPerTick, peak)
+        padObservation.maximumSimultaneousContacts = max(padObservation.maximumSimultaneousContacts, peak)
+        guard peak > 1 else { return }
         let ids = tick.activeContacts.map(\.contactID).sorted()
         let span = tick.firstTwoContactDistance.map { String(format: "%.0f", $0) } ?? "-"
-        print("TICK \(tickIndex) scan=\(tick.scanTime) contacts=\(tick.contactCount) ids=\(ids) firstTwoSpan=\(span)")
+        let partial = tick.isPartial ? " partial=1" : ""
+        print("TICK \(tickIndex) scan=\(tick.scanTime) contacts=\(peak) ids=\(ids) firstTwoSpan=\(span)\(partial)")
     }
 
     /// Folds the still-open tick in when the capture ends, so the last gesture
