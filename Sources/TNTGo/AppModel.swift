@@ -363,6 +363,7 @@ final class AppModel: ObservableObject {
             self.poster.postVirtualPointer(action)
         }
         virtual.onKeyStroke = { [weak self] stroke in self?.poster.postVirtualKey(stroke) }
+        virtual.onKeyboardHideRequest = { [weak self] in self?.virtualKeyboardVisible = false }
         virtual.placementBounds = { [weak self] in
             guard let self else { return .null }
             return mapper.targetDisplay?.bounds

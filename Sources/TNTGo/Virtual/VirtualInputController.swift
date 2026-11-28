@@ -6,7 +6,8 @@ import TNTCore
 /// Owns the floating touch origin and keyboard: window lifetime, keyboard drag
 /// and resize handling, pointer/keyboard event generation and frame persistence.
 ///
-/// The panels are driven exclusively by TNT go touches. `AppModel` maps each
+/// Panel keys and pointer gestures are driven by TNT go touches; keyboard
+/// chrome additionally accepts mouse hide/drag events. `AppModel` maps each
 /// touchscreen contact into global Quartz coordinates and hands the ones that
 /// land on a panel to this controller instead of the touch gesture engine.
 @MainActor
@@ -21,6 +22,9 @@ final class VirtualInputController {
     /// this to stop re-positioning a keyboard the user has placed themselves,
     /// and the frame is then theirs to persist.
     var onUserMovedPanels: (VirtualPanelKind) -> Void = { _ in }
+    /// The keyboard's own hide button goes through `AppModel` so the menu,
+    /// settings toggle, auto-show suppression and touch capture stay in sync.
+    var onKeyboardHideRequest: () -> Void = {}
 
     private(set) var trackpadVisible = false
     private(set) var keyboardVisible = false
@@ -287,7 +291,9 @@ final class VirtualInputController {
         case .keyboard:
             let local = localPoint(point.cgPoint, in: window)
             let layout = keyboardView?.layout
-            if layout?.bottomGripRect.contains(local) == true {
+            if layout?.hideButtonRect.contains(local) == true {
+                onKeyboardHideRequest()
+            } else if layout?.bottomGripRect.contains(local) == true {
                 activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: .resizeBottom)
             } else if layout?.handleRect.contains(local) == true {
                 activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: .handle)
@@ -321,15 +327,7 @@ final class VirtualInputController {
         case .keyboard:
             switch touch.zone {
             case .handle:
-                let moved = VirtualPanelResize.dragged(
-                    frame: window.frame,
-                    delta: delta,
-                    handleHeight: VirtualKeyboardLayout.handleHeight,
-                    visibleBounds: placementBounds()
-                )
-                window.setFrame(moved)
-                keyboardFrameIsAutoPlaced = false
-                onUserMovedPanels(.keyboard)
+                moveKeyboard(by: delta)
             case .resizeBottom:
                 // The floor depends on where the panel started: an auto-shrunk
                 // panel must grow from its own height instead of jumping back to
@@ -475,6 +473,18 @@ final class VirtualInputController {
         deleteRepeatTimer = nil
     }
 
+    private func moveKeyboard(by delta: CGSize) {
+        guard let keyboardWindow else { return }
+        keyboardWindow.setFrame(VirtualPanelResize.dragged(
+            frame: keyboardWindow.frame,
+            delta: delta,
+            handleHeight: VirtualKeyboardLayout.handleHeight,
+            visibleBounds: placementBounds()
+        ))
+        keyboardFrameIsAutoPlaced = false
+        onUserMovedPanels(.keyboard)
+    }
+
     // MARK: - Windows
 
     private func makeTrackpadWindow() {
@@ -499,6 +509,9 @@ final class VirtualInputController {
         view.isCapsLocked = keyboardState.isCapsLocked
         view.modifiers = keyboardState.modifiers
         view.lastArmedModifierSide = keyboardState.lastArmedModifierSide
+        view.onHide = { [weak self] in self?.onKeyboardHideRequest() }
+        view.onDrag = { [weak self] delta in self?.moveKeyboard(by: delta) }
+        view.onDragEnd = { [weak self] in self?.persistKeyboardFrame() }
         let window = VirtualPanelWindow(kind: .keyboard, frame: frame, contentView: view)
         keyboardView = view
         keyboardWindow = window

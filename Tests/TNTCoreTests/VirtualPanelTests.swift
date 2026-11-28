@@ -828,6 +828,17 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(VirtualKeyboardLayout.minimumHeight, 180)
     }
 
+    func testKeyboardHideButtonHasItsOwnHitTargetInsideTheHandle() {
+        for size in [VirtualKeyboardLayout.defaultSize, CGSize(width: 360, height: 180)] {
+            let layout = keyboardLayout(mode: .letters, size: size)
+            XCTAssertTrue(layout.handleRect.contains(layout.hideButtonRect))
+            XCTAssertFalse(layout.dragHandleRect.intersects(layout.hideButtonRect))
+            XCTAssertTrue(layout.dragHandleRect.contains(CGPoint(x: layout.bounds.midX, y: 6)))
+            XCTAssertNil(layout.key(at: CGPoint(x: layout.hideButtonRect.midX, y: layout.hideButtonRect.midY)))
+            XCTAssertEqual(layout.handleIndicatorRect.midX, layout.dragHandleRect.midX, accuracy: 0.001)
+        }
+    }
+
     func testLetterRowsFollowTheRealMacRowOrder() {
         let rows = self.rows(keyboardLayout(mode: .letters))
         XCTAssertEqual(rows.count, 5)

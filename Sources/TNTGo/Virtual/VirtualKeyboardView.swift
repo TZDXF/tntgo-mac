@@ -3,6 +3,10 @@ import TNTCore
 
 /// Draws the on-screen keyboard from `VirtualKeyboardLayout`.
 final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
+    var onHide: () -> Void = {}
+    var onDrag: (CGSize) -> Void = { _ in }
+    var onDragEnd: () -> Void = {}
+
     var mode: VirtualKeyboardMode = .letters {
         didSet { if mode != oldValue { needsDisplay = true } }
     }
@@ -23,6 +27,15 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
     var pressedKey: VirtualKey? {
         didSet { if pressedKey != oldValue { needsDisplay = true } }
     }
+    private var isHideButtonPressed = false {
+        didSet { if isHideButtonPressed != oldValue { needsDisplay = true } }
+    }
+    private var mouseInteraction: MouseInteraction?
+
+    private enum MouseInteraction {
+        case dragging(lastScreenLocation: CGPoint)
+        case hiding
+    }
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
@@ -42,6 +55,7 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
         let layout = self.layout
         VirtualPanelDrawing.fillPanel(in: bounds)
         VirtualPanelDrawing.drawHandle(layout.handleIndicatorRect)
+        drawHideButton(in: layout.hideButtonRect)
 
         for (key, frame) in layout.keys {
             let label = layout.label(for: key)
@@ -67,6 +81,69 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
                 weight: layout.isSecondary(key) ? .medium : .regular
             )
         }
+    }
+
+    // MARK: - Mouse chrome
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(layout.dragHandleRect, cursor: .openHand)
+        addCursorRect(layout.hideButtonRect, cursor: .pointingHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        mouseInteraction = nil
+        isHideButtonPressed = false
+        if layout.hideButtonRect.contains(point) {
+            mouseInteraction = .hiding
+            isHideButtonPressed = true
+        } else if layout.dragHandleRect.contains(point) {
+            mouseInteraction = .dragging(lastScreenLocation: NSEvent.mouseLocation)
+            NSCursor.closedHand.set()
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        switch mouseInteraction {
+        case .dragging(let previous):
+            let current = NSEvent.mouseLocation
+            mouseInteraction = .dragging(lastScreenLocation: current)
+            // AppKit screen coordinates grow upwards; panel frames use Quartz
+            // coordinates (y down). Global locations remain stable while the
+            // window itself moves, unlike `event.locationInWindow`.
+            let delta = CGSize(width: current.x - previous.x, height: previous.y - current.y)
+            if delta != .zero { onDrag(delta) }
+            NSCursor.closedHand.set()
+        case .hiding:
+            isHideButtonPressed = layout.hideButtonRect.contains(convert(event.locationInWindow, from: nil))
+        case .none:
+            break
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { mouseInteraction = nil }
+        switch mouseInteraction {
+        case .dragging:
+            onDragEnd()
+            NSCursor.openHand.set()
+        case .hiding:
+            let shouldHide = isHideButtonPressed
+                && layout.hideButtonRect.contains(convert(event.locationInWindow, from: nil))
+            isHideButtonPressed = false
+            if shouldHide { onHide() }
+        case .none:
+            break
+        }
+    }
+
+    private func drawHideButton(in rect: CGRect) {
+        (isHideButtonPressed ? NSColor.virtualButtonPressedFill : NSColor.virtualButtonFill).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2).fill()
+        VirtualPanelDrawing.drawLabel("×", in: rect, size: max(10, rect.height * 0.85), weight: .medium)
     }
 
     private func labelSize(for key: VirtualKey, in frame: CGRect) -> CGFloat {

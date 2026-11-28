@@ -426,8 +426,36 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
         )
     }
 
-    public var handleIndicatorRect: CGRect {
+    /// Mouse/touch button that hides the keyboard. It lives inside the top
+    /// handle, but is excluded from `dragHandleRect` so clicking it never starts
+    /// a move. The existing menu/settings toggle can show the keyboard again.
+    public var hideButtonRect: CGRect {
         let handle = handleRect
+        let height = max(0, handle.height - 4)
+        let width = min(26, handle.width)
+        return CGRect(
+            x: handle.maxX - width - 4,
+            y: handle.midY - height / 2,
+            width: width,
+            height: height
+        )
+    }
+
+    /// Part of the top strip that moves the keyboard. The hide button gets its
+    /// own hit target so both controls remain unambiguous to a mouse pointer.
+    public var dragHandleRect: CGRect {
+        let handle = handleRect
+        let hideButton = hideButtonRect
+        return CGRect(
+            x: handle.minX,
+            y: handle.minY,
+            width: max(0, hideButton.minX - handle.minX - 2),
+            height: handle.height
+        )
+    }
+
+    public var handleIndicatorRect: CGRect {
+        let handle = dragHandleRect
         let height = min(4, handle.height * 0.25)
         let width = min(72, handle.width * 0.18)
         return CGRect(x: handle.midX - width / 2, y: handle.midY - height / 2, width: width, height: height)

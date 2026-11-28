@@ -83,8 +83,9 @@ private final class BorderlessVirtualPanel: NSPanel {
 
 /// Native direct touches are already represented by the HID report that drives
 /// `VirtualInputController`. Do not call `super`: no second AppKit touch/gesture
-/// pipeline should run for the same finger. Mouse events are likewise inert in
-/// the small panel region; the virtual pointer itself is posted at HID level.
+/// pipeline should run for the same finger. Other mouse events stay inert
+/// unless a subclass implements panel chrome; the virtual pointer itself is
+/// posted at HID level.
 class VirtualPanelTouchBlockingView: NSView {
     override func touchesBegan(with event: NSEvent) {}
     override func touchesMoved(with event: NSEvent) {}
