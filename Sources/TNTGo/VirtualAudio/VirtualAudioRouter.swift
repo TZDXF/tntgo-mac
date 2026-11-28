@@ -123,6 +123,12 @@ final class VirtualAudioRouter: ObservableObject {
             } catch {
                 stopRoute()
                 lastError = error.localizedDescription
+                // Never leave the system on a virtual output that has no
+                // usable PCM transport. The next refresh can retry once the
+                // driver has recreated its shared ring.
+                if let fallback = fallbackOutput(from: devices) {
+                    try? AudioDeviceLookup.setDefaultOutput(fallback.id)
+                }
             }
         }
 

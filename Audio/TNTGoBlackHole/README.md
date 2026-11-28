@@ -11,4 +11,5 @@
 `TNTGo_UID`. The public device is output-only. Mixed PCM is written to the private
 `Sources/TNTGoRingC` ring after applying volume/mute; the app reads that ring and plays it
 to the physical TNT go speaker without opening a microphone or any other audio input.
-The BlackHole icon is not used.
+The ring is created during initialization and retried on the first StartIO if the
+backend was not ready. The BlackHole icon is not used.

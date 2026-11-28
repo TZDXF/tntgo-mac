@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
+#include <syslog.h>
 #include <unistd.h>
 
 #include "TNTGoRingLayout.h"
@@ -25,6 +26,11 @@
 static size_t RingSize(void)
 {
     return sizeof(struct TNTGoRing);
+}
+
+static void LogFailure(const char * operation, int error)
+{
+    syslog(LOG_ERR, "TNTGoRing %s failed: errno=%d", operation, error);
 }
 
 /* Session stamp for a freshly created ring.
@@ -86,7 +92,7 @@ static int RingIsValid(const struct TNTGoRing * ring)
 static struct TNTGoRing * MapSharedMemory(int create)
 {
     int fd = shm_open(TNTGO_RING_SHM_NAME, create ? (O_CREAT | O_RDWR) : O_RDWR, 0666);
-    if (fd < 0) { return NULL; }
+    if (fd < 0) { if (create) { LogFailure("shm_open(create)", errno); } return NULL; }
 
     if (create)
     {
@@ -95,6 +101,7 @@ static struct TNTGoRing * MapSharedMemory(int create)
         fchmod(fd, 0666);
         if (ftruncate(fd, (off_t)RingSize()) != 0)
         {
+            LogFailure("shm_ftruncate", errno);
             close(fd);
             return NULL;
         }
@@ -102,20 +109,21 @@ static struct TNTGoRing * MapSharedMemory(int create)
 
     void * memory = mmap(NULL, RingSize(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
-    if (memory == MAP_FAILED) { return NULL; }
+    if (memory == MAP_FAILED) { LogFailure("shm_mmap", errno); return NULL; }
     return (struct TNTGoRing *)memory;
 }
 
 static struct TNTGoRing * MapFile(int create)
 {
     int fd = open(TNTGO_RING_FALLBACK_PATH, create ? (O_CREAT | O_RDWR) : O_RDWR, 0666);
-    if (fd < 0) { return NULL; }
+    if (fd < 0) { if (create) { LogFailure("file_open(create)", errno); } return NULL; }
 
     if (create)
     {
         fchmod(fd, 0666);
         if (ftruncate(fd, (off_t)RingSize()) != 0)
         {
+            LogFailure("file_ftruncate", errno);
             close(fd);
             return NULL;
         }
@@ -132,7 +140,7 @@ static struct TNTGoRing * MapFile(int create)
 
     void * memory = mmap(NULL, RingSize(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
-    if (memory == MAP_FAILED) { return NULL; }
+    if (memory == MAP_FAILED) { LogFailure("file_mmap", errno); return NULL; }
     return (struct TNTGoRing *)memory;
 }
 
@@ -251,6 +259,9 @@ TNTGoRing * tntgo_ring_attach(void)
     struct TNTGoRing * shared = MapSharedMemory(0);
     if (shared != NULL && !RingIsValid(shared))
     {
+        syslog(LOG_ERR, "TNTGoRing invalid shared header: magic=%08x version=%u channels=%u rate=%u capacity=%u bytes=%u",
+               shared->magic, shared->version, shared->channels, shared->sampleRate,
+               shared->capacityFrames, shared->headerBytes);
         munmap(shared, RingSize());
         shared = NULL;
     }

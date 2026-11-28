@@ -4336,6 +4336,14 @@ static OSStatus	BlackHole_StartIO(AudioServerPlugInDriverRef inDriver, AudioObje
     FailWithAction(inDeviceObjectID == kObjectID_Device && gDevice_IOIsRunning == UINT64_MAX, theAnswer = kAudioHardwareIllegalOperationError, Done, "BlackHole_StartIO: overflow error.");
     FailWithAction(inDeviceObjectID == kObjectID_Device2 && gDevice2_IOIsRunning == UINT64_MAX, theAnswer = kAudioHardwareIllegalOperationError, Done, "BlackHole_StartIO: overflow error.");
 
+    // Initialize normally creates the shared ring, but a backend can fail
+    // transiently while coreaudiod and its sandbox are still coming up. Retry
+    // on the first output client instead of leaving a silent device forever.
+    if (gTNTGo_Ring == NULL)
+    {
+        gTNTGo_Ring = tntgo_ring_create();
+    }
+
 	//	we need to hold the state lock
 	pthread_mutex_lock(&gPlugIn_StateMutex);
 	
