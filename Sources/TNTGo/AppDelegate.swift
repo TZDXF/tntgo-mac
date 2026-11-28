@@ -9,7 +9,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var cancellation: AnyCancellable?
     private var pencilCancellation: AnyCancellable?
-    private var systemControls: SystemControlModel?
     private var batteryPercentageMenuItem: NSMenuItem?
     private var batteryStateMenuItem: NSMenuItem?
     private var pencilBatteryMenuItem: NSMenuItem?
@@ -17,7 +16,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let model = AppModel()
         self.model = model
-        systemControls = SystemControlModel(virtualAudioRouter: model.virtualAudioRouter)
         setupStatusItem(model)
         cancellation = model.objectWillChange.sink { [weak self] in
             DispatchQueue.main.async { self?.updateStatusIcon() }
@@ -35,7 +33,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        systemControls?.shutdown()
         model?.shutdown()
     }
 
@@ -115,15 +112,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         updateStatusMenu()
-        systemControls?.refresh()
-    }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        systemControls?.beginUpdates()
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        systemControls?.endUpdates()
     }
 
     private func updateStatusMenu() {
