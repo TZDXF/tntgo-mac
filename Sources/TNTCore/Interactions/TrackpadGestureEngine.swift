@@ -68,6 +68,13 @@ public struct TrackpadGestureEngine: Sendable {
     /// the report stream so later slices can evaluate multi-contact geometry
     /// per tick; recognition itself still runs per report (unchanged timeline).
     public private(set) var frames = TrackpadFrameBuilder()
+    /// The most recent tick the builder **closed**, i.e. a complete view of one
+    /// physical frame. Recognition that needs multi-contact geometry reads this
+    /// and never the still-open `frames.currentTick`, because the open tick keeps
+    /// growing while the device reports the rest of the fingers.
+    ///
+    /// `nil` until the first frame is closed. Reset by `reset()`.
+    public private(set) var lastCompletedTick: TrackpadTick?
 
     public init() {
         self.init(thresholds: .currentBehavior, mapping: .currentBehavior)
@@ -103,8 +110,11 @@ public struct TrackpadGestureEngine: Sendable {
     }
 
     public mutating func process(report: TouchpadReport, timestamp: TimeInterval) -> [TrackpadAction] {
-        _ = frames.append(report, timestamp: timestamp)
-        return process(sample: TrackpadContactSample(report: report, timestamp: timestamp))
+        let update = frames.append(report, timestamp: timestamp)
+        if let completed = update.completedTick {
+            lastCompletedTick = completed
+        }
+        return process(sample: update.sample)
     }
 
     /// Report-level entry point after framing. Deliberately not public: the

@@ -563,11 +563,20 @@ Developer ID。若安装后只有“虚拟设备未加载”，可用
 两指夹角按 contact ID 的最小/最大序计算，而不是按报文到达顺序，否则同一对手指只因
 设备在一个帧内换上报顺序就会让角度翻转 180°。
 
-被 `Limits` 强制关闭的那一帧标记为 `isPartial`（`isComplete` 取反）：慢速上报的正常
-多指帧也可能被时长上限截断，而残帧照样能给出两指间距/夹角，所以消费几何的一方必须
-要求 `isComplete` 且 `contactCount` 等于手势所需触点数。另外过继会让同一批报文同时
-出现在相邻两帧的 `samples` 里（设备只发了一次），按帧求位移/行程时要用 `activeContacts`
-而不是遍历 `samples`，否则会重复计数。
+被 `Limits` 强制关闭的那一帧标记为 `isPartial`：慢速上报的正常多指帧也可能被时长上限
+截断，而残帧照样能给出两指间距/夹角，所以消费几何的一方必须要求 `isComplete` 且
+`contactCount` 等于手势所需触点数。
+
+`isComplete` 同时要求「这一帧已被设备关闭」：`frames.currentTick` 是仍在填充的开帧，
+它可能只是一帧的前几条报文（三/四指帧中途看起来就像两指帧），因此 `currentTick`
+的 `isComplete` 恒为 `false`，且不提供 `firstTwoContactDistance` / `firstTwoContactAngle`。
+引擎把关闭的帧交给 `TrackpadGestureEngine.lastCompletedTick`，识别逻辑只从这里取几何；
+诊断工具用 `captureEndSnapshot()` 在采集结束时补一个闭合视图。
+
+另有两处坑要显式处理：过继会让同一批报文同时出现在相邻两帧的 `samples` 里（设备只发了
+一次），按帧求位移/行程时要用 `activeContacts` 而不是遍历 `samples`；`Limits` 拆帧产生的
+两个 tick 共享同一个 `scanTime`，`TrackpadTick.isContinuationOf(_:)` 就是用来判「同一个
+物理接触的下半段」，避免一次手势触发两次。
 
 手势的“哪个手势对应哪个动作、默认开还是关”集中在
 `TrackpadGestureMapping`（`Sources/TNTCore/Interactions/TrackpadGestureMapping.swift`），
@@ -598,9 +607,16 @@ open -n "dist/TNT Go Probe.app" --args \
 因为外部分析脚本 `s0-analyze.py` 的正则要求单数字；这条契约由
 `TrackpadProbeLogTests` 钉住。
 
+`TICK` 行的 `contacts` 与 `ids` 取同一套集合：该帧**曾经**落下的 contact id（`peakContactIDs`）。
+所以不会出现 `contacts=4 ids=[1,2,3]` 这种自相矛盾的行，也不会因为尾部空槽覆盖真实
+手指 0 而少报。
+
 判读口径：**判断能否同时落 4 指以 `PADSTATS maxContacts` 为准**（报文级口径，空槽补在
 报文尾部也不会低报），`maxContactsInTick` 只是帧级参考；`rollovers` / `partial=1`
-表示该帧被强制截断，几何不可信。
+表示该帧被强制截断，几何不可信。若日志里出现 `PADSTALL`（同一 `scanTime` 连续 32 条
+未推进），说明扫描计数器停住了，此时 `maxContacts` 可能偏高（同一 `scanTime` 里
+「一只抬起、另一只落下」会被算成两只），这时请以 `PAD` 行手工核对，或换一段采集。
+`emptySlot*` 只统计 `id == 0` 的空槽/抬起报文，其他 id 的抬起只进四象限。
 
 ## 代码结构
 

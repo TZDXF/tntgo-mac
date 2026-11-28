@@ -46,24 +46,34 @@ public struct TrackpadTick: Equatable, Sendable {
     /// True when this tick was closed by `TrackpadFrameBuilder.Limits` rather
     /// than by the device moving on to a new `scanTime`. A partial tick can hold
     /// only some of the fingers that were really down, yet still reports
-    /// two-contact geometry — a recognizer must require `!isPartial` before
+    /// two-contact geometry — a recognizer must require `isComplete` before
     /// trusting a distance or an angle.
     public let isPartial: Bool
+    /// False for the tick the builder is still filling (`currentTick`). Until the
+    /// device moves on to a new `scanTime`, more fingers of **this same frame**
+    /// may still arrive, so a half-filled tick can look exactly like a two-finger
+    /// frame. Recognition therefore only ever sees closed ticks (through
+    /// `TrackpadGestureEngine.lastCompletedTick`); `currentTick` is for diagnostics.
+    public let isClosed: Bool
     private let resolvedContacts: [TrackpadContactSample]
 
     init(
         scanTime: UInt16,
         samples: [TrackpadContactSample],
         activeContacts: [TrackpadContactSample]? = nil,
-        isPartial: Bool = false
+        isPartial: Bool = false,
+        isClosed: Bool = true
     ) {
         self.scanTime = scanTime
         self.samples = samples
         self.isPartial = isPartial
+        self.isClosed = isClosed
         self.resolvedContacts = activeContacts ?? Self.resolve(samples)
     }
 
-    public var isComplete: Bool { !isPartial }
+    /// A tick a recognizer may trust: closed by the device (not the still-open
+    /// one) and not truncated by `Limits`.
+    public var isComplete: Bool { isClosed && !isPartial }
 
     /// "Later sample wins", first-seen order, contacts still touching.
     public static func resolve(_ samples: [TrackpadContactSample]) -> [TrackpadContactSample] {
@@ -88,10 +98,28 @@ public struct TrackpadTick: Equatable, Sendable {
     /// report (`id=0 & tip=0`) that arrives after a real finger 0 hides it from
     /// `contactCount`, but not from this. Statistics that answer "how many fingers
     /// fit on the pad" must use this or a per-report count, never `contactCount`.
-    public var peakContactCount: Int {
+    public var peakContactCount: Int { peakContactIDs.count }
+
+    /// The contact ids that were **ever** down in this tick, i.e. the set behind
+    /// `peakContactCount`. Report the finger count and the ids from this same
+    /// set, otherwise a line reads `contacts=4 ids=[1,2,3]`.
+    public var peakContactIDs: Set<UInt8> {
         var ids: Set<UInt8> = []
         for sample in samples where sample.tipSwitch { ids.insert(sample.contactID) }
-        return ids.count
+        return ids
+    }
+
+    /// When this tick and `previous` are two halves of **one physical
+    /// contact**, rather than two device frames.
+    ///
+    /// `Limits` splits a slow frame into two ticks that share one `scanTime`; the
+    /// second half is carried over and can therefore look `isComplete`. A
+    /// recognizer that fires per tick would then fire twice for one gesture, so
+    /// it must require `scanTime != previous.scanTime` (this helper) before
+    /// treating a closed tick as new input.
+    public func isContinuationOf(_ previous: TrackpadTick?) -> Bool {
+        guard let previous else { return false }
+        return scanTime == previous.scanTime
     }
 
     /// Centroid of the contacts still down in this tick.
@@ -120,14 +148,17 @@ public struct TrackpadTick: Equatable, Sendable {
     /// rotate both need it, and both want an untorn contact pair, which is why
     /// it is evaluated per tick rather than per report.
     public var firstTwoContactDistance: Double? {
-        guard let pair = canonicalPairPoints else { return nil }
+        // Withheld while the tick is still open: a frame whose remaining
+        // fingers have not been reported yet can momentarily look like a valid
+        // two-contact pair, and a recognizer must never see that.
+        guard isClosed, let pair = canonicalPairPoints else { return nil }
         return (pair.1 - pair.0).length
     }
 
     /// Angle of the vector from the lower-id contact to the higher-id contact,
     /// in radians. Stable under report order.
     public var firstTwoContactAngle: Double? {
-        guard let pair = canonicalPairPoints else { return nil }
+        guard isClosed, let pair = canonicalPairPoints else { return nil }
         let dx = pair.1.x - pair.0.x
         let dy = pair.1.y - pair.0.y
         guard dx != 0 || dy != 0 else { return nil }
@@ -242,12 +273,27 @@ public struct TrackpadFrameBuilder: Sendable {
     /// Cheaper than building `currentTick` after every report.
     public var currentPeakContactCount: Int { currentPeakIDs.count }
 
+    /// The tick still being filled. Explicitly **not** complete and without
+    /// two-contact geometry, so no recognizer can gate on a half-reported frame.
     public var currentTick: TrackpadTick? {
         guard let currentScanTime else { return nil }
         return TrackpadTick(
             scanTime: currentScanTime,
             samples: currentSamples,
-            activeContacts: currentActiveContacts
+            activeContacts: currentActiveContacts,
+            isClosed: false
+        )
+    }
+
+    /// Turns the open tick into a closed one at the end of a capture, once no
+    /// further report can arrive. Diagnostics only; recognition never calls it.
+    public func captureEndSnapshot() -> TrackpadTick? {
+        guard let currentScanTime else { return nil }
+        return TrackpadTick(
+            scanTime: currentScanTime,
+            samples: currentSamples,
+            activeContacts: currentActiveContacts,
+            isClosed: true
         )
     }
 
@@ -322,6 +368,24 @@ public enum TrackpadProbeLog {
         " PAD id=\(report.contactID) tip=\(report.tipSwitch ? 1 : 0) confidence=\(report.confidence ? 1 : 0) x=\(report.x) y=\(report.y) count=\(report.contactCount) button=\(report.button ? 1 : 0) scan=\(report.scanTime)"
     }
 
+    /// One `TICK` diagnostic line. `contacts` and `ids` both come from
+    /// `peakContactIDs`, so they always agree: the resolved set can hide a finger
+    /// behind a trailing empty-slot report and would print `contacts=4 ids=[1,2,3]`.
+    public static func tickLine(
+        index: UInt64,
+        tick: TrackpadTick
+    ) -> String {
+        let ids = tick.peakContactIDs.sorted()
+        let span = tick.firstTwoContactDistance.map { String(format: "%.0f", $0) } ?? "-"
+        let partial = tick.isPartial ? " partial=1" : ""
+        return "TICK \(index) scan=\(tick.scanTime) contacts=\(ids.count) ids=\(ids) firstTwoSpan=\(span)\(partial)"
+    }
+
+    /// One `PADSTALL` diagnostic line, printed when a `scanTime` stops advancing.
+    public static func stallLine(report: TouchpadReport, run: Int, reports: Int) -> String {
+        "PADSTALL scan=\(report.scanTime) run=\(run) reports=\(reports) — scanTime 未推进，已连续 \(run) 条报文；分析器会把它们并成一帧"
+    }
+
     /// The analyzer's own framing rule spans the whole log line, so the probe
     /// prefix is part of the contract too: `<timestamp> page=0x1 usage=0x6 …`.
     public static func logLine(
@@ -353,14 +417,23 @@ public struct TrackpadStallWatchdog: Equatable, Sendable {
     public private(set) var currentRun = 0
     public private(set) var maximumRun = 0
     public private(set) var warnings = 0
+    private var previousScanTime: UInt16?
 
     public init(warningRun: Int = TrackpadStallWatchdog.defaultWarningRun) {
         self.warningRun = warningRun
     }
 
-    /// Returns true exactly when this report crosses `warningRun`.
-    public mutating func record(startsNewTick: Bool) -> Bool {
-        if startsNewTick {
+    /// Returns true exactly when this report crosses `warningRun` repeats of the
+    /// same `scanTime`.
+    ///
+    /// Counts repeats of the **same** `scanTime` value, not "reports since the
+    /// last tick started": `Limits` keeps closing ticks inside a stalled stream
+    /// (every rollover used to reset the counter), so a report period above
+    /// ~1.56 ms would never reach the threshold even though the analyzer merges
+    /// the whole capture into one frame.
+    public mutating func record(scanTime: UInt16) -> Bool {
+        defer { previousScanTime = scanTime }
+        guard previousScanTime == scanTime else {
             currentRun = 0
             return false
         }

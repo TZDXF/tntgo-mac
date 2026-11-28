@@ -168,8 +168,12 @@ private final class DeviceProbe {
             }
         }
         if update.isRollover { padObservation.rolloverCount += 1 }
-        if padObservation.stall.record(startsNewTick: update.startsNewTick) {
-            print("PADSTALL scan=\(pad.scanTime) run=\(padObservation.stall.currentRun) reports=\(padObservation.reportCount) — scanTime 未推进，已连续 \(padObservation.stall.currentRun) 条报文；分析器会把它们并成一帧")
+        if padObservation.stall.record(scanTime: pad.scanTime) {
+            print(TrackpadProbeLog.stallLine(
+                report: pad,
+                run: padObservation.stall.currentRun,
+                reports: padObservation.reportCount
+            ))
         }
         if pad.tipSwitch {
             padObservation.observedIDs.insert(pad.contactID)
@@ -198,20 +202,17 @@ private final class DeviceProbe {
         // Same measure as `maxContacts`: how many distinct fingers this tick ever
         // saw down. The resolved `contactCount` under-counts when an empty-slot
         // report (`id=0 & tip=0`) lands after a real finger 0.
-        let peak = tick.peakContactCount
+        let peak = tick.peakContactIDs.count
         padObservation.maximumContactsPerTick = max(padObservation.maximumContactsPerTick, peak)
         padObservation.maximumSimultaneousContacts = max(padObservation.maximumSimultaneousContacts, peak)
         guard peak > 1 else { return }
-        let ids = tick.activeContacts.map(\.contactID).sorted()
-        let span = tick.firstTwoContactDistance.map { String(format: "%.0f", $0) } ?? "-"
-        let partial = tick.isPartial ? " partial=1" : ""
-        print("TICK \(tickIndex) scan=\(tick.scanTime) contacts=\(peak) ids=\(ids) firstTwoSpan=\(span)\(partial)")
+        print(TrackpadProbeLog.tickLine(index: tickIndex, tick: tick))
     }
 
     /// Folds the still-open tick in when the capture ends, so the last gesture
     /// before the deadline is not lost.
     func finish() {
-        if let tick = padFrames.currentTick { record(tick, tickIndex: padFrames.tickIndex) }
+        if let tick = padFrames.captureEndSnapshot() { record(tick, tickIndex: padFrames.tickIndex) }
     }
 
     var summary: String { padObservation.summary }
