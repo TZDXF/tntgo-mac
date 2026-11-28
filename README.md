@@ -433,11 +433,18 @@ TNT go 的手写笔通过 USB 触屏 HID 上报 4096 级压力和倾角，蓝牙
 直接处理这两类报告。添加输入监控后，按系统提示退出并重新打开 App。
 
 在 macOS 27.2.1 上，Apple 原生 HID 驱动处理这些接口时，可能把其他鼠标的移动
-也标记为 `otherMouseDragged`，导致菜单栏 hover 失效。Dext 6 会接管复合输入与
-触屏接口，在 WindowServer 前过滤报告 `2` 和 `10`，主 App 仍从原始 HID 接口
-接收并转换它们；键盘报告不变。为避免 Help Tag 在任意位置残留，此模式不设置
-`displayUUID`，原生直接触控保持停用。使用 `TNTGO_NATIVE_TOUCH=1` 构建并启用
-扩展后，应保持主 App 运行以使用兼容触屏、触控板和相对鼠标输入。
+也标记为 `otherMouseDragged`，导致菜单栏 hover 失效。Dext 接管复合输入与触屏
+接口，在 WindowServer 前过滤报告 `2` 和 `10`，主 App 仍从原始 HID 接口接收并
+转换它们；键盘报告不变。
+
+当前构建默认通过 `displayUUID` 把触屏关联到 TNT go 面板（构建脚本自动选择非
+主屏显示器，也可用 `DISPLAY_UUID` 覆盖），WindowServer 因此向支持的应用分发
+原生 `.direct` 触摸，设置页显示「原生运行中」。需要无关联的纯过滤模式时，用
+`TNTGO_HOVER_FILTER_ONLY=1` 构建。`SupportsInk` 被显式置 0。关联后 WindowServer
+仍可能把鼠标移动误标为 `otherMouseDragged`，使文本光标与 hover 样式失效（触控板
+不受影响）；`PointerHoverRepair` 会在没有物理按键按下时把这类事件改写回
+`mouseMoved`。使用 `TNTGO_NATIVE_TOUCH=1` 构建并启用扩展后，应保持主 App 运行
+以使用触屏、触控板和相对鼠标输入。
 
 ## 构建与测试
 

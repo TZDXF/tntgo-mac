@@ -226,6 +226,7 @@ final class AppModel: ObservableObject {
         scope: "native", enableBackgroundCursorChanges: true)
     private let poster = EventPoster()
     private let pointerActivityMonitor = PointerActivityMonitor()
+    private let hoverRepair = PointerHoverRepair()
     private let mapper = DisplayMapper()
     private let touchClassifier = TouchInteractionClassifier()
     private let virtual = VirtualInputController()
@@ -433,6 +434,7 @@ final class AppModel: ObservableObject {
         refresh()
         hid.start()
         pointerActivityMonitor.start()
+        hoverRepair.start()
         battery.start()
         if touchEnabled { virtual.restoreVisibility() }
         autoKeyboard.applyStoredSettings(touchEnabled: touchEnabled)
@@ -448,6 +450,7 @@ final class AppModel: ObservableObject {
         resetKeyboard()
         hid.stop()
         pointerActivityMonitor.stop()
+        hoverRepair.stop()
         battery.stop()
         pencil.stop()
         media.shutdown()
@@ -466,6 +469,7 @@ final class AppModel: ObservableObject {
         if wasEventPostingGranted != eventPostingGranted { resetKeyboard() }
         hid.keyboardEventPostingGranted = eventPostingGranted && keyboardShortcutsEnabled
         if inputMonitoringGranted { pointerActivityMonitor.start() }
+        if eventPostingGranted { hoverRepair.start() }
         loginItemEnabled = SMAppService.mainApp.status == .enabled
         nativeDriver.refresh()
         media.refresh()
