@@ -141,7 +141,10 @@ final class KeyboardShortcutTests: XCTestCase {
             .key(keyCode: 103, isDown: false, modifiers: 0),
         ])
         XCTAssertEqual(translator.process(modifiers: 0, keys: [0x45]), [
-            .action(.screenshot),
+            .key(keyCode: 111, isDown: true, modifiers: 0),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [
+            .key(keyCode: 111, isDown: false, modifiers: 0),
         ])
     }
 
