@@ -30,7 +30,6 @@ final class TouchRoutingTests: XCTestCase {
         touchEnabled: Bool = true,
         nativeTouchActive: Bool = false,
         pipelineInProgress: Bool = false,
-        touchOriginExclusive: Bool = false,
         state: TouchRouting.State = .idle
     ) -> (decision: TouchRouting.Decision, state: TouchRouting.State) {
         TouchRouting.decide(
@@ -39,22 +38,20 @@ final class TouchRoutingTests: XCTestCase {
             touchEnabled: touchEnabled,
             nativeTouchActive: nativeTouchActive,
             pipelineInProgress: pipelineInProgress,
-            touchOriginExclusive: touchOriginExclusive,
             state: state
         )
     }
 
-    // MARK: - Touch-origin exclusivity
+    // MARK: - Direct touch alongside virtual panels
 
-    func testTouchOriginBlocksOrdinaryCompatAndNativeTouches() {
+    func testTouchOriginDoesNotBlockOrdinaryCompatAndNativeTouches() {
         let outside = TouchRouting.Contact(id: 1, point: InputPoint(x: 500, y: 300))
         for native in [false, true] {
             let routed = decide(
                 contacts: [outside],
-                nativeTouchActive: native,
-                touchOriginExclusive: true
+                nativeTouchActive: native
             )
-            XCTAssertEqual(routed.decision, .ignored, "nativeTouchActive=\(native)")
+            XCTAssertEqual(routed.decision, native ? .native : .pipeline, "nativeTouchActive=\(native)")
             XCTAssertEqual(routed.state, .idle)
         }
     }
@@ -67,8 +64,7 @@ final class TouchRoutingTests: XCTestCase {
         let began = decide(
             contacts: [TouchRouting.Contact(id: 2, point: InputPoint(x: 1010, y: 650))],
             panels: [origin, autoKeyboard],
-            nativeTouchActive: true,
-            touchOriginExclusive: true
+            nativeTouchActive: true
         )
         XCTAssertEqual(began.decision, .panelBegin(id: 2, panel: .trackpad))
 
@@ -76,15 +72,13 @@ final class TouchRoutingTests: XCTestCase {
             contacts: [TouchRouting.Contact(id: 2, point: InputPoint(x: 500, y: 300))],
             panels: [origin, autoKeyboard],
             nativeTouchActive: true,
-            touchOriginExclusive: true,
             state: began.state
         )
         XCTAssertEqual(continued.decision, .panelContinue(id: 2))
 
         let keyboard = decide(
             contacts: [TouchRouting.Contact(id: 3, point: bottomRowPoint)],
-            panels: [origin, autoKeyboard],
-            touchOriginExclusive: true
+            panels: [origin, autoKeyboard]
         )
         XCTAssertEqual(keyboard.decision, .panelBegin(id: 3, panel: .keyboard))
     }
@@ -99,8 +93,7 @@ final class TouchRoutingTests: XCTestCase {
         let routed = decide(
             contacts: [TouchRouting.Contact(id: 2, point: InputPoint(x: 944, y: 652))],
             panels: [origin],
-            nativeTouchActive: true,
-            touchOriginExclusive: true
+            nativeTouchActive: true
         )
 
         XCTAssertEqual(routed.decision, .panelBegin(id: 2, panel: .trackpad))
@@ -118,17 +111,23 @@ final class TouchRoutingTests: XCTestCase {
                 TouchRouting.Contact(id: 2, point: InputPoint(x: 988, y: 588)),
             ],
             panels: [origin, autoKeyboard],
-            pipelineInProgress: true,
-            touchOriginExclusive: true
+            pipelineInProgress: true
         )
         XCTAssertEqual(routed.decision, .panelBegin(id: 2, panel: .trackpad))
         XCTAssertEqual(routed.state.owner, .panel(id: 2, panel: .trackpad))
     }
 
-    func testDisablingTouchOriginRestoresNormalTouchRouting() {
-        let contact = TouchRouting.Contact(id: 4, point: InputPoint(x: 500, y: 300))
-        XCTAssertEqual(decide(contacts: [contact], touchOriginExclusive: true).decision, .ignored)
-        XCTAssertEqual(decide(contacts: [contact], touchOriginExclusive: false).decision, .pipeline)
+    func testVisibleKeyboardDoesNotBlockTouchOutsideItsFrame() {
+        let outside = TouchRouting.Contact(id: 4, point: InputPoint(x: 500, y: 300))
+        for native in [false, true] {
+            let routed = decide(
+                contacts: [outside],
+                panels: [autoKeyboard],
+                nativeTouchActive: native
+            )
+            XCTAssertEqual(routed.decision, native ? .native : .pipeline)
+            XCTAssertEqual(routed.state, .idle)
+        }
     }
 
     // MARK: - Panel ownership ahead of the native driver

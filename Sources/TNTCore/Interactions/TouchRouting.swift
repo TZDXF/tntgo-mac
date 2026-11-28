@@ -54,8 +54,7 @@ public enum TouchRouting {
     /// native side effect (edge gesture, pointer visibility) — that is the whole
     /// point of the enum.
     public enum Decision: Equatable, Sendable {
-        /// Touch processing is off, or the touch origin has exclusive use of
-        /// the screen: drop the report before either normal touch pipeline.
+        /// Touch processing is off: drop the report before either normal touch pipeline.
         case ignored
         /// The owning contact is still down: drive the panel with it.
         case panelContinue(id: UInt8)
@@ -81,7 +80,6 @@ public enum TouchRouting {
         touchEnabled: Bool,
         nativeTouchActive: Bool,
         pipelineInProgress: Bool,
-        touchOriginExclusive: Bool = false,
         state: State
     ) -> (decision: Decision, state: State) {
         var state = state
@@ -128,14 +126,10 @@ public enum TouchRouting {
             return (.panelBegin(id: hit.contact.id, panel: hit.panel), state)
         }
 
-        // 5. The touch origin is a mouse mode, not an overlay on top of direct
-        //    touch. While it is visible, contacts outside every virtual panel
-        //    must not click/drag the app underneath or trigger native gestures.
-        //    Panel contacts were handled above, so the virtual keyboard remains
-        //    usable without reopening a path for ordinary screen touches.
-        if touchOriginExclusive {
-            return (.ignored, state)
-        }
+        // 5. Showing a floating panel must not disable direct touch elsewhere
+        //    on the screen. In particular, a keyboard shown for a text field
+        //    must still let the user tap outside that field to resign focus.
+        //    The same applies while the touch origin is visible.
 
         // 6. No panel contact: the native driver owns the report.
         if nativeTouchActive {

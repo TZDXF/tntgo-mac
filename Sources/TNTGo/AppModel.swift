@@ -721,7 +721,6 @@ final class AppModel: ObservableObject {
                     touchEnabled: touchEnabled,
                     nativeTouchActive: nativeTouchActive,
                     pipelineInProgress: touchInProgress,
-                    touchOriginExclusive: virtualTrackpadVisible,
                     state: TouchRouting.State(
                         owner: virtualTouch.map { .panel(id: $0.id, panel: $0.panel) } ?? .none,
                         suppressedUntilRelease: touchSuppressedUntilRelease
