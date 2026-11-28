@@ -401,6 +401,31 @@ final class EventPoster {
     func releaseAll() {
         releaseInputs()
         restorePointer()
+        releaseStrandedDigitizerButtons()
+    }
+
+    /// Native touchscreen contacts are dispatched by the dext straight to
+    /// WindowServer, so `releaseInputs()` cannot pair their button transitions.
+    /// Unplugging the display mid-contact therefore strands a pressed button in
+    /// WindowServer's global state (observed as bit 29 of
+    /// `NSEvent.pressedMouseButtons`). That state survives both disconnecting and
+    /// quitting, and third-party apps refuse to start a window drag while a
+    /// button is already down. Repost the matching up events on teardown.
+    private func releaseStrandedDigitizerButtons() {
+        let stranded = PointerButtonRecovery.strandedDigitizerButtons(pressed: NSEvent.pressedMouseButtons)
+        guard !stranded.isEmpty else { return }
+        let point = cursorLocation()
+        for button in stranded {
+            guard let up = CGEvent(
+                mouseEventSource: source,
+                mouseType: .otherMouseUp,
+                mouseCursorPosition: CGPoint(x: point.x, y: point.y),
+                mouseButton: .center
+            ) else { continue }
+            up.setIntegerValueField(.mouseEventButtonNumber, value: Int64(button))
+            up.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
+            up.post(tap: .cghidEventTap)
+        }
     }
 
     /// Hands the cursor back to the system, undoing this pipeline's own hide.
