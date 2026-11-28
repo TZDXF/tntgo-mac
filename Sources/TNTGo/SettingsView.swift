@@ -253,7 +253,7 @@ struct SettingsView: View {
                     shortcutRow("F1", action: "Spotlight", detail: "打开系统搜索")
                     shortcutRow("F2", action: "切换应用", detail: "打开应用切换器")
                     shortcutRow("F7 – F9", action: "声音", detail: "静音、降低或提高音量")
-                    shortcutRow("F10 – F11", action: "屏幕亮度", detail: "仅在 Fn 灯亮时可用")
+                    shortcutRow("F10 – F11", action: "原生按键", detail: "灯灭可调亮度；灯亮为标准 F 键")
                     shortcutRow("F12", action: "区域截图", detail: "打开 macOS 截图工具")
                 }
                 Text("F3–F6 不绑定动作。使用语音键前，请先在 macOS 系统设置中启用听写。")

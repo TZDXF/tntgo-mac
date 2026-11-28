@@ -599,7 +599,7 @@ final class AppModel: ObservableObject {
         poster.postKeyboardEvents(
             events,
             forwardingKeys: keyboardShortcutsExclusive,
-            // Native Consumer Control volume must not be emitted twice. An F7–F9
+            // Native Consumer Control actions must not be emitted twice. An F7–F9
             // usage from the boot keyboard is a different report and needs the
             // synthetic media action in both modes.
             includeNativeMedia: keyboardShortcutsExclusive || !isConsumerControl

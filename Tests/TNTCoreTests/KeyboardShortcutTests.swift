@@ -117,9 +117,11 @@ final class KeyboardShortcutTests: XCTestCase {
         ])
         _ = translator.process(modifiers: 0, keys: [])
         XCTAssertEqual(translator.process(modifiers: 0, keys: [0x43]), [
-            .action(.brightnessDown),
+            .key(keyCode: 109, isDown: true, modifiers: 0),
         ])
-        _ = translator.process(modifiers: 0, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [
+            .key(keyCode: 109, isDown: false, modifiers: 0),
+        ])
         XCTAssertEqual(translator.process(modifiers: 0, keys: [0x40]), [
             .action(.mute),
         ])
@@ -133,9 +135,11 @@ final class KeyboardShortcutTests: XCTestCase {
         ])
         _ = translator.process(modifiers: 0, keys: [])
         XCTAssertEqual(translator.process(modifiers: 0, keys: [0x44]), [
-            .action(.brightnessUp),
+            .key(keyCode: 103, isDown: true, modifiers: 0),
         ])
-        _ = translator.process(modifiers: 0, keys: [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [
+            .key(keyCode: 103, isDown: false, modifiers: 0),
+        ])
         XCTAssertEqual(translator.process(modifiers: 0, keys: [0x45]), [
             .action(.screenshot),
         ])
@@ -150,6 +154,21 @@ final class KeyboardShortcutTests: XCTestCase {
         XCTAssertEqual(translator.processConsumerUsage(0), [])
         XCTAssertEqual(translator.process(modifiers: 0, keys: [0x69]), [.action(.brightnessDown)])
         XCTAssertEqual(translator.process(modifiers: 0, keys: []), [])
+    }
+
+    func testF10AndF11RemainStandardKeys() {
+        var translator = TNTGoKeyboardTranslator()
+        for (usage, keyCode) in [
+            (UInt8(0x43), UInt16(109)),
+            (UInt8(0x44), UInt16(103)),
+        ] {
+            XCTAssertEqual(translator.process(modifiers: 0, keys: [usage]), [
+                .key(keyCode: keyCode, isDown: true, modifiers: 0),
+            ])
+            XCTAssertEqual(translator.process(modifiers: 0, keys: []), [
+                .key(keyCode: keyCode, isDown: false, modifiers: 0),
+            ])
+        }
     }
 
     func testResetReleasesOnlyForwardedKeys() {

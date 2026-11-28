@@ -362,7 +362,7 @@ final class EventPoster {
                     flags: Self.keyboardFlags(from: modifiers)
                 )
             case .action(let action):
-                guard includeNativeMedia || !Self.isNativeMediaAction(action) else { continue }
+                guard includeNativeMedia || !Self.isNativeConsumerAction(action) else { continue }
                 cancelKeyboardRepeat()
                 performKeyboardAction(action)
             }
@@ -766,11 +766,12 @@ final class EventPoster {
         ![54, 55, 56, 57, 58, 59, 60, 61, 62].contains(key)
     }
 
-    private static func isNativeMediaAction(_ action: TNTGoKeyboardAction) -> Bool {
+    private static func isNativeConsumerAction(_ action: TNTGoKeyboardAction) -> Bool {
         switch action {
-        case .volumeUp, .volumeDown, .mute, .playPause, .nextTrack, .previousTrack:
+        case .volumeUp, .volumeDown, .mute, .playPause, .nextTrack, .previousTrack,
+             .brightnessUp, .brightnessDown:
             return true
-        case .back, .spotlight, .applicationSwitcher, .dictation, .dictationRelease, .screenshot, .brightnessUp, .brightnessDown:
+        case .back, .spotlight, .applicationSwitcher, .dictation, .dictationRelease, .screenshot:
             return false
         }
     }

@@ -117,8 +117,6 @@ public struct TNTGoKeyboardTranslator {
         case 0x40: return .mute            // Fn+F7
         case 0x41: return .volumeDown      // Fn+F8
         case 0x42: return .volumeUp        // Fn+F9
-        case 0x43: return .brightnessDown  // Fn+F10
-        case 0x44: return .brightnessUp    // Fn+F11
         case 0x45, 0x46, 0x68: return .screenshot // Fn+F12 / Print Screen / F13
         case 0x69: return .brightnessDown  // F14
         case 0x6A: return .brightnessUp    // F15
