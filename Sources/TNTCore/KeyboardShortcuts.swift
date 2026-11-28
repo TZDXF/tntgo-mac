@@ -28,9 +28,9 @@ public enum TNTGoKeyboardOutput: Equatable, Sendable {
 /// Translates the boot-keyboard and Consumer Control reports from TNT go.
 ///
 /// The Fn lamp selects between standard F-key usages and dedicated shortcut
-/// usages. Both encodings map to the same key-cap action. The keyboard does not
-/// report whether Fn is held, so standard F-key behavior requires disabling the
-/// shortcut feature in settings.
+/// usages. Supported Fn combinations map to key-cap actions, while standard
+/// F7–F9 usages stay ordinary keys. The keyboard does not report whether Fn is
+/// held, so usages shared by a lone key and an Fn combination cannot be told apart.
 public struct TNTGoKeyboardTranslator {
     public static let bootReportID: UInt32 = 1
     public static let consumerReportID: UInt32 = 9
@@ -114,9 +114,6 @@ public struct TNTGoKeyboardTranslator {
         case 0xA6, 0x3A: return .spotlight // F1, dedicated / Fn+F1
         case 0xA7, 0x3B: return .applicationSwitcher // F2
         case Self.dictationUsage: return .dictation // Dedicated voice key
-        case 0x40: return .mute            // Fn+F7
-        case 0x41: return .volumeDown      // Fn+F8
-        case 0x42: return .volumeUp        // Fn+F9
         case 0x45, 0x46, 0x68: return .screenshot // Fn+F12 / Print Screen / F13
         case 0x69: return .brightnessDown  // F14
         case 0x6A: return .brightnessUp    // F15

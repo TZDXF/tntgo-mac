@@ -259,7 +259,7 @@ struct SettingsView: View {
                     shortcutRow("Esc", action: "返回", detail: "灯亮时单击为标准 Esc")
                     shortcutRow("F1", action: "Spotlight", detail: "打开系统搜索")
                     shortcutRow("F2", action: "切换应用", detail: "打开应用切换器")
-                    shortcutRow("F7 – F9", action: "声音", detail: "静音、降低或提高音量")
+                    shortcutRow("F7 – F9", action: "声音", detail: "灯亮单按为标准 F 键，Fn 组合调节音量")
                     shortcutRow("F10 – F11", action: "原生按键", detail: "灯灭可调亮度；灯亮为标准 F 键")
                     shortcutRow("F12", action: "区域截图", detail: "打开 macOS 截图工具")
                 }

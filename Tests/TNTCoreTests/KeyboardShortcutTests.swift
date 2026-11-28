@@ -106,7 +106,7 @@ final class KeyboardShortcutTests: XCTestCase {
         XCTAssertEqual(translator.process(modifiers: 0, keys: []), [])
     }
 
-    func testFnLampOnFunctionKeysUseTheSameActions() {
+    func testFnLampOnFunctionKeysAndShortcuts() {
         var translator = TNTGoKeyboardTranslator()
         XCTAssertEqual(translator.process(modifiers: 0, keys: [0x3A]), [
             .action(.spotlight),
@@ -122,18 +122,18 @@ final class KeyboardShortcutTests: XCTestCase {
         XCTAssertEqual(translator.process(modifiers: 0, keys: []), [
             .key(keyCode: 109, isDown: false, modifiers: 0),
         ])
-        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x40]), [
-            .action(.mute),
-        ])
-        _ = translator.process(modifiers: 0, keys: [])
-        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x41]), [
-            .action(.volumeDown),
-        ])
-        _ = translator.process(modifiers: 0, keys: [])
-        XCTAssertEqual(translator.process(modifiers: 0, keys: [0x42]), [
-            .action(.volumeUp),
-        ])
-        _ = translator.process(modifiers: 0, keys: [])
+        for (usage, keyCode) in [
+            (UInt8(0x40), UInt16(98)),
+            (UInt8(0x41), UInt16(100)),
+            (UInt8(0x42), UInt16(101)),
+        ] {
+            XCTAssertEqual(translator.process(modifiers: 0, keys: [usage]), [
+                .key(keyCode: keyCode, isDown: true, modifiers: 0),
+            ])
+            XCTAssertEqual(translator.process(modifiers: 0, keys: []), [
+                .key(keyCode: keyCode, isDown: false, modifiers: 0),
+            ])
+        }
         XCTAssertEqual(translator.process(modifiers: 0, keys: [0x44]), [
             .key(keyCode: 103, isDown: true, modifiers: 0),
         ])
@@ -147,6 +147,7 @@ final class KeyboardShortcutTests: XCTestCase {
 
     func testConsumerControlsAndAlternateBrightnessKeys() {
         var translator = TNTGoKeyboardTranslator()
+        XCTAssertEqual(translator.processConsumerUsage(0x00E2), [.action(.mute)])
         XCTAssertEqual(translator.processConsumerUsage(0x00E9), [.action(.volumeUp)])
         XCTAssertEqual(translator.processConsumerUsage(0x00EA), [.action(.volumeDown)])
         XCTAssertEqual(translator.processConsumerUsage(0x006F), [.action(.brightnessUp)])
