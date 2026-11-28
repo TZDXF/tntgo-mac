@@ -257,6 +257,9 @@ final class AppModel: ObservableObject {
     private var touchDragDecision: Bool?
     private var touchOffset = InputPoint.zero
     private var touchInProgress = false
+    /// Remember the pointer owner for the whole contact, even if a panel hides
+    /// before release. Compat touches beside a panel stay hidden after release.
+    private var touchUsesNativePointerVisibility = false
     /// Contact currently driving a floating virtual panel. While set, every
     /// other contact is ignored so a second finger cannot interleave with a
     /// panel drag or key press.
@@ -343,7 +346,10 @@ final class AppModel: ObservableObject {
         poster.tapToClick = tapToClick
         poster.gesturesEnabled = gesturesEnabled
         poster.keyboardDictationHoldToTalk = keyboardDictationHoldToTalk
-        hid.touchScreenExclusive = virtualTrackpadVisible || virtualKeyboardVisible
+        hid.touchScreenExclusive = TouchRouting.shouldSeizeTouchScreen(
+            virtualPanelVisible: virtualTrackpadVisible || virtualKeyboardVisible,
+            nativeTouchActive: nativeTouchActive
+        )
         poster.displayBounds = { [weak self] in self?.mapper.unitedBounds ?? .null }
         virtual.onPointerAction = { [weak self] action in
             guard let self else { return }
@@ -428,10 +434,12 @@ final class AppModel: ObservableObject {
         hid.onError = { [weak self] error in self?.lastError = error }
         nativeTouchState = nativeDriver.state
         nativeTouchActive = nativeDriver.isActive
+        updateTouchScreenCapture()
         nativeDriver.onChange = { [weak self] state in
             guard let self else { return }
             self.nativeTouchState = state
             self.nativeTouchActive = self.nativeDriver.isActive
+            self.updateTouchScreenCapture()
             self.resetTouch()
             self.refreshDeviceState()
         }
@@ -564,6 +572,7 @@ final class AppModel: ObservableObject {
         touchDragDecision = nil
         touchOffset = .zero
         touchInProgress = false
+        touchUsesNativePointerVisibility = false
         touchSuppressedUntilRelease = false
         penInProgress = false
         penBarrelClickSent = false
@@ -576,7 +585,10 @@ final class AppModel: ObservableObject {
     }
 
     private func updateTouchScreenCapture() {
-        hid.touchScreenExclusive = virtualTrackpadVisible || virtualKeyboardVisible
+        hid.touchScreenExclusive = TouchRouting.shouldSeizeTouchScreen(
+            virtualPanelVisible: virtualTrackpadVisible || virtualKeyboardVisible,
+            nativeTouchActive: nativeTouchActive
+        )
     }
 
     private func handleKeyboardReport(reportID: UInt32, report: UnsafePointer<UInt8>, length: Int) {
@@ -783,6 +795,8 @@ final class AppModel: ObservableObject {
                     touchEngine.reset()
                     touchDragDecision = nil
                     touchOffset = .zero
+                    touchInProgress = false
+                    touchUsesNativePointerVisibility = false
                     virtual.beginTouch(id: id, panel: panel, at: rawContacts.first(where: { $0.id == id })?.point ?? .zero)
                     if panel == .trackpad, rawContacts.count > 1 { virtual.secondaryTouch() }
                     return
@@ -799,21 +813,42 @@ final class AppModel: ObservableObject {
                 case .suppressed:
                     return
                 case .suppressedRelease:
-                    poster.touchEnded()
+                    if touchUsesNativePointerVisibility || nativeTouchActive || !virtual.panelFrames.isEmpty {
+                        nativePointerVisibility.touchEnded(restorePointer: false)
+                    } else {
+                        poster.touchEnded()
+                    }
+                    touchUsesNativePointerVisibility = false
                     return
                 case .pipeline:
                     break
                 }
 
+                let keepTouchPointerHidden = touchUsesNativePointerVisibility || (!nativeTouchActive && !virtual.panelFrames.isEmpty)
                 if rawContacts.isEmpty {
-                    // Release actions are posted below; showing the cursor here
-                    // guarantees tap/drag completion cannot leave it hidden.
-                    poster.touchEnded()
+                    // A visible floating panel makes every outside contact a
+                    // direct touch in both native and compat display modes.
+                    // Keep its pointer hidden after release; only a real
+                    // pointer device should make the cursor visible again.
+                    if touchUsesNativePointerVisibility {
+                        nativePointerVisibility.touchEnded(restorePointer: false)
+                    } else {
+                        // Ordinary compat touch retains its existing behavior.
+                        poster.touchEnded()
+                    }
+                    touchUsesNativePointerVisibility = false
                     touchDragDecision = nil
                     touchOffset = .zero
                     touchInProgress = false
                 } else {
-                    poster.touchBeganOrContinued()
+                    if !touchInProgress {
+                        touchUsesNativePointerVisibility = !nativeTouchActive && !virtual.panelFrames.isEmpty
+                    }
+                    if touchUsesNativePointerVisibility {
+                        nativePointerVisibility.touchBeganOrContinued(pointerDeviceCanOverride: false)
+                    } else {
+                        poster.touchBeganOrContinued()
+                    }
                     if !touchInProgress {
                         touchInProgress = true
                         if rawContacts.count == 1, let first = rawContacts.first {
@@ -830,6 +865,15 @@ final class AppModel: ObservableObject {
                     directDragAllowed: allowsDirectDrag(contacts: contacts)
                 )
                 for action in actions { poster.post(action) }
+                if keepTouchPointerHidden {
+                    // Mouse emulation (including the tap's delayed mouse-up)
+                    // can undo the earlier hide. Reassert after posting and once
+                    // more after that delayed event has reached WindowServer.
+                    nativePointerVisibility.reassertHiddenForTouch()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+                        self?.nativePointerVisibility.reassertHiddenForTouch()
+                    }
+                }
 
             case .touchpad:
                 guard trackpadEnabled else { return }

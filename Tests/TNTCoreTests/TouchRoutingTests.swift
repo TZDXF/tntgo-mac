@@ -125,9 +125,22 @@ final class TouchRoutingTests: XCTestCase {
                 panels: [autoKeyboard],
                 nativeTouchActive: native
             )
-            XCTAssertEqual(routed.decision, native ? .native : .pipeline)
+            XCTAssertEqual(routed.decision, native ? .native : .pipeline, "nativeTouchActive=\(native)")
             XCTAssertEqual(routed.state, .idle)
         }
+    }
+
+    func testOnlyCompatPanelsSeizeTheTouchscreenHID() {
+        XCTAssertTrue(TouchRouting.shouldSeizeTouchScreen(
+            virtualPanelVisible: true, nativeTouchActive: false))
+        XCTAssertFalse(TouchRouting.shouldSeizeTouchScreen(
+            virtualPanelVisible: true, nativeTouchActive: true),
+            "native direct touch needs the same HID reports as the panel"
+        )
+        XCTAssertFalse(TouchRouting.shouldSeizeTouchScreen(
+            virtualPanelVisible: false, nativeTouchActive: false))
+        XCTAssertFalse(TouchRouting.shouldSeizeTouchScreen(
+            virtualPanelVisible: false, nativeTouchActive: true))
     }
 
     // MARK: - Panel ownership ahead of the native driver
@@ -173,9 +186,9 @@ final class TouchRoutingTests: XCTestCase {
         }
     }
 
-    func testDockEdgeStrokeOutsideThePanelsStillReachesTheNativeDriver() {
-        // Same stroke shape, but the finger starts outside every panel: the
-        // native driver keeps its gesture, so Dock reveal is not lost globally.
+    func testDockEdgeStrokeOutsideAVisiblePanelStaysNative() {
+        // Native mode no longer seizes HID, so the system keeps direct touches
+        // outside the panel and no synthetic mouse click is necessary.
         let routed = decide(
             contacts: [TouchRouting.Contact(id: 1, point: InputPoint(x: 900, y: 1400 / 2))],
             panels: [autoKeyboard],

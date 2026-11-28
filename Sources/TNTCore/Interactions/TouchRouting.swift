@@ -131,7 +131,9 @@ public enum TouchRouting {
         //    must still let the user tap outside that field to resign focus.
         //    The same applies while the touch origin is visible.
 
-        // 6. No panel contact: the native driver owns the report.
+        // 6. In native mode the HID remains nonexclusive, so macOS can handle
+        //    direct touches outside the panel without synthetic mouse events
+        //    (and without making the pointer visible). Compat mode owns HID.
         if nativeTouchActive {
             return (.native, state)
         }
@@ -146,6 +148,16 @@ public enum TouchRouting {
         }
 
         return (.pipeline, state)
+    }
+
+    /// Native direct touch must keep receiving HID reports while a panel is
+    /// visible. Only the compat pipeline needs exclusive capture to avoid a
+    /// second copy of its synthetic mouse input.
+    public static func shouldSeizeTouchScreen(
+        virtualPanelVisible: Bool,
+        nativeTouchActive: Bool
+    ) -> Bool {
+        virtualPanelVisible && !nativeTouchActive
     }
 
     /// The first contact whose point is inside a visible panel, plus the panel
