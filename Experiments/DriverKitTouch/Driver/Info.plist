@@ -10,7 +10,7 @@
     <key>CFBundlePackageType</key><string>DEXT</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>DriverKit</string></array>
-    <key>CFBundleVersion</key><string>4</string>
+    <key>CFBundleVersion</key><string>6</string>
     <key>IOKitPersonalities</key>
     <dict>
         <key>TNT go 31CE:5101 Touch Screen</key>
@@ -27,7 +27,6 @@
             <key>ProductID</key><integer>20737</integer>
             <key>PrimaryUsagePage</key><integer>13</integer>
             <key>PrimaryUsage</key><integer>4</integer>
-            <key>displayUUID</key><string>__DISPLAY_UUID__</string>
         </dict>
         <key>TNT go 31CE:5101 Composite Input</key>
         <dict>
@@ -45,7 +44,7 @@
             <key>PrimaryUsage</key><integer>6</integer>
         </dict>
     </dict>
-    <key>OSBundleUsageDescription</key><string>Validates native TNT go touchscreen delivery through HIDDriverKit.</string>
+    <key>OSBundleUsageDescription</key><string>Filters TNT go input reports to preserve pointer hover on macOS.</string>
     <key>OSMinimumDriverKitVersion</key><string>22.4</string>
 </dict>
 </plist>

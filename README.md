@@ -442,10 +442,12 @@ TNT go 的手写笔通过 USB 触屏 HID 上报 4096 级压力和倾角，蓝牙
 键盘报告 `1` 与 Consumer Control 报告 `9`，不保存或上传键盘输入；关闭时 macOS
 直接处理这两类报告。添加输入监控后，按系统提示退出并重新打开 App。
 
-在 macOS 27.2.1 上，Apple 原生 HID 驱动处理该复合接口时，可能把其他鼠标的移动
-也标记为 `otherMouseDragged`，导致菜单栏 hover 失效。Dext 4 会在 WindowServer
-前过滤报告 `2` 和 `10`，主 App 仍从原始 HID 接口接收并转换它们；键盘报告不变。
-使用 `TNTGO_NATIVE_TOUCH=1` 构建并启用扩展后，应保持主 App 运行以使用这两类输入。
+在 macOS 27.2.1 上，Apple 原生 HID 驱动处理这些接口时，可能把其他鼠标的移动
+也标记为 `otherMouseDragged`，导致菜单栏 hover 失效。Dext 6 会接管复合输入与
+触屏接口，在 WindowServer 前过滤报告 `2` 和 `10`，主 App 仍从原始 HID 接口
+接收并转换它们；键盘报告不变。为避免 Help Tag 在任意位置残留，此模式不设置
+`displayUUID`，原生直接触控保持停用。使用 `TNTGO_NATIVE_TOUCH=1` 构建并启用
+扩展后，应保持主 App 运行以使用兼容触屏、触控板和相对鼠标输入。
 
 ## 构建与测试
 

@@ -67,26 +67,26 @@ kern_return_t TNTGoTouchDriver::Start_Impl(IOService *provider)
         return kIOReturnSuccess;
     }
 
-    OSDictionary *properties = OSDictionary::withCapacity(2);
-    OSString *uuid = OSString::withCString(TNTGO_DISPLAY_UUID);
-    OSString *marker = OSString::withCString("DriverKitTouch experiment 1");
-    if (properties == nullptr || uuid == nullptr || marker == nullptr) {
+    // Keep the touch service owned by this driver so Apple does not propagate
+    // its digitizer button state to unrelated mice. Do not associate it with a
+    // display: displayUUID also makes AppKit retain help tags at stale pointer
+    // locations on this machine. The main app supplies compatibility touch.
+    OSDictionary *properties = OSDictionary::withCapacity(1);
+    OSString *marker = OSString::withCString("DriverKitTouch hover-safe input filter");
+    if (properties == nullptr || marker == nullptr) {
         Log("Failed to allocate service properties");
         OSSafeReleaseNULL(properties);
-        OSSafeReleaseNULL(uuid);
         OSSafeReleaseNULL(marker);
         Stop(provider);
         return kIOReturnNoMemory;
     }
 
-    properties->setObject("displayUUID", uuid);
     properties->setObject("TNTGoTouchValidation", marker);
     result = SetProperties(properties);
     properties->release();
-    uuid->release();
     marker->release();
     if (result != kIOReturnSuccess) {
-        Log("SetProperties(displayUUID) failed: 0x%08x", result);
+        Log("SetProperties for touch filter failed: 0x%08x", result);
         Stop(provider);
         return result;
     }
@@ -98,7 +98,7 @@ kern_return_t TNTGoTouchDriver::Start_Impl(IOService *provider)
         return result;
     }
 
-    Log("Registered with displayUUID=%{public}s", TNTGO_DISPLAY_UUID);
+    Log("Registered touch filter without displayUUID");
     return kIOReturnSuccess;
 }
 

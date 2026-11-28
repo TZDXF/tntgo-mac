@@ -8,6 +8,7 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
     enum State: Equatable {
         case unavailable(String)
         case inactive
+        case hoverFilterActive
         case activating
         case awaitingApproval
         case active(displayUUID: String?)
@@ -33,6 +34,7 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
     }
 
     var canRequestActivation: Bool {
+        if case .hoverFilterActive = state { return false }
         if isActive { return true }
         guard #available(macOS 27.0, *), embeddedExtensionURL != nil else { return false }
         return true
@@ -42,6 +44,7 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         switch state {
         case .unavailable: return "不可用"
         case .inactive: return "未启用"
+        case .hoverFilterActive: return "悬停修复已启用"
         case .activating: return "正在安装"
         case .awaitingApproval: return "等待批准"
         case .active: return "原生运行中"
@@ -55,6 +58,8 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
             return reason
         case .inactive:
             return "安装后由 macOS 直接处理触屏，兼容模式手势设置暂不生效"
+        case .hoverFilterActive:
+            return "输入过滤已生效；为避免菜单栏 hover 异常，此模式不设置 displayUUID，原生直接触控保持停用"
         case .activating:
             return "正在提交 DriverKit 系统扩展请求"
         case .awaitingApproval:
@@ -76,8 +81,13 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
     }
 
     func refresh() {
-        if let uuid = Self.loadedDisplayUUID() {
+        let loadedServices = Self.loadedDisplayUUIDs()
+        if let uuid = loadedServices.compactMap({ $0 }).first {
             state = .active(displayUUID: uuid)
+            return
+        }
+        if !loadedServices.isEmpty {
+            state = .hoverFilterActive
             return
         }
         guard #available(macOS 27.0, *) else {
@@ -102,6 +112,7 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
                 forExtensionWithIdentifier: Self.extensionIdentifier, queue: .main))
             return
         }
+        if case .hoverFilterActive = state { return }
         guard embeddedExtensionURL != nil else {
             state = .unavailable("当前构建未嵌入实验 Dext；请使用 TNTGO_NATIVE_TOUCH=1 构建")
             return
@@ -139,13 +150,14 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         Task { @MainActor in self.state = .failed(error.localizedDescription) }
     }
 
-    private static func loadedDisplayUUID() -> String? {
+    private static func loadedDisplayUUIDs() -> [String?] {
         var iterator = io_iterator_t()
         guard IOServiceGetMatchingServices(
             kIOMainPortDefault, IOServiceMatching("AppleUserHIDEventService"), &iterator
-        ) == KERN_SUCCESS else { return nil }
+        ) == KERN_SUCCESS else { return [] }
         defer { IOObjectRelease(iterator) }
 
+        var result: [String?] = []
         while true {
             let service = IOIteratorNext(iterator)
             if service == IO_OBJECT_NULL { break }
@@ -163,10 +175,11 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
                 )?.takeRetainedValue() as? NSNumber,
                 productID.uint32Value == 0x5101
             else { continue }
-            return IORegistryEntryCreateCFProperty(
+            let uuid = IORegistryEntryCreateCFProperty(
                 service, "displayUUID" as CFString, kCFAllocatorDefault, 0
             )?.takeRetainedValue() as? String
+            result.append(uuid)
         }
-        return nil
+        return result
     }
 }
