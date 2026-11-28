@@ -12,6 +12,7 @@ final class EventPoster {
     var touchReverseScroll = false
     var tapToClick = true
     var gesturesEnabled = true
+    var keyboardDictationHoldToTalk = false
     var displayBounds: () -> CGRect = { CGRect.null }
 
     private let source = CGEventSource(stateID: .hidSystemState)
@@ -23,6 +24,7 @@ final class EventPoster {
     private var keyboardRepeatTimer: Timer?
     private var keyboardRepeatKey: (key: CGKeyCode, modifiers: UInt8)?
     private var keyboardRepeatTime = TimeInterval(0)
+    private var stopDictationOnRelease = false
     private var dockRevealGeneration: UInt64 = 0
     private var dockRevealOriginalPointer: CGPoint?
     private var pendingTouchClick: (point: InputPoint, clickCount: Int, up: DispatchWorkItem)?
@@ -768,7 +770,7 @@ final class EventPoster {
         switch action {
         case .volumeUp, .volumeDown, .mute, .playPause, .nextTrack, .previousTrack:
             return true
-        case .back, .spotlight, .applicationSwitcher, .screenshot, .brightnessUp, .brightnessDown:
+        case .back, .spotlight, .applicationSwitcher, .dictation, .dictationRelease, .screenshot, .brightnessUp, .brightnessDown:
             return false
         }
     }
@@ -810,6 +812,13 @@ final class EventPoster {
             postSystemAction(.spotlight)
         case .applicationSwitcher:
             postSystemAction(.switchApplication(.right))
+        case .dictation:
+            stopDictationOnRelease = keyboardDictationHoldToTalk
+            postDictationKey()
+        case .dictationRelease:
+            let shouldStop = stopDictationOnRelease
+            stopDictationOnRelease = false
+            if shouldStop { postDictationKey() }
         case .screenshot:
             postHotkey(21, modifiers: [.command, .shift])
         case .brightnessUp:
@@ -828,6 +837,15 @@ final class EventPoster {
             postAuxiliaryKey(17)
         case .previousTrack:
             postAuxiliaryKey(18)
+        }
+    }
+
+    private func postDictationKey() {
+        // Apple's dedicated microphone / Dictation key (F5 on current Apple
+        // keyboards) uses virtual key code 0xB0. Both edges carry the Fn flag;
+        // an immediate down/up toggles Dictation without becoming a Siri hold.
+        for isDown in [true, false] {
+            postSyntheticKeyCode(0xB0, keyDown: isDown, flags: .maskSecondaryFn)
         }
     }
 

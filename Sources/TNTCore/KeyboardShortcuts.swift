@@ -7,6 +7,8 @@ public enum TNTGoKeyboardAction: Equatable, Sendable {
     case back
     case spotlight
     case applicationSwitcher
+    case dictation
+    case dictationRelease
     case screenshot
     case brightnessUp
     case brightnessDown
@@ -32,6 +34,7 @@ public enum TNTGoKeyboardOutput: Equatable, Sendable {
 public struct TNTGoKeyboardTranslator {
     public static let bootReportID: UInt32 = 1
     public static let consumerReportID: UInt32 = 9
+    private static let dictationUsage: UInt8 = 0xAC
 
     private var modifiers: UInt8 = 0
     private var keys: Set<UInt8> = []
@@ -45,8 +48,11 @@ public struct TNTGoKeyboardTranslator {
         let addedKeys = newKeys.subtracting(keys).sorted()
         var output: [TNTGoKeyboardOutput] = []
 
-        for usage in removedKeys where !suppressedKeys.contains(usage) {
-            if let keyCode = Self.macKeyCode(forUsage: usage) {
+        for usage in removedKeys {
+            if usage == Self.dictationUsage {
+                output.append(.action(.dictationRelease))
+            }
+            if !suppressedKeys.contains(usage), let keyCode = Self.macKeyCode(forUsage: usage) {
                 output.append(.key(keyCode: keyCode, isDown: false, modifiers: newModifiers))
             }
         }
@@ -81,9 +87,13 @@ public struct TNTGoKeyboardTranslator {
     }
 
     /// Releases every key that was actually forwarded. Suppressed shortcut keys
-    /// are omitted because their physical key-down never reached macOS.
+    /// are omitted because their physical key-down never reached macOS. The
+    /// voice key still reports its release so hold-to-talk cannot get stuck.
     public mutating func reset() -> [TNTGoKeyboardOutput] {
         var output: [TNTGoKeyboardOutput] = []
+        if suppressedKeys.contains(Self.dictationUsage) {
+            output.append(.action(.dictationRelease))
+        }
         for usage in keys.subtracting(suppressedKeys).sorted() {
             if let keyCode = Self.macKeyCode(forUsage: usage) {
                 output.append(.key(keyCode: keyCode, isDown: false, modifiers: modifiers))
@@ -103,6 +113,7 @@ public struct TNTGoKeyboardTranslator {
         case 0xA5: return .back            // Fn lamp off, Esc / Back
         case 0xA6, 0x3A: return .spotlight // F1, dedicated / Fn+F1
         case 0xA7, 0x3B: return .applicationSwitcher // F2
+        case Self.dictationUsage: return .dictation // Dedicated voice key
         case 0x40: return .mute            // Fn+F7
         case 0x41: return .volumeDown      // Fn+F8
         case 0x42: return .volumeUp        // Fn+F9

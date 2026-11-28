@@ -63,6 +63,25 @@ final class KeyboardShortcutTests: XCTestCase {
         XCTAssertEqual(translator.process(modifiers: 0, keys: []), [])
     }
 
+    func testDedicatedVoiceKeyEmitsDictationPressAndRelease() {
+        var translator = TNTGoKeyboardTranslator()
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0xAC]), [
+            .action(.dictation),
+        ])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: [0xAC]), [])
+        XCTAssertEqual(translator.process(modifiers: 0, keys: []), [
+            .action(.dictationRelease),
+        ])
+        XCTAssertEqual(translator.reset(), [])
+    }
+
+    func testResetReleasesHeldVoiceKey() {
+        var translator = TNTGoKeyboardTranslator()
+        _ = translator.process(modifiers: 0, keys: [0xAC])
+        XCTAssertEqual(translator.reset(), [.action(.dictationRelease)])
+        XCTAssertEqual(translator.reset(), [])
+    }
+
     func testFnOffF1UsageBecomesSpotlight() {
         var translator = TNTGoKeyboardTranslator()
         XCTAssertEqual(translator.process(modifiers: 0, keys: [0xA6]), [

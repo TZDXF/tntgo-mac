@@ -85,6 +85,12 @@ final class AppModel: ObservableObject {
             refreshDeviceState()
         }
     }
+    @Published var keyboardDictationHoldToTalk: Bool {
+        didSet {
+            defaults.set(keyboardDictationHoldToTalk, forKey: "keyboardDictationHoldToTalk")
+            poster.keyboardDictationHoldToTalk = keyboardDictationHoldToTalk
+        }
+    }
     @Published var tapToClick: Bool {
         didSet {
             defaults.set(tapToClick, forKey: "tapToClick")
@@ -305,6 +311,7 @@ final class AppModel: ObservableObject {
         pencilTopLongPressAction = Self.pencilAction(forKey: "pencilTopLongPressAction", defaults: defaults)
         trackpadEnabled = defaults.object(forKey: "trackpadEnabled") as? Bool ?? true
         keyboardShortcutsEnabled = defaults.object(forKey: "keyboardShortcutsEnabled") as? Bool ?? true
+        keyboardDictationHoldToTalk = defaults.bool(forKey: "keyboardDictationHoldToTalk")
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
         gesturesEnabled = defaults.object(forKey: "gesturesEnabled") as? Bool ?? true
         pointerSpeed = defaults.object(forKey: "pointerSpeed") as? Double ?? 1.0
@@ -329,6 +336,7 @@ final class AppModel: ObservableObject {
         poster.touchReverseScroll = touchReverseScroll
         poster.tapToClick = tapToClick
         poster.gesturesEnabled = gesturesEnabled
+        poster.keyboardDictationHoldToTalk = keyboardDictationHoldToTalk
         hid.touchScreenExclusive = virtualTrackpadVisible || virtualKeyboardVisible
         poster.displayBounds = { [weak self] in self?.mapper.unitedBounds ?? .null }
         virtual.onPointerAction = { [weak self] action in

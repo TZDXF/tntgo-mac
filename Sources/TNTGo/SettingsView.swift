@@ -159,6 +159,15 @@ struct SettingsView: View {
                     isOn: $model.keyboardShortcutsEnabled
                 )
                 Divider()
+                settingsToggle(
+                    "语音键按住说话",
+                    detail: model.keyboardDictationHoldToTalk
+                        ? "按住语音键开始听写，松手结束"
+                        : "关闭时按一下语音键开始，再按一下结束",
+                    isOn: $model.keyboardDictationHoldToTalk
+                )
+                .disabled(!model.keyboardShortcutsEnabled)
+                Divider()
                 HStack(alignment: .center, spacing: 16) {
                     settingsLabel(
                         "键盘接入模式",
