@@ -258,6 +258,23 @@ final class RingTransportTests: XCTestCase {
         )
     }
 
+    func testSessionStampSurvivesReboots() {
+        // A session stamp must be comparable across boots, because the file
+        // fallback ring is written to disk and survives a reboot while shm does
+        // not. Uptime restarts at zero on every boot, so the stamp is anchored to
+        // the kernel boot time instead: two stamps a moment apart still order, and
+        // the value sits far above any plausible one-boot uptime counter.
+        let first = tntgo_ring_producer_session_stamp()
+        let second = tntgo_ring_producer_session_stamp()
+        XCTAssertNotEqual(first, 0)
+        XCTAssertGreaterThanOrEqual(second, first)
+        // Boot time in microseconds is at least a few hundred million for any
+        // real Mac (i.e. well above 2020), and no boot lasts that long in
+        // uptime-based ticks, so a stale stamp from an earlier boot cannot mask
+        // the live ring of this boot.
+        XCTAssertGreaterThan(first, 100_000_000_000)
+    }
+
     func testAttachPrefersTheNewerSessionWhenBothBackendsSurvive() {
         // Rule used by attach when a leftover ring (shm the sandboxed driver
         // could not unlink) sits next to the live one: the newer session wins,

@@ -114,6 +114,21 @@ public enum VirtualAudioIdentity {
         return .none
     }
 
+    /// Whether stopping the route may touch the system default output.
+    ///
+    /// Only an app that actually took the default output over (`isRouted`, i.e.
+    /// the route is running, or a virtual device is still bound) may put it back.
+    /// Merely launching and quitting the app must never rewrite the user's
+    /// chosen output (an HDMI display, an external DAC), and it also must not
+    /// touch the driver installation. Extracted here so the rule is testable
+    /// without an audio system.
+    public static func shouldRestoreDefaultOutput(
+        isRouted: Bool,
+        hasActiveVirtualDevice: Bool
+    ) -> Bool {
+        isRouted || hasActiveVirtualDevice
+    }
+
     /// Defaults the migration repair should restore, given what is available.
     /// Kept as a value type so the migration rules are testable without
     /// touching the audio system.

@@ -115,8 +115,12 @@ macOS HAL 音频驱动，只为本产品服务：
 在系统要求的管理员授权后驱动被复制到 `/Library/Audio/Plug-Ins/HAL`（先用 `rm -rf`
 清掉同名旧 bundle 再 `ditto`，同时删除旧的 `TNTGoVirtualAudio.driver`）并重启
 `coreaudiod`；随后点击“启用软件音量”把系统默认输出切到该设备，App 开始把回环音频
-写到 USB 扬声器。也可以直接在系统“声音”设置里选择该设备。退出 App 或点击
-“切回 USB 扬声器”会把默认输出切回物理扬声器，避免留下无人播放的虚拟输出。
+写到 USB 扬声器。也可以直接在系统“声音”设置里选择该设备。
+
+**接管期间**退出 App、点击“切回 USB 扬声器”或卸载驱动，都会把默认输出切回物理
+扬声器（物理扬声器不在时切回内置扬声器），避免留下无人播放的虚拟输出。若从未启用
+软件音量（没把系统默认输出交给本 App），启动或退出 App 都不会改动系统默认输出，
+也不碰驱动；只是打开设置页看一眼再退出是安全的。
 
 失败回退：启用前先建立转发链路再切换默认输出，转发打不开就不动系统默认设备；若切换
 默认输出时第二个选择子写入失败，会把改过的 `DefaultOutput` / `DefaultSystemOutput`
@@ -125,15 +129,16 @@ macOS HAL 音频驱动，只为本产品服务：
 
 卸载：菜单栏“TNT go 软件音量”区域的“卸载驱动…”或设置页“软件音量”卡片里的
 “卸载驱动…”都会先切回物理扬声器（未连接时切回内置扬声器）、再请求管理员授权删除
-`/Library/Audio/Plug-Ins/HAL/TNTGoSoftwareVolume.driver` 并重启 `coreaudiod`。退出 App
-时也走同一条回退顺序，所以 App 已经退出后默认输出早已回到物理扬声器或内置扬声器；
-此时在终端执行同样效果的授权命令即可（需自行输入管理员密码）：
+`/Library/Audio/Plug-Ins/HAL/TNTGoSoftwareVolume.driver` 并重启 `coreaudiod`。接管期间
+退出 App 也走同一条回退顺序，所以 App 已经退出后默认输出早已回到物理扬声器或内置
+扬声器；此时在终端执行同样效果的授权命令即可（需自行输入管理员密码）：
 
 ```zsh
 sudo rm -rf /Library/Audio/Plug-Ins/HAL/TNTGoSoftwareVolume.driver && sudo killall coreaudiod
 ```
 
-手工命令不会替你改默认输出：请先退出 App（或在 App 里点“切回 USB 扬声器”），再执行它。
+手工命令不会替你改默认输出：若当前正接管输出，请先退出 App（或在 App 里点
+“切回 USB 扬声器”）再执行它；从未启用过则直接执行即可。
 
 旧一代驱动（`TNTGoVirtualAudio.driver`，BlackHole 方案遗留）仍用
 `Scripts/remove-legacy-virtual-audio.sh` 清理；它不会碰新一代驱动。
@@ -144,10 +149,12 @@ sudo rm -rf /Library/Audio/Plug-Ins/HAL/TNTGoSoftwareVolume.driver && sudo killa
 
 限制与已知边界：
 
-- 共享通道两种后端（POSIX shm 与文件回退）都可用；每次创建环都会写上创建时刻的会话
-  戳，App 挂接时优先选择会话更新的那个，因此沙箱拒绝删除上一代残留 shm 对象时不会挂到
-  死环上。环内的 IO 心跳只反映“是否有应用正在往虚拟设备播放”，空闲时不动属正常，
-  所以它只作为状态显示，不作为超时判据。
+- 共享通道两种后端（POSIX shm 与文件回退）都可用；每次创建环都会写会话戳，App 挂接时
+  优先选择会话更新的那个，因此沙箱拒绝删除上一代残留 shm 对象时不会挂到死环上。会话戳
+  以内核启动时间（`KERN_BOOTTIME`）+ 本次启动的 uptime 组成，而不是纯 `mach_absolute_time()`：
+  文件回退环落在磁盘上会跨重启存活，而 uptime 每次开机从零开始，用纯 uptime 会让上一关机
+  时段留下的文件环看起来比本启动周期的新环更新。环内的 IO 心跳只反映“是否有应用正在往
+  虚拟设备播放”，空闲时不动属正常，所以它只作为状态显示，不作为超时判据。
 - macOS 13 没有音频进程 tap（`AudioHardwareCreateProcessTap` 自 macOS 14.2 起
   才可用），所以本方案不是“抓取任意 App 的输出”，而是让系统默认输出整体指向自有
   虚拟设备。这与原需求一致；若未来要支持“保持物理扬声器为默认、只处理某个 App”，

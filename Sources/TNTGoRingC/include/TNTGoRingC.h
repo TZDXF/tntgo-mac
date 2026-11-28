@@ -124,6 +124,12 @@ uint64_t tntgo_ring_load_producer_session(const TNTGoRing * ring);
  * having to reproduce an unlink failure across users. */
 int tntgo_ring_prefer_file_ring(uint64_t sharedSession, uint64_t fileSession);
 
+/* The stamp a new ring would get right now. It is anchored to the kernel boot
+ * time, so it keeps increasing across reboots (uptime alone restarts at zero and
+ * a stale file-backed ring from a previous boot would then look newest). Exposed
+ * for the ring tests. */
+uint64_t tntgo_ring_producer_session_stamp(void);
+
 /* The app-side consumer (HAL output unit to the physical TNT go speaker).
  * Pulled in here so a single `import TNTGoRingC` gives Swift both halves of the
  * route, matching how Scripts/build-virtual-audio.sh compiles the producer. */

@@ -135,8 +135,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let model else { return }
         let alert = NSAlert()
         alert.messageText = "卸载 TNT go 软件音量驱动？"
+        // Written without continuation indentation: a multi-line Swift string
+        // literal keeps its leading whitespace, which used to show up as runs of
+        // eight spaces in the rendered alert.
         alert.informativeText = """
-        卸载前会先把系统默认输出切回 TNT go USB 扬声器（未连接时切回内置扬声器），        然后请求管理员授权删除 /Library/Audio/Plug-Ins/HAL 下的驱动并重启 coreaudiod。        卸载后“TNT go 软件音量”会从系统声音设置里消失。
+        卸载前会先把系统默认输出切回 TNT go USB 扬声器（未连接时切回内置扬声器），
+        然后请求管理员授权删除 /Library/Audio/Plug-Ins/HAL 下的驱动并重启 coreaudiod。
+        卸载后“TNT go 软件音量”会从系统声音设置里消失。
         """
         alert.addButton(withTitle: "卸载")
         alert.addButton(withTitle: "取消")

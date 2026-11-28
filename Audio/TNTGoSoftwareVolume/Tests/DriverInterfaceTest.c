@@ -342,15 +342,88 @@ int main(int argc, char ** argv)
               && size == 0,
               "the device owns no play-through objects");
     }
+    /* ---- Streams and ControlList in all four scopes ---- */
+    /* Real devices answer `Streams` in Global (the union of the other scopes),
+       Input (empty) and Output, and reject it in PlayThrough; `ControlList` is
+       device-wide and answered in every scope. Both were measured on
+       BuiltInSpeakerDevice and on the TNT go endpoints with this same probe. */
     {
-        AudioObjectPropertyAddress address = {
-            kAudioDevicePropertyStreams, kAudioObjectPropertyScopePlayThrough,
+        const AudioObjectPropertyScope scopes[4] = {
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyScopeInput,
+            kAudioObjectPropertyScopeOutput,
+            kAudioObjectPropertyScopePlayThrough,
+        };
+        const char * names[4] = { "Global", "Input", "Output", "PlayThrough" };
+        const UInt32 expectedStreams[4] = {
+            (UInt32)sizeof(AudioStreamID), 0, (UInt32)sizeof(AudioStreamID), 0
+        };
+        const Boolean streamsHasProperty[4] = { 1, 1, 1, 0 };
+        const Boolean controlListHasProperty[4] = { 1, 1, 1, 1 };
+        const UInt32 expectedControls = 2 * (UInt32)sizeof(AudioObjectID);
+
+        for (int index = 0; index < 4; index++)
+        {
+            AudioObjectPropertyAddress streamsAddress = {
+                kAudioDevicePropertyStreams, scopes[index], kAudioObjectPropertyElementMain
+            };
+            AudioObjectPropertyAddress controlsAddress = {
+                kAudioObjectPropertyControlList, scopes[index], kAudioObjectPropertyElementMain
+            };
+
+            char what[160];
+            snprintf(what, sizeof(what), "Streams has a property in the %s scope", names[index]);
+            Check(HasProperty(device, kAudioDevicePropertyStreams, scopes[index])
+                  == streamsHasProperty[index], what);
+
+            UInt32 streamsSize = 0;
+            OSStatus streamsStatus = (*gRef)->GetPropertyDataSize(
+                gRef, device, 0, &streamsAddress, 0, NULL, &streamsSize);
+            snprintf(what, sizeof(what), "Streams(%s) reports %u bytes", names[index],
+                     (unsigned)expectedStreams[index]);
+            if (streamsHasProperty[index])
+            {
+                Check(streamsStatus == noErr && streamsSize == expectedStreams[index], what);
+            }
+            else
+            {
+                snprintf(what, sizeof(what), "Streams(%s) is an unknown property, not an empty list",
+                         names[index]);
+                Check(streamsStatus == kAudioHardwareUnknownPropertyError, what);
+            }
+
+            snprintf(what, sizeof(what), "ControlList has a property in the %s scope", names[index]);
+            Check(HasProperty(device, kAudioObjectPropertyControlList, scopes[index])
+                  == controlListHasProperty[index], what);
+
+            UInt32 controlsSize = 0;
+            snprintf(what, sizeof(what), "ControlList(%s) reports the volume and mute controls",
+                     names[index]);
+            Check((*gRef)->GetPropertyDataSize(gRef, device, 0, &controlsAddress, 0, NULL,
+                                              &controlsSize) == noErr
+                  && controlsSize == expectedControls, what);
+        }
+
+        /* The Global stream list must contain the output stream, not be empty. */
+        AudioObjectPropertyAddress globalStreams = {
+            kAudioDevicePropertyStreams, kAudioObjectPropertyScopeGlobal,
             kAudioObjectPropertyElementMain
         };
-        UInt32 size = 1;
-        Check((*gRef)->GetPropertyDataSize(gRef, device, 0, &address, 0, NULL, &size) == noErr
-              && size == 0,
-              "the play-through stream list is empty, not the output stream");
+        AudioStreamID globalList[1] = { kAudioObjectUnknown };
+        UInt32 used = 0;
+        Check((*gRef)->GetPropertyData(gRef, device, 0, &globalStreams, 0, NULL,
+                                       sizeof(globalList), &used, globalList) == noErr
+              && globalList[0] == stream,
+              "Streams(Global) returns the output stream (Global is the union of the scopes)");
+
+        AudioObjectPropertyAddress inputStreams = {
+            kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput,
+            kAudioObjectPropertyElementMain
+        };
+        UInt32 inputSize = 1;
+        Check((*gRef)->GetPropertyDataSize(gRef, device, 0, &inputStreams, 0, NULL, &inputSize) == noErr
+              && inputSize == 0,
+              "Streams(Input) is an empty list, so no virtual microphone is discoverable");
     }
     {
         /* An unknown object ID must not answer even for standard properties,

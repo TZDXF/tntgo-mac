@@ -16,6 +16,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "TNTGoRingLayout.h"
@@ -25,12 +27,41 @@ static size_t RingSize(void)
     return sizeof(struct TNTGoRing);
 }
 
+/* Session stamp for a freshly created ring.
+ *
+ * `mach_absolute_time()` is uptime, which restarts at zero on every boot. The
+ * file-backed fallback lives on disk and therefore survives a reboot, so a ring
+ * left behind by a previous boot would carry a huge uptime stamp and could beat
+ * the live ring of the current boot. Anchoring the stamp to the kernel boot
+ * time (wall clock, monotonic across reboots) makes "newer session" mean the
+ * same thing within a boot and across boots. */
+static uint64_t ProducerSessionStamp(void)
+{
+    struct timeval bootTime;
+    int mib[2] = { CTL_KERN, KERN_BOOTTIME };
+    size_t bootSize = sizeof(bootTime);
+    if (sysctl(mib, 2, &bootTime, &bootSize, NULL, 0) == 0 && bootTime.tv_sec > 0)
+    {
+        struct mach_timebase_info timebase;
+        mach_timebase_info(&timebase);
+        uint64_t uptimeNanoseconds = (uint64_t)mach_absolute_time()
+            * (uint64_t)timebase.numer / (uint64_t)timebase.denom;
+        uint64_t microsecondsSinceBoot = uptimeNanoseconds / 1000;
+        /* One million microseconds per boot second keeps the ordering intact
+           while leaving the low digits free for the uptime part. */
+        return (uint64_t)bootTime.tv_sec * 1000000ULL + microsecondsSinceBoot;
+    }
+    /* No boot time available (unusual): fall back to uptime, which at least
+       orders sessions within this boot correctly. */
+    return mach_absolute_time();
+}
+
 static void InitializeRing(struct TNTGoRing * ring, uint32_t transport)
 {
     memset(ring, 0, RingSize());
     ring->magic = TNTGO_RING_MAGIC;
     ring->version = TNTGO_RING_VERSION;
-    ring->producerSession = mach_absolute_time();
+    ring->producerSession = ProducerSessionStamp();
     ring->channels = TNTGO_RING_CHANNELS;
     ring->sampleRate = TNTGO_RING_SAMPLE_RATE;
     ring->capacityFrames = TNTGO_RING_CAPACITY_FRAMES;
@@ -405,6 +436,11 @@ uint64_t tntgo_ring_load_read_frame(const TNTGoRing * ring)
 int tntgo_ring_prefer_file_ring(uint64_t sharedSession, uint64_t fileSession)
 {
     return fileSession >= sharedSession;
+}
+
+uint64_t tntgo_ring_producer_session_stamp(void)
+{
+    return ProducerSessionStamp();
 }
 
 uint64_t tntgo_ring_load_producer_session(const TNTGoRing * ring)

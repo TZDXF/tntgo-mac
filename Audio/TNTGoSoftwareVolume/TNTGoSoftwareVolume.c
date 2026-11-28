@@ -426,16 +426,23 @@ static Boolean TNTGo_HasProperty(
             }
 
         case kObjectID_Device:
-            if (inAddress->mScope == kAudioObjectPropertyScopeInput
-                || inAddress->mScope == kAudioObjectPropertyScopePlayThrough)
+            if (inAddress->mScope == kAudioObjectPropertyScopePlayThrough)
             {
-                /* The device really has no input or play-through side. `Streams`
-                   still has to answer (with an empty list) because every device
-                   is asked for it; every other property in those scopes does not
-                   exist, so a virtual input device can never be discovered here.
-                   (A play-through stream would otherwise be reported as the
-                   output stream, which put it in the wrong scope.) */
-                return inAddress->mSelector == kAudioDevicePropertyStreams;
+                /* Real devices reject `Streams` in the play-through scope (a
+                   virtual device has no play-through side either), while
+                   `ControlList` is device-wide and every real device answers it
+                   in all four scopes. */
+                return inAddress->mSelector == kAudioObjectPropertyControlList;
+            }
+            if (inAddress->mScope == kAudioObjectPropertyScopeInput)
+            {
+                /* No input streams exist. `Streams` and the device-wide
+                   `ControlList` still have to answer (with an empty stream list
+                   and the real controls respectively); every other input-scope
+                   property does not exist, so a virtual input device can never
+                   be discovered here. */
+                return inAddress->mSelector == kAudioDevicePropertyStreams
+                    || inAddress->mSelector == kAudioObjectPropertyControlList;
             }
             if (inAddress->mSelector == kAudioDevicePropertyVolumeScalar
                 || inAddress->mSelector == kAudioDevicePropertyVolumeDecibels
@@ -627,16 +634,15 @@ static OSStatus TNTGo_GetPropertyDataSize(
                     *outDataSize = sizeof(UInt32);
                     return noErr;
                 case kAudioDevicePropertyStreams:
-                    *outDataSize = inAddress->mScope == kAudioObjectPropertyScopeOutput
-                        ? sizeof(AudioStreamID)
-                        : 0;
+                    /* Global is the union of the other scopes, so it reports the
+                       same single output stream; Input has no streams at all. */
+                    *outDataSize = inAddress->mScope == kAudioObjectPropertyScopeInput
+                        ? 0
+                        : sizeof(AudioStreamID);
                     return noErr;
                 case kAudioObjectPropertyControlList:
-                    /* ControlList is a global-scope list; in the input or
-                       play-through scope there are no controls to report. */
-                    *outDataSize = inAddress->mScope == kAudioObjectPropertyScopeGlobal
-                        ? 2 * (UInt32)sizeof(AudioObjectID)
-                        : 0;
+                    /* Device-wide list: real devices report it in every scope. */
+                    *outDataSize = 2 * (UInt32)sizeof(AudioObjectID);
                     return noErr;
                 case kAudioDevicePropertyRelatedDevices:
                     *outDataSize = 0;
@@ -1021,7 +1027,7 @@ static OSStatus GetDevicePropertyData(
         }
         case kAudioDevicePropertyStreams:
         {
-            if (inAddress->mScope != kAudioObjectPropertyScopeOutput)
+            if (inAddress->mScope == kAudioObjectPropertyScopeInput)
             {
                 *outDataSize = 0;
                 return noErr;
@@ -1031,11 +1037,6 @@ static OSStatus GetDevicePropertyData(
         }
         case kAudioObjectPropertyControlList:
         {
-            if (inAddress->mScope != kAudioObjectPropertyScopeGlobal)
-            {
-                *outDataSize = 0;
-                return noErr;
-            }
             AudioObjectID controls[2] = { kObjectID_VolumeControl, kObjectID_MuteControl };
             return EmitData(inDataSize, outDataSize, outData, sizeof(controls), controls);
         }

@@ -93,6 +93,34 @@ final class VirtualAudioIdentityTests: XCTestCase {
         )
     }
 
+    // MARK: - Stopping the route must not steal the user's output
+
+    func testQuittingWithoutRoutingLeavesTheDefaultOutputAlone() {
+        // Regression for B3: launching and quitting the app without ever
+        // enabling the software volume used to move the user's chosen output
+        // (e.g. an HDMI display) to the TNT go speaker or the built-in speaker.
+        XCTAssertFalse(
+            VirtualAudioIdentity.shouldRestoreDefaultOutput(
+                isRouted: false, hasActiveVirtualDevice: false
+            )
+        )
+    }
+
+    func testStoppingWhileRoutedRestoresTheDefaultOutput() {
+        XCTAssertTrue(
+            VirtualAudioIdentity.shouldRestoreDefaultOutput(
+                isRouted: true, hasActiveVirtualDevice: true
+            )
+        )
+        // A route that is mid-teardown but still bound to the virtual device has
+        // taken the output over, so it must still be put back.
+        XCTAssertTrue(
+            VirtualAudioIdentity.shouldRestoreDefaultOutput(
+                isRouted: false, hasActiveVirtualDevice: true
+            )
+        )
+    }
+
     // MARK: - Fallback output
 
     func testFallbackPrefersThePhysicalSpeaker() {

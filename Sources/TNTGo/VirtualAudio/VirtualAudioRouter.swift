@@ -183,11 +183,18 @@ final class VirtualAudioRouter: ObservableObject {
     }
 
     /// Puts the physical speaker back as the default output and stops routing.
-    /// Called both by the user's "uninstall/disable" action and by app
-    /// termination, so quitting never leaves the system without sound.
+    ///
+    /// Only touches the system defaults when this app actually took them over
+    /// (`isRouted` / an active virtual device). Starting and quitting the app
+    /// without ever enabling the software volume must leave the user's chosen
+    /// output — an HDMI display or an external DAC — alone.
     func deactivate() {
+        let wasRouting = VirtualAudioIdentity.shouldRestoreDefaultOutput(
+            isRouted: isRouted,
+            hasActiveVirtualDevice: activeVirtualID != nil
+        )
         stopRoute()
-        if let fallback = fallbackOutput(from: AudioDeviceLookup.allDevices()) {
+        if wasRouting, let fallback = fallbackOutput(from: AudioDeviceLookup.allDevices()) {
             try? AudioDeviceLookup.setDefaultOutput(fallback.id)
         }
         lastError = nil
