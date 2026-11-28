@@ -137,6 +137,8 @@ struct SettingsView: View {
         switch currentPage {
         case .general:
             generalPage
+        case .keyboard:
+            keyboardPage
         case .touch:
             touchPage
         case .trackpad:
@@ -152,111 +154,6 @@ struct SettingsView: View {
 
     private var generalPage: some View {
         Group {
-            SettingsCard("TNT go 实体键盘") {
-                settingsToggle(
-                    "Fn 快捷键",
-                    detail: "灯灭 Esc 返回 · F1 Spotlight · F2 切换应用 · F7–F9 音量 · F12 截图；灯亮时使用 Fn+按键",
-                    isOn: $model.keyboardShortcutsEnabled
-                )
-                Divider()
-                settingsToggle(
-                    "语音键按住说话",
-                    detail: model.keyboardDictationHoldToTalk
-                        ? "按住语音键开始听写，松手结束"
-                        : "关闭时按一下语音键开始，再按一下结束",
-                    isOn: $model.keyboardDictationHoldToTalk
-                )
-                .disabled(!model.keyboardShortcutsEnabled)
-                Divider()
-                HStack(alignment: .center, spacing: 16) {
-                    settingsLabel(
-                        "键盘接入模式",
-                        detail: model.keyboardShortcutsActive
-                            ? model.keyboardShortcutsExclusive
-                                ? "已独占接管 TNT go 键盘；普通输入、组合键与长按重复保持可用"
-                                : "兼容模式：普通输入和音量由 macOS 处理，其余 Fn 动作由 TNT Go 转换"
-                            : !model.keyboardShortcutsEnabled
-                                ? "快捷键已关闭，键盘由 macOS 原生驱动处理"
-                                : !model.eventPostingGranted
-                                    ? "需要辅助功能权限，授权后自动接管；当前使用 macOS 原生键盘"
-                                    : "系统未允许独占键盘，当前保留 macOS 原生键盘"
-                    )
-                    Spacer()
-                    StatusBadge(
-                        model.keyboardShortcutsActive
-                            ? model.keyboardShortcutsExclusive ? "快捷键已启用" : "兼容模式"
-                            : "原生模式",
-                        color: model.keyboardShortcutsActive ? .green : .secondary,
-                        systemImage: model.keyboardShortcutsActive ? "checkmark.circle.fill" : "keyboard"
-                    )
-                }
-                Text("灯亮时单击 Esc 保持标准 Esc，Fn+F10/F11 可调亮度；灯灭时这两键没有有效 HID 报告。F3–F6 不绑定动作。键盘不上报 Fn 按住状态，其他 F 键开启后优先执行图标功能；需要标准键时关闭开关。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(2)
-            }
-
-            SettingsCard("悬浮虚拟面板") {
-                settingsToggle(
-                    "虚拟触控板",
-                    detail: "在屏幕右下角显示触控原点；开启后屏蔽其他普通触屏操作",
-                    isOn: $model.virtualTrackpadVisible
-                )
-                Divider()
-                speedRow("触控原点速度", value: $model.virtualTrackpadSpeed, range: 0.2...3.0)
-                Divider()
-                settingsToggle(
-                    "虚拟键盘",
-                    detail: "在屏幕上显示字母、数字、符号三种布局，含 ⌘ ⌥ ⌃ 修饰键",
-                    isOn: $model.virtualKeyboardVisible
-                )
-                Divider()
-                HStack(alignment: .center, spacing: 16) {
-                    settingsLabel("重置面板位置", detail: "把触控原点和键盘恢复为默认大小和位置")
-                    Spacer()
-                    Button("重置", systemImage: "arrow.uturn.backward") {
-                        model.resetVirtualPanels()
-                    }
-                }
-                Text("触控原点：拖动移动指针，轻点单击，双击再次点住后移动可划选，原地长按后移动也可划选。虚拟键盘可通过顶部白条拖拽，并从底部等比缩放。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(2)
-            }
-
-            SettingsCard("自动弹出虚拟键盘") {
-                settingsToggle(
-                    "聚焦输入框时自动显示",
-                    detail: "前台 App 的文本输入框获得焦点时自动弹出虚拟键盘，并放在输入框下方（下方放不下则放上方）。默认关闭。",
-                    isOn: $model.autoKeyboardEnabled
-                )
-                Divider()
-                settingsToggle(
-                    "失焦后自动隐藏",
-                    detail: "仅在键盘是自动弹出的情况下生效；手动打开的键盘不会被自动隐藏",
-                    isOn: $model.autoKeyboardHideOnFocusLoss
-                )
-                Divider()
-                settingsToggle(
-                    "忽略外接键盘检查",
-                    detail: "接收器还在、实体键盘已关机时，系统仍会认为有键盘。打开后自动弹出不再被该检查拦住（内置键盘本来就不计入）",
-                    isOn: $model.autoKeyboardIgnoresExternalKeyboards
-                )
-                if let status = model.autoKeyboardStatus {
-                    Divider()
-                    Text(status)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Divider()
-                Text("检测焦点只读控件的角色与位置，不读取输入内容。需要辅助功能权限；检测到外接实体键盘时默认不自动弹出，可在上面打开「忽略外接键盘检查」。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(2)
-            }
-
             SettingsCard("应用") {
                 settingsToggle(
                     "登录时自动启动",
@@ -266,10 +163,12 @@ struct SettingsView: View {
                         set: model.setLoginItem(enabled:)
                     )
                 )
-                Divider()
+            }
+
+            SettingsCard("输入与手势") {
                 settingsToggle(
                     "缩放与多指手势",
-                    detail: "启用捏合缩放和三指轻扫操作",
+                    detail: "启用触屏和触控板的捏合缩放与三指轻扫操作",
                     isOn: $model.gesturesEnabled
                 )
                 Divider()
@@ -282,6 +181,20 @@ struct SettingsView: View {
                 }
             }
 
+            SettingsCard("悬浮触控原点") {
+                settingsToggle(
+                    "虚拟触控板",
+                    detail: "在屏幕右下角显示触控原点；开启后屏蔽其他普通触屏操作",
+                    isOn: $model.virtualTrackpadVisible
+                )
+                Divider()
+                speedRow("触控原点速度", value: $model.virtualTrackpadSpeed, range: 0.2...3.0)
+                Text("拖动移动指针，轻点单击；双击再次点住后移动，或原地长按后移动，可以划选内容。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+            }
+
             SettingsCard("关于触屏支持") {
                 Text("默认兼容模式将触屏操作转换为鼠标、滚轮和系统手势。macOS 27 的实验原生模式通过内嵌 DriverKit 扩展向支持的应用提供真正的直接触控。")
                     .font(.callout)
@@ -290,6 +203,132 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private var keyboardPage: some View {
+        Group {
+            SettingsCard("TNT go 实体键盘") {
+                HStack(alignment: .center, spacing: 12) {
+                    deviceIcon("keyboard", connected: model.keyboardShortcutsActive)
+                    settingsLabel(
+                        "键盘接入模式",
+                        detail: keyboardModeDetail
+                    )
+                    Spacer(minLength: 12)
+                    StatusBadge(
+                        model.keyboardShortcutsActive
+                            ? model.keyboardShortcutsExclusive ? "快捷键已启用" : "兼容模式"
+                            : "原生模式",
+                        color: model.keyboardShortcutsActive ? .green : .secondary,
+                        systemImage: model.keyboardShortcutsActive ? "checkmark.circle.fill" : "keyboard"
+                    )
+                }
+                Divider()
+                settingsToggle(
+                    "启用 Fn 快捷键",
+                    detail: "将键帽上的返回、Spotlight、应用切换、音量和截图图标转换为 Mac 操作",
+                    isOn: $model.keyboardShortcutsEnabled
+                )
+                Divider()
+                settingsToggle(
+                    "语音键按住说话",
+                    detail: model.keyboardDictationHoldToTalk
+                        ? "按住语音键开始听写，松手结束"
+                        : "按一下语音键开始听写，再按一下结束",
+                    isOn: $model.keyboardDictationHoldToTalk
+                )
+                .disabled(!model.keyboardShortcutsEnabled)
+                Text("键盘不会上报 Fn 的按住状态。启用快捷键后，功能键优先执行键帽图标；需要标准 F 键时请关闭此功能。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+            }
+
+            SettingsCard("快捷键") {
+                Text("Fn 灯灭时直接按功能键；灯亮时按住 Fn 组合使用。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 12) {
+                    shortcutRow("Esc", action: "返回", detail: "灯亮时单击为标准 Esc")
+                    shortcutRow("F1", action: "Spotlight", detail: "打开系统搜索")
+                    shortcutRow("F2", action: "切换应用", detail: "打开应用切换器")
+                    shortcutRow("F7 – F9", action: "声音", detail: "静音、降低或提高音量")
+                    shortcutRow("F10 – F11", action: "屏幕亮度", detail: "仅在 Fn 灯亮时可用")
+                    shortcutRow("F12", action: "区域截图", detail: "打开 macOS 截图工具")
+                }
+                Text("F3–F6 不绑定动作。使用语音键前，请先在 macOS 系统设置中启用听写。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+            }
+
+            SettingsCard("虚拟键盘") {
+                settingsToggle(
+                    "显示虚拟键盘",
+                    detail: "在屏幕上显示字母、数字、符号三种布局，含 ⌘ ⌥ ⌃ 修饰键",
+                    isOn: $model.virtualKeyboardVisible
+                )
+                Divider()
+                HStack(alignment: .center, spacing: 16) {
+                    settingsLabel("重置悬浮面板", detail: "把虚拟键盘和触控原点恢复为默认大小和位置")
+                    Spacer()
+                    Button("重置", systemImage: "arrow.uturn.backward") {
+                        model.resetVirtualPanels()
+                    }
+                }
+                Text("拖动键盘顶部的白条移动位置，拖动底部边缘等比缩放。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+            }
+
+            SettingsCard("自动显示虚拟键盘") {
+                settingsToggle(
+                    "聚焦输入框时自动显示",
+                    detail: "文本输入框获得焦点时自动弹出，并优先放在输入框下方",
+                    isOn: $model.autoKeyboardEnabled
+                )
+                Divider()
+                settingsToggle(
+                    "失焦后自动隐藏",
+                    detail: "仅在键盘是自动弹出的情况下生效；手动打开的键盘不会被自动隐藏",
+                    isOn: $model.autoKeyboardHideOnFocusLoss
+                )
+                Divider()
+                settingsToggle(
+                    "忽略外接键盘检查",
+                    detail: "实体键盘关机但接收器仍连接时，也允许自动显示虚拟键盘",
+                    isOn: $model.autoKeyboardIgnoresExternalKeyboards
+                )
+                if let status = model.autoKeyboardStatus {
+                    Divider()
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("仅检测控件的角色与位置，不读取输入内容。此功能需要辅助功能权限，检测到外接实体键盘时默认不会自动显示。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+            }
+        }
+    }
+
+    private var keyboardModeDetail: String {
+        if model.keyboardShortcutsActive {
+            return model.keyboardShortcutsExclusive
+                ? "已独占接管 TNT go 键盘，普通输入、组合键与长按重复保持可用"
+                : "普通输入和音量由 macOS 处理，其余 Fn 动作由 TNT go 转换"
+        }
+        if !model.keyboardShortcutsEnabled {
+            return "快捷键已关闭，键盘由 macOS 原生驱动处理"
+        }
+        if !model.eventPostingGranted {
+            return "需要辅助功能权限，授权后自动启用 Fn 快捷键"
+        }
+        return "系统未允许独占键盘，当前保留 macOS 原生键盘"
     }
 
     private var touchPage: some View {
@@ -861,6 +900,28 @@ struct SettingsView: View {
         }
     }
 
+    private func shortcutRow(_ keys: String, action: String, detail: String) -> some View {
+        GridRow(alignment: .center) {
+            Text(keys)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .frame(minWidth: 76, minHeight: 26)
+                .padding(.horizontal, 7)
+                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(action)
+                    .font(.callout.weight(.medium))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private func deviceStatusRow(_ title: String, detail: String, icon: String, connected: Bool, active: Bool) -> some View {
         HStack(spacing: 12) {
             deviceIcon(icon, connected: connected)
@@ -935,6 +996,7 @@ struct SettingsView: View {
 
 private enum SettingsPage: String, CaseIterable, Identifiable {
     case general
+    case keyboard
     case touch
     case trackpad
     case pencil
@@ -946,6 +1008,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: "通用"
+        case .keyboard: "键盘"
         case .touch: "触屏"
         case .trackpad: "触控板"
         case .pencil: "手写笔"
@@ -956,7 +1019,8 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .general: "管理应用行为和全局手势"
+        case .general: "管理启动、输入手势与悬浮触控原点"
+        case .keyboard: "设置实体键盘快捷键与虚拟键盘"
         case .touch: "配置显示器、单指操作与滚动"
         case .trackpad: "调整点击方式、速度与滚动"
         case .pencil: "连接 Smartisan Pencil 并检查蓝牙报文"
@@ -968,6 +1032,7 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .general: "gearshape"
+        case .keyboard: "keyboard"
         case .touch: "hand.draw"
         case .trackpad: "computermouse"
         case .pencil: "pencil.tip"
