@@ -26,6 +26,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     @Published private(set) var connectedTransport: Transport?
     @Published private(set) var connectedName: String?
     @Published private(set) var batteryLevel: Int?
+    @Published private(set) var chargingState: PencilChargingState = .unknown
     @Published private(set) var buttonEventCount = 0
     @Published private(set) var lastButtonEventAt: Date?
     @Published private(set) var lastButtonGesture: PencilButtonGestureEvent?
@@ -47,8 +48,10 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     private static let pnpIDUUID = CBUUID(string: "2A50")
     private static let buttonEventUUID = CBUUID(string: "2088")
     private static let buttonReportUUID = CBUUID(string: "2288")
+    private static let chargingStatusUUID = CBUUID(string: "2090")
     private static let serialPortServiceUUID16: BluetoothSDPUUID16 = 0x1101
     private static let rememberedPeripheralKey = "PencilPeripheralUUID"
+    private static let chargingHeartbeatTimeout: TimeInterval = 30
 
     private var central: CBCentralManager?
     private var wantsBLEScan = false
@@ -62,6 +65,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     private var rfcommChannel: IOBluetoothRFCOMMChannel?
     private var scanStopTimer: Timer?
     private var reconnectTimer: Timer?
+    private var chargingStateTimer: Timer?
     private var singleClickTimers: [PencilPhysicalButton: Timer] = [:]
     private var buttonTrackers: [PencilPhysicalButton: PencilButtonGestureTracker] = [
         .barrel: PencilButtonGestureTracker(),
@@ -140,6 +144,8 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         isConnected = false
         connectedTransport = nil
         connectedName = nil
+        batteryLevel = nil
+        resetChargingObservation()
     }
 
     func scan() {
@@ -211,6 +217,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         connectedTransport = nil
         connectedName = nil
         batteryLevel = nil
+        resetChargingObservation()
         services.removeAll()
         statusText = "已断开"
         appendLog("已主动断开笔连接")
@@ -248,6 +255,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
              "已连接：\(isConnected ? "是" : "否")",
              "连接名称：\(connectedName ?? "无")",
              "电量：\(batteryLevel.map { "\($0)%" } ?? "未知")",
+             "充电状态：\(chargingStateDiagnosticText)",
              "功能键事件：\(buttonEventCount)",
              "最近手势：\(lastButtonGesture.map { "\($0.button.rawValue).\($0.gesture.rawValue)" } ?? "无")",
              "服务："] +
@@ -518,6 +526,14 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
                     appendLog("顶端按钮辅助事件：\(String(format: "%02X", code))")
                 }
             }
+        } else if uuid == Self.chargingStatusUUID {
+            appendLog("通知 \(uuid.uuidString)：\(hex)")
+            if PencilChargingNotification.isChargingHeartbeat(data) {
+                updateChargingState(.charging, log: "收到充电心跳")
+                scheduleChargingStateExpiry()
+            } else {
+                appendLog("未识别的充电状态通知，保留当前状态")
+            }
         } else if [Self.manufacturerNameUUID, Self.modelNumberUUID, Self.serialNumberUUID,
                    Self.firmwareRevisionUUID, Self.hardwareRevisionUUID, Self.pnpIDUUID].contains(uuid) {
             let value = String(data: data, encoding: .utf8) ?? hex
@@ -607,6 +623,47 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         buttonTrackers[.top]?.reset()
         topButtonLongPressActive = false
         lastDoubleClick = nil
+    }
+
+    private func beginChargingObservation() {
+        resetChargingObservation()
+        scheduleChargingStateExpiry()
+    }
+
+    private func updateChargingState(_ state: PencilChargingState, log reason: String? = nil) {
+        guard chargingState != state else { return }
+        chargingState = state
+        if let reason {
+            appendLog("充电状态：\(reason)")
+        }
+    }
+
+    private func scheduleChargingStateExpiry() {
+        chargingStateTimer?.invalidate()
+        let timer = Timer(timeInterval: Self.chargingHeartbeatTimeout, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isConnected,
+                      self.connectedTransport == .bluetoothLE else { return }
+                self.chargingStateTimer = nil
+                self.updateChargingState(.notCharging, log: "30 秒内未收到充电心跳")
+            }
+        }
+        chargingStateTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func resetChargingObservation() {
+        chargingStateTimer?.invalidate()
+        chargingStateTimer = nil
+        chargingState = .unknown
+    }
+
+    private var chargingStateDiagnosticText: String {
+        switch chargingState {
+        case .unknown: return "未知"
+        case .charging: return "正在充电"
+        case .notCharging: return "未充电"
+        }
     }
 
     private func cacheName(_ name: String, for peripheral: CBPeripheral) {
@@ -700,6 +757,7 @@ extension PencilBluetoothModel: @preconcurrency CBCentralManagerDelegate {
         statusText = "已连接 \(connectedName ?? Self.peripheralName)"
         appendLog("CoreBluetooth 已连接：\(connectedName ?? Self.peripheralName)")
         services.removeAll()
+        beginChargingObservation()
         peripheral.delegate = self
         peripheral.discoverServices(nil)
     }
@@ -725,6 +783,7 @@ extension PencilBluetoothModel: @preconcurrency CBCentralManagerDelegate {
         isConnecting = false
         isConnected = false
         batteryLevel = nil
+        resetChargingObservation()
         resetButtonState()
         if bleTarget === peripheral, !shouldStayConnected { bleTarget = nil }
         statusText = "连接已断开"

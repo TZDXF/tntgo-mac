@@ -570,6 +570,11 @@ struct SettingsView: View {
                     HStack {
                         settingsLabel("电量", detail: model.pencil.batteryLevel == nil ? "笔尚未上报标准电量特征" : "来自 Bluetooth Battery Service")
                         Spacer()
+                        StatusBadge(
+                            pencilChargingTitle,
+                            color: pencilChargingColor,
+                            systemImage: pencilChargingIcon
+                        )
                         Text(model.pencil.batteryLevel.map { "\($0)%" } ?? "未知")
                             .monospacedDigit()
                     }
@@ -616,6 +621,30 @@ struct SettingsView: View {
         if model.pencil.isConnecting { return "连接中" }
         if model.pencil.isScanning { return "搜索中" }
         return "未连接"
+    }
+
+    private var pencilChargingTitle: String {
+        switch model.pencil.chargingState {
+        case .unknown: return "状态未知"
+        case .charging: return "正在充电"
+        case .notCharging: return "未充电"
+        }
+    }
+
+    private var pencilChargingIcon: String {
+        switch model.pencil.chargingState {
+        case .unknown: return "questionmark.circle"
+        case .charging: return "bolt.fill"
+        case .notCharging: return "circle"
+        }
+    }
+
+    private var pencilChargingColor: Color {
+        switch model.pencil.chargingState {
+        case .unknown: return .secondary
+        case .charging: return .green
+        case .notCharging: return .secondary
+        }
     }
 
     private func pencilActionRow(_ title: String, selection: Binding<PencilButtonAction>) -> some View {
