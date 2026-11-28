@@ -55,13 +55,29 @@ public enum TrackpadTwoFingerSignal: Equatable, Sendable {
 ///    The resolved `contactCount` under-counts whenever the device closes a
 ///    frame with an empty-slot report (`id=0 & tip=0`), and a real two-finger
 ///    frame would then be dropped, making the whole feature intermittent.
-///    Three or more fingers are rejected outright.
+///    Three or more fingers are rejected outright. This gate is **redundant
+///    protection**, not a load-bearing check: `firstTwoContactAngle` already
+///    returns `nil` unless the resolved set has exactly two contacts. It is
+///    kept so the rejection reason is explicit and so a three-finger frame can
+///    never reach the axis/rotation accounting even if the geometry getter
+///    changes.
 /// 3. Dedupe by `scanTime`: `Limits` can split one physical contact into two
 ///    ticks sharing a `scanTime`, and the second half must not fire again.
+///    `continuationDepth` caps the carry chain at one, so a stalled `scanTime`
+///    split into three or more pieces looks like a new contact from the third
+///    piece on; that is caught separately by `maximumRotationPerTick`.
 /// 4. Pair continuity: the two contact ids must match the previous tick,
 ///    otherwise the rotation session ends. `id` reuse after a lift silently
 ///    pairs one finger with a different one, which measured ~0.245 rad of fake
 ///    rotation.
+///
+/// **Geometry must be read only through `consume(tick:options:timestamp:)`.**
+/// Never take `engine.lastCompletedTick`, `TrackpadTick.firstTwoContactAngle`,
+/// `centroid` or `TrackpadTwoFingerTrack.angle` straight from a caller: those
+/// are the raw measurements, and skipping this type skips every gate above
+/// (truncated frames, three-finger frames, split-frame duplication, and the
+/// per-frame rotation clamp). The whole point of this type is that the gates
+/// live in one place no caller can bypass.
 public struct TrackpadTwoFingerTrack: Sendable {
     private struct Pair {
         let ids: Set<UInt8>
@@ -72,7 +88,7 @@ public struct TrackpadTwoFingerTrack: Sendable {
     public private(set) var pairing: Set<UInt8>?
     /// Angle of the current pair in the last accepted tick.
     public private(set) var angle: Double?
-    /// Dominant axis of this contact, once the travel ratio is decisive.
+    /// Dominant axis over the recent window, or `nil` when it is not decisive.
     public private(set) var axis: TrackpadTwoFingerAxis?
     /// Total rotation reported since the pair was first seen.
     public private(set) var accumulatedRotation: Double = 0
@@ -92,19 +108,51 @@ public struct TrackpadTwoFingerTrack: Sendable {
     private var pair: Pair?
     private var pendingRotation: Double = 0
     private var previousCentroid: InputPoint?
-    private var horizontalTravel: Double = 0
-    private var verticalTravel: Double = 0
+    /// Recent per-frame centroid deltas, oldest first, capped at
+    /// `axisWindowFrames`. Replacing the whole-contact total is what stops the
+    /// axis from latching on the first direction of a contact.
+    private var recentDeltas: [InputPoint] = []
+
+    /// Number of recent frames the axis decision looks at.
+    ///
+    /// A whole-contact total would stay stuck on the first direction: a
+    /// horizontal stroke followed by a vertical one kept reporting the
+    /// horizontal axis and swallowed the vertical scroll as `(0, 0)`. A short
+    /// window forgets the old direction, and a reversal cancels the sums so the
+    /// axis goes back to "ambiguous" instead of latching.
+    public let axisWindowFrames: Int
+    /// Largest rotation a single frame may contribute.
+    ///
+    /// `continuationDepth` caps the carried chain at one, so a stalled `scanTime`
+    /// split into three or more pieces makes the third piece look like a new
+    /// contact; the reviewer measured 0.291 rad (~17°) of fake rotation across
+    /// such a contact. A frame-to-frame step that large is not a rotation, it is
+    /// a discontinuity, so it rebases instead of being reported.
+    public let maximumRotationPerTick: Double
 
     public init(
         axisLockRatio: Double = 4,
-        rotationDeadZone: Double = TrackpadTwoFingerTrack.defaultRotationDeadZone
+        rotationDeadZone: Double = TrackpadTwoFingerTrack.defaultRotationDeadZone,
+        axisWindowFrames: Int = TrackpadTwoFingerTrack.defaultAxisWindowFrames,
+        maximumRotationPerTick: Double = TrackpadTwoFingerTrack.defaultMaximumRotationPerTick
     ) {
         self.axisLockRatio = axisLockRatio
         self.rotationDeadZone = rotationDeadZone
+        self.axisWindowFrames = max(1, axisWindowFrames)
+        self.maximumRotationPerTick = maximumRotationPerTick
     }
 
     /// 2°, the lowest value Apple's trackpad behaviour is observed to use.
     public static let defaultRotationDeadZone: Double = 2 * .pi / 180
+
+    /// Six frames is roughly 0.1–0.2 s of a slow two-finger stroke: long enough
+    /// to decide an axis, short enough to follow a deliberate change of
+    /// direction inside one contact.
+    public static let defaultAxisWindowFrames = 6
+
+    /// ≈2.9° per frame. Anything beyond that is a frame splitting artefact, not
+    /// a physical rotation at the pad's report rate.
+    public static let defaultMaximumRotationPerTick: Double = 2.9 * .pi / 180
 
     /// The report-level gate: exactly two distinct contacts were down in this
     /// frame. Three or more fingers are a different gesture entirely.
@@ -113,8 +161,13 @@ public struct TrackpadTwoFingerTrack: Sendable {
     }
 
     public mutating func reset() {
-        let settings = (axisLockRatio, rotationDeadZone)
-        self = Self(axisLockRatio: settings.0, rotationDeadZone: settings.1)
+        let settings = (axisLockRatio, rotationDeadZone, axisWindowFrames, maximumRotationPerTick)
+        self = Self(
+            axisLockRatio: settings.0,
+            rotationDeadZone: settings.1,
+            axisWindowFrames: settings.2,
+            maximumRotationPerTick: settings.3
+        )
     }
 
     /// Feeds one closed tick. Rejected ticks return nothing and leave the
@@ -165,8 +218,10 @@ public struct TrackpadTwoFingerTrack: Sendable {
                 rotationActive = true
                 signals.append(.rotateBegan)
             }
-            if continuesSamePair, let previousAngle = pair?.angle {
-                let step = Self.normalized(tickAngle - previousAngle)
+            let step: Double? = continuesSamePair
+                ? pair.map { Self.normalized(tickAngle - $0.angle) }
+                : nil
+            if let step, abs(step) <= maximumRotationPerTick {
                 pendingRotation += step
                 // Accumulate until the dead zone is cleared: one-count jitter
                 // (~0.005 rad) must never reach a target app.
@@ -175,6 +230,10 @@ public struct TrackpadTwoFingerTrack: Sendable {
                     signals.append(.rotateChanged(delta: pendingRotation))
                     pendingRotation = 0
                 }
+            } else {
+                // A step larger than `maximumRotationPerTick` is a frame split,
+                // not a rotation: drop it and rebase on this frame's angle.
+                pendingRotation = 0
             }
         } else {
             pendingRotation = 0
@@ -186,11 +245,16 @@ public struct TrackpadTwoFingerTrack: Sendable {
 
         if let centroid = tick.centroid {
             if let previous = previousCentroid {
-                horizontalTravel += abs(centroid.x - previous.x)
-                verticalTravel += abs(centroid.y - previous.y)
-                if options.axisLockEnabled, let locked = lockedAxis(), locked != axis {
-                    axis = locked
-                    signals.append(.axisLock(locked))
+                recentDeltas.append(centroid - previous)
+                if recentDeltas.count > axisWindowFrames {
+                    recentDeltas.removeFirst(recentDeltas.count - axisWindowFrames)
+                }
+                if options.axisLockEnabled {
+                    let locked = lockedAxis()
+                    if locked != axis {
+                        axis = locked
+                        if let locked { signals.append(.axisLock(locked)) }
+                    }
                 }
             }
             previousCentroid = centroid
@@ -212,16 +276,29 @@ public struct TrackpadTwoFingerTrack: Sendable {
         angle = nil
         axis = nil
         pendingRotation = 0
-        horizontalTravel = 0
-        verticalTravel = 0
+        recentDeltas.removeAll()
         previousCentroid = nil
         return signals
     }
 
-    private mutating func lockedAxis() -> TrackpadTwoFingerAxis? {
-        guard horizontalTravel > 0 || verticalTravel > 0 else { return nil }
-        if horizontalTravel > verticalTravel * axisLockRatio { return .horizontal }
-        if verticalTravel > horizontalTravel * axisLockRatio { return .vertical }
+    /// Dominant axis over the **recent window**, or `nil` when it is not decisive.
+    ///
+    /// Recomputing per frame (instead of accumulating for the whole contact) is
+    /// what keeps a deliberate change of direction working: the old direction
+    /// rolls out of the window, the sums flip, and the axis follows. A reversal
+    /// inside the window cancels the totals, so the axis goes back to ambiguous
+    /// and the recognizer passes the full delta through instead of emitting
+    /// `(0, 0)`.
+    private func lockedAxis() -> TrackpadTwoFingerAxis? {
+        var horizontal = 0.0
+        var vertical = 0.0
+        for delta in recentDeltas {
+            horizontal += abs(delta.x)
+            vertical += abs(delta.y)
+        }
+        guard horizontal > 0 || vertical > 0 else { return nil }
+        if horizontal > vertical * axisLockRatio { return .horizontal }
+        if vertical > horizontal * axisLockRatio { return .vertical }
         return nil
     }
 

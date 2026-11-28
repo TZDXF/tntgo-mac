@@ -259,10 +259,10 @@ final class EventPoster {
         case .magnify(let value, let phase):
             if gesturesEnabled { postMagnify(value: value, phase: phase, location: cursorLocation()) }
         case .rotate(let radians, let phase):
-            // Rotation ships off: the caller only enables it once the private
-            // Quartz field has been verified on this macOS. The ended phase is
-            // posted even though its value is 0 — a target app that never sees
-            // `ended` stays in "rotating" state.
+            // Rotation ships off: field 115 round-trips as 0.0 here, so it is
+            // most likely inert on real hardware. The ended phase is posted even
+            // though its value is 0 — a target app that never sees `ended` stays
+            // in "rotating" state.
             if actionGate.allows(.rotate(radians, phase)) {
                 postRotate(radians: radians, phase: phase, location: cursorLocation())
             }
@@ -754,16 +754,22 @@ final class EventPoster {
         event.post(tap: .cghidEventTap)
     }
 
-    /// Rotation uses its own private-field block, separate from `postMagnify`, so
-    /// a wrong field id can be disabled without touching pinch.
     /// Rotation keeps its own private-field block, separate from `postMagnify`,
-    /// so a wrong field id can be disabled without touching pinch.
+    /// so it cannot affect pinch or scrolling.
+    ///
+    /// This is **not** a graceful-failure path. Field 115 round-trips as `0.0`
+    /// on this macOS (checked with `setDoubleValueField`/`getDoubleValueField`),
+    /// so rotation most likely does nothing on real hardware. That is why it
+    /// ships switched off (`TrackpadActionGate`) and is not advertised as a
+    /// working capability. `CGEventField(rawValue:)` returns a value for every
+    /// input here (probed with 0 and 9999), so there is deliberately no
+    /// `guard let` pretending the field ids could be rejected.
     private func postRotate(radians: Double, phase: GesturePhase, location: InputPoint) {
-        guard let event = CGEvent(source: nil),
-              let typeField = CGEventField(rawValue: 55),
-              let subtypeField = CGEventField(rawValue: 110),
-              let rotationField = CGEventField(rawValue: 115),
-              let phaseField = CGEventField(rawValue: 132) else { return }
+        guard let event = CGEvent(source: nil) else { return }
+        let typeField = CGEventField(rawValue: 55)!
+        let subtypeField = CGEventField(rawValue: 110)!
+        let rotationField = CGEventField(rawValue: 115)!
+        let phaseField = CGEventField(rawValue: 132)!
         let phaseValue: Int64
         switch phase {
         case .began: phaseValue = 1

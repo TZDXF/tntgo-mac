@@ -182,8 +182,8 @@ BlackHole 源码按 GPL v3 提供，完整许可证随源码和驱动分发。�
 | 双击后按住并移动 | 左键拖拽，抬起后释放；第二次轻点直接抬起仍为双击 |
 | 双指轻点 | 右键 |
 | 双指滚动 / 捏合 | 惯性滚动 / 缩放（捏合以两指间距为准） |
-| 双指旋转（默认关） | 预览/照片旋转；合成字段尚未本机验证，带 2° 死区与 began/changed/ended 三态 |
-| 滚动轴向锁定（默认关） | 明显单方向的滑动只生效该轴 |
+| 双指旋转（默认关，**很可能无效**） | 预览/照片旋转；`CGEventField 115` 在本机 round-trip 读回 0.0，真机上大概率不生效，见下 |
+| 滚动轴向锁定（默认关） | 最近几帧明显单方向的滑动只生效该轴 |
 | 双指或右下角物理按压 | 右键 |
 | 三指上滑 / 下滑 | 调度中心 / 显示桌面 |
 | 三指左右滑 / 轻点 | 切换应用 / Spotlight |
@@ -646,25 +646,45 @@ open -n "dist/TNT Go Probe.app" --args \
 `TrackpadTick.isContinuationOf(_:)`）、以及配对连续性（相邻帧两指 id 集合变化就结束旋转
 会话并重置基准，避免 id 复用换手指造成假旋转）。
 
-两项功能默认全关（`TrackpadTwoFingerOptions.disabled`）：旋转（合成用的私有 Quartz 字段
-仍未在本机验证）、滚动轴向锁定。设置页“触控板手势”里可分别开启；全关时
-`TrackpadGestureEngine` 的输出与改动前逐条相同（有单元测试钉住，另有一份 39 行构造流与
-改动前的二进制差分逐字节一致）。
+两项功能默认全关（`TrackpadTwoFingerOptions.disabled`）：旋转、滚动轴向锁定。设置页
+“触控板手势”里可分别开启；全关时 `TrackpadGestureEngine` 的输出与改动前逐条相同（有
+单元测试钉住，另有一份 39 行构造流与改动前的二进制差分逐字节一致）。
 
 旋转是**三态**动作（`.rotateBegan` / `.rotateChanged` / `.rotateEnded`，对应
 `phaseField` 1/2/4）：结束相位即使数值为 0 也必须投递，否则目标 App 会一直停在"旋转中"。
 角度带 **2° 死区**（`TrackpadTwoFingerTrack.defaultRotationDeadZone`，可注入），并且小步
-累积到死区之外才发事件，所以静止时 ±1 count 的抖动不会产生任何旋转。
+累积到死区之外才发事件，所以静止时 ±1 count 的抖动不会产生任何旋转。单帧转角另有
+**≈2.9° 上限**（`defaultMaximumRotationPerTick`，可注入）：`scanTime` 停滞时一次接触会被
+拆成多段，链长封顶后第 3 段起看起来像新接触，实测能算出 0.291 rad（≈17°）假旋转，超上限
+的帧一律丢弃并重置基准。
 
-投递开关（`gesturesEnabled` × `rotationEnabled`）抽成了 `TNTCore` 里的
-`TrackpadActionGate`，因为 `EventPoster` 属 `TNTGo` target、没有测试靶；这样删掉任一
-门控都会有用例变红。
+**旋转不作为可用能力宣称。** 它合成的是私有字段 `CGEventField(rawValue: 115)`，本机
+`setDoubleValueField` 后 `getDoubleValueField` 读回 `0.0`（55/110/113/132 同样读回 0.0，
+属正常，但 113 捏合是实测可用的），且 `CGEventField(rawValue:)` 对任何输入都不返回
+`nil`（0 与 9999 都能构造），所以"字段无效时优雅失败"这种说法不成立——真机大概率是完全
+不生效，而不是降级。因此旋转默认关、不写进功能宣称，真机表现等用户手动打开开关后观察。
+它与捏合用各自独立的字段块，**互不影响**捏合与滚动，这是它能保持默认关的唯一理由。
+
+轴锁看的是**最近 `axisWindowFrames`（默认 6）帧**的质心位移，不是整个接触的累计。整段
+累计会粘在第一个方向上：先横滑再竖滑时轴一直是水平，竖段全被滤成 `(0, 0)`，必须抬手重来
+（`AXIS3 lock=ON` 实测后 5 帧竖向滚动全丢、OFF 时正常）。改成滑窗后旧方向滚出窗口即可跟随；
+窗口内出现反向还会把累计抵消回"未定"，解锁而不是继续粘着。
 
 S2 的验收口径固定为三条：① 帧必须 `isComplete` 且**报文级**触点数等于手势所需触点数；
 ② 旋转基准要求相邻帧两指 id 集合完全一致，否则结束会话（`rotateEnded`）；
 ③ **同一次物理接触只触发一次**——`Limits` 拆帧产生的两个 tick 共享同一个 `scanTime`
 且时间上连续，第二个半帧即使 `isComplete` 也不再触发。这三条由
 `TrackpadTwoFingerTrack` 内部实现并有单元测试覆盖，调用方无法绕过。
+
+几何只能从 `TrackpadTwoFingerTrack.consume(tick:options:timestamp:)` 出。**不要直接读**
+`engine.lastCompletedTick`、`TrackpadTick.firstTwoContactAngle` / `span` / `centroid` 或
+`TrackpadTwoFingerTrack.angle`：那些是原始测量，绕过它们就跳过了上面全部 gate
+（残帧、三指帧、拆帧重复、单帧转角上限）。当前 `EventPoster` / `AppModel` 没有这样读，
+但 public API 上做得到，所以这条写成约定。
+
+其中 `contactCount == 2` 那一层是**冗余保护**：`firstTwoContactAngle` 本身只对恰好 2 触点
+返回非 `nil`。它保留是为了让拒绝理由明确、并在几何 getter 将来变形时不把三指帧放进
+旋转/轴锁记账里，而不是"被测试钉住的门"。
 
 ## 代码结构
 
