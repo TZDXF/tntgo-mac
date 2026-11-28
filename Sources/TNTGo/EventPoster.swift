@@ -12,10 +12,15 @@ final class EventPoster {
     var touchReverseScroll = false
     var tapToClick = true
     var gesturesEnabled = true
-    /// Two-finger rotation / Smart Zoom, both off until the pad geometry and the
-    /// rotation field are verified on hardware.
+    /// Two-finger rotation, off until the pad geometry and the rotation field
+    /// are verified on hardware.
     var rotationEnabled = false
-    var smartZoomEnabled = false
+
+    /// The two-finger posting switchboard. Kept in `TNTCore` so its gates are
+    /// unit-tested; `EventPoster` never decides on its own.
+    private var actionGate: TrackpadActionGate {
+        TrackpadActionGate(gesturesEnabled: gesturesEnabled, rotationEnabled: rotationEnabled)
+    }
     var keyboardDictationHoldToTalk = false
     var displayBounds: () -> CGRect = { CGRect.null }
 
@@ -253,17 +258,17 @@ final class EventPoster {
             )
         case .magnify(let value, let phase):
             if gesturesEnabled { postMagnify(value: value, phase: phase, location: cursorLocation()) }
-        case .rotate(let radians):
+        case .rotate(let radians, let phase):
             // Rotation ships off: the caller only enables it once the private
-            // Quartz field has been verified on this macOS.
-            if gesturesEnabled, rotationEnabled, radians != 0 {
-                postRotate(radians: radians, location: cursorLocation())
+            // Quartz field has been verified on this macOS. The ended phase is
+            // posted even though its value is 0 — a target app that never sees
+            // `ended` stays in "rotating" state.
+            if actionGate.allows(.rotate(radians, phase)) {
+                postRotate(radians: radians, phase: phase, location: cursorLocation())
             }
         case .scrollAxisLock:
             // The axis is already enforced in the recognizer; nothing to post.
             break
-        case .smartZoom:
-            if gesturesEnabled, smartZoomEnabled { postHotkey(49, modifiers: [.control]) }
         case .system(let action):
             if gesturesEnabled { postSystemAction(action) }
         }
@@ -751,17 +756,25 @@ final class EventPoster {
 
     /// Rotation uses its own private-field block, separate from `postMagnify`, so
     /// a wrong field id can be disabled without touching pinch.
-    private func postRotate(radians: Double, location: InputPoint) {
+    /// Rotation keeps its own private-field block, separate from `postMagnify`,
+    /// so a wrong field id can be disabled without touching pinch.
+    private func postRotate(radians: Double, phase: GesturePhase, location: InputPoint) {
         guard let event = CGEvent(source: nil),
               let typeField = CGEventField(rawValue: 55),
               let subtypeField = CGEventField(rawValue: 110),
               let rotationField = CGEventField(rawValue: 115),
               let phaseField = CGEventField(rawValue: 132) else { return }
+        let phaseValue: Int64
+        switch phase {
+        case .began: phaseValue = 1
+        case .changed: phaseValue = 2
+        case .ended: phaseValue = 4
+        }
         event.location = CGPoint(x: location.x, y: location.y)
         event.setIntegerValueField(typeField, value: 29)
         event.setIntegerValueField(subtypeField, value: 8)
         event.setDoubleValueField(rotationField, value: radians)
-        event.setIntegerValueField(phaseField, value: 2)
+        event.setIntegerValueField(phaseField, value: phaseValue)
         event.post(tap: .cghidEventTap)
     }
 

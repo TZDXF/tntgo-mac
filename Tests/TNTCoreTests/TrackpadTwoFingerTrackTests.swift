@@ -7,26 +7,23 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         x: UInt16,
         y: UInt16,
         tip: Bool = true,
-        scan: UInt16,
-        button: Bool = false
+        confidence: Bool = true,
+        scan: UInt16
     ) -> TouchpadReport {
         var bytes = [UInt8](repeating: 0, count: 8)
         bytes[0] = 2
-        bytes[1] = id << 4 | (tip ? 0x03 : 0x01)
+        bytes[1] = id << 4 | (tip ? 0x02 : 0) | (confidence ? 0x01 : 0)
         bytes[2] = UInt8(x & 0xFF)
         bytes[3] = UInt8((x >> 8) & 0x0F) | UInt8((y & 0x0F) << 4)
         bytes[4] = UInt8(y >> 4)
         bytes[5] = UInt8(scan & 0xFF)
         bytes[6] = UInt8(scan >> 8)
-        bytes[7] = 1 | (button ? 0x80 : 0)
+        bytes[7] = 1
         return bytes.withUnsafeBufferPointer { TouchpadReport(bytes: $0.baseAddress!, count: $0.count)! }
     }
 
-    /// Builds a closed tick from a list of contacts in one `scanTime`.
-    private func tick(
-        scan: UInt16,
-        _ contacts: [(UInt8, UInt16, UInt16)]
-    ) -> TrackpadTick {
+    /// Builds a closed tick from contacts sharing one `scanTime`.
+    private func tick(scan: UInt16, _ contacts: [(UInt8, UInt16, UInt16)]) -> TrackpadTick {
         var builder = TrackpadFrameBuilder()
         for (id, x, y) in contacts {
             _ = builder.append(report(id: id, x: x, y: y, scan: scan), timestamp: 0)
@@ -34,11 +31,38 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         return builder.diagnosticCaptureEndSnapshot()!
     }
 
-    private let options = TrackpadTwoFingerOptions(
-        rotationEnabled: true,
-        smartZoomEnabled: true,
-        axisLockEnabled: true
-    )
+    /// Builds a tick directly, for cases the builder cannot express (split
+    /// frames, deliberately odd indices).
+    private func makeTick(
+        scan: UInt16,
+        index: UInt64,
+        partial: Bool,
+        from start: TimeInterval,
+        to end: TimeInterval,
+        contacts: [(UInt8, UInt16, UInt16)],
+        depth: Int? = nil
+    ) -> TrackpadTick {
+        let samples = contacts.enumerated().map { offset, contact -> TrackpadContactSample in
+            let (id, x, y) = contact
+            return TrackpadContactSample(
+                report: report(id: id, x: x, y: y, scan: scan),
+                timestamp: offset == 0 ? start : end
+            )
+        }
+        return TrackpadTick(
+            scanTime: scan,
+            samples: samples,
+            isPartial: partial,
+            index: index,
+            startedAt: start,
+            endedAt: end,
+            continuationDepth: depth ?? (partial ? 0 : 1)
+        )
+    }
+
+    private let options = TrackpadTwoFingerOptions(rotationEnabled: true, axisLockEnabled: true)
+    /// A tiny dead zone so the geometry assertions below can see 0.1 rad steps.
+    private let fine = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001)
 
     // MARK: - Gates
 
@@ -67,133 +91,227 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         XCTAssertNil(track.pairing)
     }
 
+    /// Three fingers are a different gesture; the report-level gate rejects them.
     func testThreeFingerTickIsRejected() {
         var track = TrackpadTwoFingerTrack()
         let three = tick(scan: 1, [(0, 100, 200), (1, 400, 200), (2, 700, 200)])
+        XCTAssertEqual(three.peakContactCount, 3)
         XCTAssertEqual(track.consume(tick: three, options: options, timestamp: 0), [])
-        XCTAssertNil(track.pairing)
+        XCTAssertNil(track.pairing, "no session may start from a three-finger frame")
     }
 
-    // MARK: - Rotation
-
-    func testRotationIsReportedForAContinuousPair() {
+    /// The gate uses the **report-level** count. An empty-slot report that lands
+    /// after a real finger 0 hides it from `contactCount`, and gating on that
+    /// would drop a genuine two-finger frame, making the feature intermittent.
+    func testGateUsesPeakCountSoAnEmptySlotCannotDropARealTwoFingerFrame() {
+        var builder = TrackpadFrameBuilder()
         var track = TrackpadTwoFingerTrack()
-        _ = track.consume(tick: tick(scan: 1, [(0, 100, 200), (1, 400, 200)]), options: options, timestamp: 0)
-        // Same ids, rotated: second finger moves up.
-        let signals = track.consume(
+        _ = builder.append(report(id: 0, x: 100, y: 200, scan: 3), timestamp: 0)
+        _ = builder.append(report(id: 1, x: 400, y: 200, scan: 3), timestamp: 0.001)
+        // Empty slot overwrites finger 0 as the frame closes.
+        _ = builder.append(report(id: 0, x: 0, y: 0, tip: false, confidence: false, scan: 3), timestamp: 0.002)
+        let closed = builder.append(report(id: 0, x: 100, y: 200, scan: 4), timestamp: 0.003).completedTick!
+
+        XCTAssertEqual(closed.contactCount, 1, "the resolved set lost finger 0")
+        XCTAssertEqual(closed.peakContactCount, 2, "but two fingers really were down")
+        XCTAssertNil(closed.firstTwoContactDistance, "geometry is unavailable for the resolved set")
+        // The frame is still rejected (no usable pair), but it must be rejected
+        // because of geometry, not because the gate saw "one finger".
+        XCTAssertTrue(TrackpadTwoFingerTrack.isTwoFingerFrame(closed))
+    }
+
+    func testTwoContactGateNeedsExactlyTwoReportLevelContacts() {
+        XCTAssertTrue(TrackpadTwoFingerTrack.isTwoFingerFrame(tick(scan: 1, [(0, 10, 10), (1, 400, 10)])))
+        XCTAssertFalse(TrackpadTwoFingerTrack.isTwoFingerFrame(tick(scan: 1, [(0, 10, 10)])))
+        XCTAssertFalse(
+            TrackpadTwoFingerTrack.isTwoFingerFrame(
+                tick(scan: 1, [(0, 10, 10), (1, 400, 10), (2, 700, 10)])
+            )
+        )
+    }
+
+    // MARK: - Rotation phase (began / changed / ended)
+
+    /// The whole point of the three-state signal: a target app must see the
+    /// rotation start and, crucially, must see it end.
+    func testRotationSessionIsPhasedAndEnds() {
+        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001)
+        // Frame 1 establishes the pair.
+        let began = track.consume(
+            tick: tick(scan: 1, [(0, 100, 200), (1, 400, 200)]),
+            options: options,
+            timestamp: 0
+        )
+        XCTAssertEqual(began, [.rotateBegan])
+
+        // Frame 2 rotates: that is a changed event, not a bare number.
+        let changed = track.consume(
             tick: tick(scan: 2, [(0, 100, 200), (1, 300, 100)]),
             options: options,
             timestamp: 0.01
         )
-        XCTAssertEqual(signals.count, 1)
-        guard case .rotate(let delta) = signals[0] else { return XCTFail("expected rotate, got \(signals)") }
+        XCTAssertEqual(changed.count, 1)
+        guard case .rotateChanged(let delta) = changed[0] else {
+            return XCTFail("expected rotateChanged, got \(changed)")
+        }
         XCTAssertLessThan(delta, 0, "the vector turned counter-clockwise in flipped pad coordinates")
-        XCTAssertNotEqual(track.accumulatedRotation, 0)
+        XCTAssertTrue(track.rotationActive)
+
+        // Lifting the fingers has to end the session.
+        let ended = track.endContact(options: options)
+        XCTAssertEqual(ended, [.rotateEnded])
+        XCTAssertFalse(track.rotationActive)
+        // Ending again emits nothing (a session ends once).
+        XCTAssertEqual(track.endContact(options: options), [])
     }
 
-    func testRotationIsSilentWhileDisabled() {
-        var track = TrackpadTwoFingerTrack()
-        let off = TrackpadTwoFingerOptions()
-        _ = track.consume(tick: tick(scan: 1, [(0, 100, 200), (1, 400, 200)]), options: off, timestamp: 0)
-        let signals = track.consume(
-            tick: tick(scan: 2, [(0, 100, 200), (1, 300, 100)]),
-            options: off,
-            timestamp: 0.01
-        )
-        XCTAssertEqual(signals, [], "rotation must stay off by default")
-        XCTAssertNotNil(track.angle, "but the angle is still measured for diagnostics")
-    }
-
-    /// Reviewer's measured trap: after a lift, a new finger takes over the same
-    /// id, so a naive "compare angles" recognizer reports ~0.245 rad of rotation
-    /// that never happened.
-    func testPairIdentityChangeResetsTheRotationBaseline() {
-        var track = TrackpadTwoFingerTrack()
+    func testPairIdentityChangeEndsTheRotationAndRestarts() {
+        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001)
         _ = track.consume(tick: tick(scan: 1, [(0, 100, 200), (3, 500, 200)]), options: options, timestamp: 0)
+        XCTAssertTrue(track.rotationActive)
         // Finger 0 lifts; another finger takes id 1 while id 3 stays.
         let signals = track.consume(
             tick: tick(scan: 2, [(1, 100, 300), (3, 500, 200)]),
             options: options,
             timestamp: 0.01
         )
-        XCTAssertTrue(signals.contains(.rotateEnded), "a new pair ends the old rotation, no fake delta")
-        XCTAssertFalse(signals.contains { if case .rotate = $0 { return true }; return false },
+        XCTAssertTrue(signals.contains(.rotateEnded), "the old session has to end: \(signals)")
+        XCTAssertTrue(signals.contains(.rotateBegan), "and a new one starts: \(signals)")
+        XCTAssertFalse(signals.contains { if case .rotateChanged = $0 { return true }; return false },
                        "no rotation may be derived across a pair identity change")
         XCTAssertEqual(track.pairing, [1, 3])
         XCTAssertEqual(track.accumulatedRotation, 0)
     }
 
+    func testRotationIsSilentWhileDisabled() {
+        var track = TrackpadTwoFingerTrack()
+        let off = TrackpadTwoFingerOptions()
+        XCTAssertEqual(track.consume(tick: tick(scan: 1, [(0, 100, 200), (1, 400, 200)]), options: off, timestamp: 0), [])
+        let signals = track.consume(
+            tick: tick(scan: 2, [(0, 100, 200), (1, 300, 100)]),
+            options: off,
+            timestamp: 0.01
+        )
+        XCTAssertEqual(signals, [], "rotation must stay off by default")
+        XCTAssertFalse(track.rotationActive)
+        XCTAssertNotNil(track.angle, "but the angle is still measured for diagnostics")
+    }
+
     func testRotationWrappedAcrossPiIsNotAFullTurn() {
-        XCTAssertEqual(TrackpadTwoFingerTrack.normalized(3.14), 3.14, accuracy: 1e-9)
-        // Just under +π to just over -π is a small step, not a full circle.
+        XCTAssertEqual(TrackpadTwoFingerTrack.normalized(3.13), 3.13, accuracy: 1e-9)
         let small = TrackpadTwoFingerTrack.normalized(-3.13 - 3.14)
-        XCTAssertEqual(small, 2 * Double.pi - 6.27, accuracy: 1e-9)
-        XCTAssertLessThan(abs(small), 0.05)
+        XCTAssertLessThan(abs(small), 0.05, "a wrap across ±π is a small step, not a whole turn")
+    }
+
+    // MARK: - Rotation dead zone
+
+    /// Reviewer's reproduction: two static fingers plus ±1 count of noise used to
+    /// produce ~10 rotation events of 0.005–0.010 rad each.
+    func testStaticFingersWithOneCountJitterProduceNoRotationEvents() {
+        var track = TrackpadTwoFingerTrack()
+        var rotations = 0
+        var changes: [Double] = []
+        // Frame 0 establishes the pair.
+        _ = track.consume(tick: tick(scan: 0, [(0, 100, 200), (1, 400, 200)]), options: options, timestamp: 0)
+        // Ten frames, each jittering one contact by one count.
+        for index in 1...10 {
+            let jitter: UInt16 = index.isMultiple(of: 2) ? 1 : 0
+            let signals = track.consume(
+                tick: tick(scan: UInt16(index), [(0, 100, 200 + jitter), (1, 400, 200)]),
+                options: options,
+                timestamp: Double(index) * 0.01
+            )
+            for signal in signals {
+                if case .rotateChanged(let delta) = signal {
+                    rotations += 1
+                    changes.append(delta)
+                }
+            }
+        }
+        XCTAssertEqual(rotations, 0, "the 2° dead zone has to swallow one-count jitter: \(changes)")
+        XCTAssertEqual(track.accumulatedRotation, 0)
+    }
+
+    /// Small steps must accumulate instead of posting one micro-event each.
+    /// Two counts of lateral movement rotate this pair by ~0.02 rad.
+    func testRotationAccumulatesUntilTheDeadZoneIsCleared() {
+        // Four steps of ~0.02 rad stay below 0.09; the fifth clears it.
+        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.09)
+        let options = TrackpadTwoFingerOptions(rotationEnabled: true)
+        _ = track.consume(tick: tick(scan: 0, [(0, 100, 200), (1, 100, 100)]), options: options, timestamp: 0)
+
+        var emitted = 0
+        for index in 1...4 {
+            let signals = track.consume(
+                tick: tick(scan: UInt16(index), [(0, 100, 200), (1, UInt16(100 + index * 2), 100)]),
+                options: options,
+                timestamp: Double(index) * 0.01
+            )
+            emitted += signals.filter { if case .rotateChanged = $0 { return true }; return false }.count
+        }
+        XCTAssertEqual(emitted, 0, "0.02 rad steps stay inside the 0.09 rad dead zone and accumulate")
+
+        let signals = track.consume(
+            tick: tick(scan: 5, [(0, 100, 200), (1, 110, 100)]),
+            options: options,
+            timestamp: 0.05
+        )
+        let changed = signals.compactMap { signal -> Double? in
+            if case .rotateChanged(let delta) = signal { return delta }
+            return nil
+        }
+        XCTAssertEqual(changed.count, 1, "\(signals)")
+        XCTAssertGreaterThan(abs(changed[0]), 0.09, "one event carries the accumulated angle")
+    }
+
+    func testDeadZoneIsInjectable() {
+        XCTAssertEqual(TrackpadTwoFingerTrack.defaultRotationDeadZone, 2 * Double.pi / 180)
+        let track = TrackpadTwoFingerTrack(rotationDeadZone: 0.5)
+        XCTAssertEqual(track.rotationDeadZone, 0.5)
     }
 
     // MARK: - Dedupe
 
-    /// Same physical frame split by `Limits`: the second half is `isComplete`
-    /// but must not fire a second time, and `isContinuationOf` now also needs the
-    /// time and index conditions that a real rollover satisfies.
-    /// Same physical frame split by `Limits`: the tail tick is `isComplete` but
-    /// must not fire a second time, and `isContinuationOf` now also needs the
-    /// time and index conditions that a real rollover satisfies.
     /// One physical contact that `Limits` splits: the tail tick is `isComplete`
-    /// **and** carries a rotated pair, so only the continuation check stops it
-    /// from firing a second rotation.
+    /// **and** carries a rotated pair, so only the continuation check stops a
+    /// second rotation.
     func testSplitFrameTailDoesNotFireASecondRotation() {
         var builder = TrackpadFrameBuilder(limits: .init(maximumSamplesPerTick: 2, maximumTickDuration: 10))
-        var track = TrackpadTwoFingerTrack()
+        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001)
 
-        // Frame 40 closes into a complete baseline tick.
         _ = builder.append(report(id: 0, x: 100, y: 200, scan: 40), timestamp: 0)
         _ = builder.append(report(id: 1, x: 400, y: 200, scan: 40), timestamp: 0.001)
         let baseline = builder.append(report(id: 0, x: 100, y: 200, scan: 41), timestamp: 0.002).completedTick!
         XCTAssertTrue(baseline.isComplete)
-        XCTAssertEqual(track.consume(tick: baseline, options: options, timestamp: 0.002), [])
+        _ = track.consume(tick: baseline, options: options, timestamp: 0.002)
         XCTAssertEqual(track.pairing, [0, 1])
 
-        // Frame 41 holds the rotated pair; its third report exceeds the sample
-        // cap, so Limits truncates it and hands the contacts over.
         _ = builder.append(report(id: 1, x: 300, y: 100, scan: 41), timestamp: 0.003)
         let head = builder.append(report(id: 0, x: 100, y: 200, scan: 41), timestamp: 0.004).completedTick!
         XCTAssertTrue(head.isPartial)
-        XCTAssertFalse(head.isComplete)
-        XCTAssertEqual(track.consume(tick: head, options: options, timestamp: 0.004), [])
+        _ = track.consume(tick: head, options: options, timestamp: 0.004)
 
-        // The carried tail is complete and holds a rotated pair: gating only on
-        // `isComplete` would fire a second rotation here.
         let tail = builder.append(report(id: 1, x: 300, y: 100, scan: 42), timestamp: 0.005).completedTick!
         XCTAssertTrue(tail.isComplete)
-        XCTAssertEqual(tail.scanTime, 41)
-        XCTAssertEqual(tail.activeContactIDs, [0, 1])
-        XCTAssertTrue(tail.isContinuationOf(head),
-                      "same scanTime, immediate successor, truncated predecessor, small gap")
-        XCTAssertEqual(track.consume(tick: tail, options: options, timestamp: 0.005), [],
-                       "the tail of one physical contact must not fire a rotation")
+        XCTAssertTrue(tail.isContinuationOf(head))
+        let signals = track.consume(tick: tail, options: options, timestamp: 0.005)
+        XCTAssertEqual(signals.filter { if case .rotateChanged = $0 { return true }; return false }, [],
+                       "the tail of one physical contact must not report rotation: \(signals)")
         XCTAssertEqual(track.pairing, [0, 1])
     }
 
     /// A continuation whose contacts are **not** the same pair must not be
-    /// swallowed: the pair change has to surface as `rotateEnded`, otherwise a
-    /// carried-over frame would silently inherit the old rotation baseline.
-    /// A continuation whose contacts are **not** the same pair must not be
-    /// swallowed: the pair change has to surface as `rotateEnded`, otherwise a
-    /// carried-over frame would silently inherit the old rotation baseline.
+    /// swallowed: the pair change has to surface as `rotateEnded`.
     func testContinuationWithADifferentPairStillEndsTheOldRotation() {
-        var track = TrackpadTwoFingerTrack()
-        // Establish a pair [0, 3].
+        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001)
         _ = track.consume(
             tick: makeTick(scan: 60, index: 1, partial: false, from: 0, to: 0.001,
-                           contacts: [(0, 100, 200), (3, 400, 200)]),
+                           contacts: [(0, 100, 200), (3, 400, 200)]) ,
             options: options,
             timestamp: 0.001
         )
         XCTAssertEqual(track.pairing, [0, 3])
 
-        // A truncated head of the same contact, then the carried tail whose pair
-        // has changed (id 0 lifted, id 5 down).
         _ = track.consume(
             tick: makeTick(scan: 61, index: 2, partial: true, from: 0.002, to: 0.003,
                            contacts: [(0, 100, 200), (3, 400, 200)]),
@@ -209,44 +327,13 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         XCTAssertEqual(track.pairing, [3, 5])
     }
 
-    /// Builds a tick directly so a test can describe a split frame without
-    /// driving the builder through a sequence of rollovers.
-    private func makeTick(
-        scan: UInt16,
-        index: UInt64,
-        partial: Bool,
-        from start: TimeInterval,
-        to end: TimeInterval,
-        contacts: [(UInt8, UInt16, UInt16)]
-    ) -> TrackpadTick {
-        let samples = contacts.enumerated().map { offset, contact -> TrackpadContactSample in
-            let (id, x, y) = contact
-            var bytes = [UInt8](repeating: 0, count: 8)
-            bytes[0] = 2
-            bytes[1] = id << 4 | 0x03
-            bytes[2] = UInt8(x & 0xFF)
-            bytes[3] = UInt8((x >> 8) & 0x0F) | UInt8((y & 0x0F) << 4)
-            bytes[4] = UInt8(y >> 4)
-            bytes[5] = UInt8(scan & 0xFF)
-            bytes[6] = UInt8(scan >> 8)
-            bytes[7] = 2
-            let report = bytes.withUnsafeBufferPointer {
-                TouchpadReport(bytes: $0.baseAddress!, count: $0.count)!
-            }
-            return TrackpadContactSample(
-                report: report,
-                timestamp: offset == 0 ? start : end
-            )
-        }
-        return TrackpadTick(
-            scanTime: scan,
-            samples: samples,
-            isPartial: partial,
-            index: index,
-            startedAt: start,
-            endedAt: end,
-            continuationDepth: partial ? 0 : 1
-        )
+    func testContinuationCheckIsFalseAcrossRealFrames() {
+        var builder = TrackpadFrameBuilder()
+        _ = builder.append(report(id: 0, x: 100, y: 100, scan: 1), timestamp: 0)
+        let first = builder.append(report(id: 0, x: 110, y: 100, scan: 2), timestamp: 0.01).completedTick
+        let second = builder.append(report(id: 0, x: 120, y: 100, scan: 3), timestamp: 0.02).completedTick
+        XCTAssertEqual(second?.isContinuationOf(first), false)
+        XCTAssertEqual(first?.isContinuationOf(nil), false, "no previous tick means not a continuation")
     }
 
     // MARK: - Axis lock
@@ -254,7 +341,6 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
     func testAxisLockEmitsOnlyWhenDecisive() {
         var track = TrackpadTwoFingerTrack()
         _ = track.consume(tick: tick(scan: 1, [(0, 100, 200), (1, 400, 200)]), options: options, timestamp: 0)
-        // Purely vertical movement: the vertical axis wins immediately.
         let signals = track.consume(
             tick: tick(scan: 2, [(0, 100, 260), (1, 400, 260)]),
             options: options,
@@ -289,117 +375,51 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         XCTAssertNil(track.axis)
     }
 
-    // MARK: - Pinch centre
-
-    func testPinchCenterIsThePairMidpoint() {
-        var track = TrackpadTwoFingerTrack()
-        _ = track.consume(tick: tick(scan: 1, [(0, 100, 200), (1, 400, 600)]), options: options, timestamp: 0)
-        XCTAssertEqual(track.pinchCenter, InputPoint(x: 250, y: 400))
-        _ = track.consume(tick: tick(scan: 2, [(0, 200, 300), (1, 500, 700)]), options: options, timestamp: 0.01)
-        XCTAssertEqual(track.pinchCenter, InputPoint(x: 350, y: 500))
-    }
-
-    // MARK: - Smart Zoom
-
-    func testSmartZoomRequiresTwoTapstaysOffByDefaultAndFiresWhenEnabled() {
-        // Off by default: two two-finger taps must produce nothing.
-        var offTrack = TrackpadTwoFingerTrack()
-        let off = TrackpadTwoFingerOptions()
-        _ = offTrack.consume(tick: tick(scan: 1, [(0, 100, 200), (1, 400, 200)]), options: off, timestamp: 0)
-        XCTAssertEqual(offTrack.endContact(timestamp: 0.1, options: off), [])
-        _ = offTrack.consume(tick: tick(scan: 2, [(0, 100, 200), (1, 400, 200)]), options: off, timestamp: 0.2)
-        XCTAssertEqual(offTrack.endContact(timestamp: 0.25, options: off), [])
-
-        // Enabled: the second short tap within the interval is a Smart Zoom.
-        var track = TrackpadTwoFingerTrack()
-        _ = track.consume(tick: tick(scan: 1, [(0, 100, 200), (1, 400, 200)]), options: options, timestamp: 0)
-        XCTAssertEqual(track.endContact(timestamp: 0.1, options: options), [.rotateEnded])
-        _ = track.consume(tick: tick(scan: 2, [(0, 102, 200), (1, 402, 200)]), options: options, timestamp: 0.2)
-        let signals = track.endContact(timestamp: 0.25, options: options)
-        XCTAssertTrue(signals.contains(.smartZoom), "\(signals)")
-    }
-
-    func testSlowSecondTapDoesNotSmartZoom() {
-        var track = TrackpadTwoFingerTrack()
-        _ = track.consume(tick: tick(scan: 1, [(0, 100, 200), (1, 400, 200)]), options: options, timestamp: 0)
-        _ = track.endContact(timestamp: 0.1, options: options)
-        _ = track.consume(tick: tick(scan: 2, [(0, 100, 200), (1, 400, 200)]), options: options, timestamp: 1.0)
-        let signals = track.endContact(timestamp: 1.05, options: options)
-        XCTAssertFalse(signals.contains(.smartZoom), "\(signals)")
-    }
-
-    func testDraggedTwoFingerContactIsNotATap() {
-        var track = TrackpadTwoFingerTrack()
-        _ = track.consume(tick: tick(scan: 1, [(0, 100, 200), (1, 400, 200)]), options: options, timestamp: 0)
-        // Move far: this contact is a drag, not the first tap of a Smart Zoom.
-        _ = track.consume(tick: tick(scan: 2, [(0, 100, 900), (1, 400, 900)]), options: options, timestamp: 0.02)
-        _ = track.endContact(timestamp: 0.1, options: options)
-        _ = track.consume(tick: tick(scan: 3, [(0, 100, 200), (1, 400, 200)]), options: options, timestamp: 0.2)
-        let signals = track.endContact(timestamp: 0.25, options: options)
-        XCTAssertFalse(signals.contains(.smartZoom), "\(signals)")
-    }
-
     // MARK: - Engine wiring
 
-    /// The engine's default configuration must be byte-identical to before: no
-    /// rotate / smartZoom / axis-lock action may appear while the options are off.
+    /// The engine's default configuration must be identical to before: no
+    /// rotate / axis-lock action may appear while both options are off.
     func testEngineEmitsNoS2ActionsWhileTheOptionsAreOff() {
         var engine = TrackpadGestureEngine()
         var actions: [TrackpadAction] = []
-        // Two fingers scrolling, then rotating: with S2 disabled this is the
-        // shipped scroll stream and nothing else.
         for step in 0..<6 {
             let y = UInt16(200 + step * 30)
             actions += engine.process(report: report(id: 0, x: 100, y: y, scan: UInt16(step)), timestamp: Double(step) * 0.01)
             actions += engine.process(report: report(id: 1, x: 400, y: y, scan: UInt16(step)), timestamp: Double(step) * 0.01 + 0.001)
         }
-        // A new frame closes the last tick.
         _ = engine.process(report: report(id: 0, x: 100, y: 200, scan: 90), timestamp: 0.1)
         XCTAssertFalse(actions.contains { if case .rotate = $0 { return true }; return false })
-        XCTAssertFalse(actions.contains { if case .smartZoom = $0 { return true }; return false })
         XCTAssertFalse(actions.contains { if case .scrollAxisLock = $0 { return true }; return false })
         XCTAssertTrue(actions.contains { if case .scroll = $0 { return true }; return false })
     }
 
-    func testEngineReportsRotationWhenEnabled() {
+    /// With rotation enabled the **action stream** must be the three phases, and
+    /// the ended phase must survive even though its value is 0.
+    func testEngineEmitsPhasedRotationAndKeepsTheEndedPhase() {
         var engine = TrackpadGestureEngine()
-        engine.updateTwoFingerOptions(options)
+        engine.updateTwoFingerOptions(TrackpadTwoFingerOptions(rotationEnabled: true))
         defer { engine.updateTwoFingerOptions(.disabled) }
 
-        _ = engine.process(report: report(id: 0, x: 100, y: 200, scan: 1), timestamp: 0)
-        _ = engine.process(report: report(id: 1, x: 400, y: 200, scan: 1), timestamp: 0.001)
-        // Close tick 1 and open tick 2 in one report.
-        let closing = engine.process(report: report(id: 0, x: 100, y: 200, scan: 2), timestamp: 0.01)
-        XCTAssertEqual(closing.filter { if case .rotate = $0 { return true }; return false }, [],
-                       "the first tick only establishes the baseline")
+        var actions: [TrackpadAction] = []
+        actions += engine.process(report: report(id: 0, x: 100, y: 200, scan: 1), timestamp: 0)
+        actions += engine.process(report: report(id: 1, x: 100, y: 100, scan: 1), timestamp: 0.001)
+        // Closing frame 1 is what hands its geometry to the track: that is began.
+        actions += engine.process(report: report(id: 0, x: 100, y: 200, scan: 2), timestamp: 0.01)
+        // Frame 2 rotates the pair, then closes into frame 3: that is changed.
+        actions += engine.process(report: report(id: 1, x: 120, y: 100, scan: 2), timestamp: 0.011)
+        actions += engine.process(report: report(id: 0, x: 100, y: 200, scan: 3), timestamp: 0.02)
+        // Lifting a finger ends the contact: that has to produce ended.
+        actions += engine.process(report: report(id: 0, x: 100, y: 200, tip: false, scan: 3), timestamp: 0.03)
+        actions += engine.process(report: report(id: 1, x: 120, y: 100, tip: false, scan: 3), timestamp: 0.031)
 
-        // tick 2: same pair, rotated.
-        _ = engine.process(report: report(id: 1, x: 300, y: 100, scan: 2), timestamp: 0.011)
-        let rotating = engine.process(report: report(id: 0, x: 100, y: 200, scan: 3), timestamp: 0.02)
-        let rotates = rotating.compactMap { action -> Double? in
-            if case .rotate(let delta) = action { return delta }
+        let phases = actions.compactMap { action -> GesturePhase? in
+            if case .rotate(_, let phase) = action { return phase }
             return nil
         }
-        XCTAssertEqual(rotates.count, 1, "\(rotating)")
-        XCTAssertNotEqual(rotates.first, 0)
-    }
-
-    func testEngineSmartZoomFiresOnTheSecondTwoFingerTapWhenEnabled() {
-        var engine = TrackpadGestureEngine()
-        engine.updateTwoFingerOptions(TrackpadTwoFingerOptions(smartZoomEnabled: true))
-        defer { engine.updateTwoFingerOptions(.disabled) }
-
-        func tap(scan: UInt16, at time: Double) -> [TrackpadAction] {
-            var actions: [TrackpadAction] = []
-            actions += engine.process(report: report(id: 0, x: 100, y: 200, scan: scan), timestamp: time)
-            actions += engine.process(report: report(id: 1, x: 400, y: 200, scan: scan), timestamp: time + 0.001)
-            actions += engine.process(report: report(id: 0, x: 100, y: 200, tip: false, scan: scan), timestamp: time + 0.002)
-            actions += engine.process(report: report(id: 1, x: 400, y: 200, tip: false, scan: scan), timestamp: time + 0.003)
-            return actions
-        }
-
-        XCTAssertFalse(tap(scan: 1, at: 0).contains(.smartZoom), "one tap is not a Smart Zoom")
-        XCTAssertTrue(tap(scan: 2, at: 0.2).contains(.smartZoom), "the second tap within the window is")
+        XCTAssertTrue(phases.contains(.began), "no began phase: \(actions)")
+        XCTAssertTrue(phases.contains(.changed), "no changed phase: \(actions)")
+        XCTAssertTrue(phases.contains(.ended), "the ended phase must never be dropped: \(actions)")
+        XCTAssertEqual(phases.filter { $0 == .ended }.count, 1, "exactly one session end: \(actions)")
     }
 
     func testEngineResetKeepsTwoFingerOptions() {

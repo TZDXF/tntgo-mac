@@ -182,8 +182,7 @@ BlackHole 源码按 GPL v3 提供，完整许可证随源码和驱动分发。�
 | 双击后按住并移动 | 左键拖拽，抬起后释放；第二次轻点直接抬起仍为双击 |
 | 双指轻点 | 右键 |
 | 双指滚动 / 捏合 | 惯性滚动 / 缩放（捏合以两指间距为准） |
-| 双指旋转（默认关） | 预览/照片旋转；合成字段尚未本机验证 |
-| 双指双击（默认关） | 智能缩放 |
+| 双指旋转（默认关） | 预览/照片旋转；合成字段尚未本机验证，带 2° 死区与 began/changed/ended 三态 |
 | 滚动轴向锁定（默认关） | 明显单方向的滑动只生效该轴 |
 | 双指或右下角物理按压 | 右键 |
 | 三指上滑 / 下滑 | 调度中心 / 显示桌面 |
@@ -641,19 +640,28 @@ open -n "dist/TNT Go Probe.app" --args \
 
 `TrackpadTwoFingerTrack`（`Sources/TNTCore/Interactions/TrackpadTwoFingerTrack.swift`）只吃
 **已关闭**的帧，四条 gate 都在它里面：`isComplete`（残帧与开帧一律不用）、
-`contactCount == 2`、按 `scanTime` 去重（一次物理接触被 `Limits` 拆成两帧时只算一次，见
-`TrackpadTick.isContinuationOf(_:)`）、以及配对连续性（相邻帧两指 id 集合变化就重置旋转
-基准，避免 id 复用换手指造成假旋转）。
+**`peakContactCount == 2`**（报文级"本帧曾落下的不同触点"，三指及以上一律拒；用解析后的
+`contactCount` 会在设备用 `id=0 & tip=0` 空槽盖掉真实手指时把整帧丢掉，双指功能就会时有时无）、
+按 `scanTime` 去重（一次物理接触被 `Limits` 拆成两帧时只算一次，见
+`TrackpadTick.isContinuationOf(_:)`）、以及配对连续性（相邻帧两指 id 集合变化就结束旋转
+会话并重置基准，避免 id 复用换手指造成假旋转）。
 
-三项功能默认全关（`TrackpadTwoFingerOptions.disabled`）：旋转（合成用的私有 Quartz 字段
-仍未在本机验证）、双指双击智能缩放、滚动轴向锁定。设置页“触控板手势”里可分别开启；
-全关时 `TrackpadGestureEngine` 的输出与改动前逐条相同（有单元测试钉住，另有一份 39 行
-构造流与改动前的二进制差分逐字节一致）。
-捏合中心取两指中点（`pinchCenter`），但触控板上报的是设备坐标而非屏幕坐标，所以缩放
-事件仍按指针位置投递。
+两项功能默认全关（`TrackpadTwoFingerOptions.disabled`）：旋转（合成用的私有 Quartz 字段
+仍未在本机验证）、滚动轴向锁定。设置页“触控板手势”里可分别开启；全关时
+`TrackpadGestureEngine` 的输出与改动前逐条相同（有单元测试钉住，另有一份 39 行构造流与
+改动前的二进制差分逐字节一致）。
 
-S2 的验收口径固定为三条：① 帧必须 `isComplete` 且 `contactCount` 等于手势所需触点数；
-② 旋转基准要求相邻帧两指 id 集合完全一致，否则重置（`rotateEnded`）；
+旋转是**三态**动作（`.rotateBegan` / `.rotateChanged` / `.rotateEnded`，对应
+`phaseField` 1/2/4）：结束相位即使数值为 0 也必须投递，否则目标 App 会一直停在"旋转中"。
+角度带 **2° 死区**（`TrackpadTwoFingerTrack.defaultRotationDeadZone`，可注入），并且小步
+累积到死区之外才发事件，所以静止时 ±1 count 的抖动不会产生任何旋转。
+
+投递开关（`gesturesEnabled` × `rotationEnabled`）抽成了 `TNTCore` 里的
+`TrackpadActionGate`，因为 `EventPoster` 属 `TNTGo` target、没有测试靶；这样删掉任一
+门控都会有用例变红。
+
+S2 的验收口径固定为三条：① 帧必须 `isComplete` 且**报文级**触点数等于手势所需触点数；
+② 旋转基准要求相邻帧两指 id 集合完全一致，否则结束会话（`rotateEnded`）；
 ③ **同一次物理接触只触发一次**——`Limits` 拆帧产生的两个 tick 共享同一个 `scanTime`
 且时间上连续，第二个半帧即使 `isComplete` 也不再触发。这三条由
 `TrackpadTwoFingerTrack` 内部实现并有单元测试覆盖，调用方无法绕过。

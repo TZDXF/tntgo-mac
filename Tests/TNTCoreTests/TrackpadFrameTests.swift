@@ -857,7 +857,6 @@ final class TrackpadGestureMappingTests: XCTestCase {
             (.twoFingerPinch, true, .magnify),
             (.twoFingerRotate, false, .rotate),
             (.twoFingerTap, true, .secondaryClick),
-            (.twoFingerSmartZoom, false, .smartZoom),
             (.twoFingerRightEdgeSwipe, false, .system(.notificationCenter)),
             (.threeFingerSwipeUp, true, .system(.missionControl)),
             (.threeFingerSwipeDown, true, .system(.showDesktop)),
@@ -892,7 +891,6 @@ final class TrackpadGestureMappingTests: XCTestCase {
             (.twoFingerPinch, true, .magnify),
             (.twoFingerRotate, false, .rotate),
             (.twoFingerTap, true, .secondaryClick),
-            (.twoFingerSmartZoom, false, .smartZoom),
             (.twoFingerRightEdgeSwipe, false, .system(.notificationCenter)),
             (.threeFingerSwipeUp, true, .system(.missionControl)),
             (.threeFingerSwipeDown, true, .system(.appExpose)),
@@ -936,7 +934,6 @@ final class TrackpadGestureMappingTests: XCTestCase {
         XCTAssertTrue(mapping.isEnabled(.fourFingerSpread))
         XCTAssertFalse(mapping.isEnabled(.threeFingerDrag), "three-finger drag ships off by default")
         XCTAssertFalse(mapping.isEnabled(.twoFingerRotate), "rotation needs an unverified private field")
-        XCTAssertFalse(mapping.isEnabled(.twoFingerSmartZoom))
         XCTAssertFalse(mapping.isEnabled(.twoFingerRightEdgeSwipe))
         XCTAssertFalse(mapping.isEnabled(.fourFingerTap))
         XCTAssertFalse(mapping.isEnabled(.threeFingerTap))

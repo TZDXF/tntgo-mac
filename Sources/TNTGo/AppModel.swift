@@ -112,12 +112,6 @@ final class AppModel: ObservableObject {
             applyTwoFingerOptions()
         }
     }
-    @Published var trackpadSmartZoomEnabled: Bool {
-        didSet {
-            defaults.set(trackpadSmartZoomEnabled, forKey: "trackpadSmartZoomEnabled")
-            applyTwoFingerOptions()
-        }
-    }
     @Published var trackpadAxisLockEnabled: Bool {
         didSet {
             defaults.set(trackpadAxisLockEnabled, forKey: "trackpadAxisLockEnabled")
@@ -335,7 +329,6 @@ final class AppModel: ObservableObject {
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
         // S2 features stay off until the pad's real geometry is measured (S0).
         trackpadRotationEnabled = defaults.bool(forKey: "trackpadRotationEnabled")
-        trackpadSmartZoomEnabled = defaults.bool(forKey: "trackpadSmartZoomEnabled")
         trackpadAxisLockEnabled = defaults.bool(forKey: "trackpadAxisLockEnabled")
         gesturesEnabled = defaults.object(forKey: "gesturesEnabled") as? Bool ?? true
         pointerSpeed = defaults.object(forKey: "pointerSpeed") as? Double ?? 1.0
@@ -560,12 +553,10 @@ final class AppModel: ObservableObject {
     private func applyTwoFingerOptions() {
         let options = TrackpadTwoFingerOptions(
             rotationEnabled: trackpadRotationEnabled,
-            smartZoomEnabled: trackpadSmartZoomEnabled,
             axisLockEnabled: trackpadAxisLockEnabled
         )
         trackpadEngine.updateTwoFingerOptions(options)
         poster.rotationEnabled = trackpadRotationEnabled
-        poster.smartZoomEnabled = trackpadSmartZoomEnabled
     }
 
     func resetGestures() {

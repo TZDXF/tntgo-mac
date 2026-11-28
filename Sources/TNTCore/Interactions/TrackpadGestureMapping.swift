@@ -16,7 +16,6 @@ public enum TrackpadGesture: String, CaseIterable, Sendable {
     case twoFingerPinch
     case twoFingerRotate
     case twoFingerTap
-    case twoFingerSmartZoom
     case twoFingerRightEdgeSwipe
     case threeFingerSwipeUp
     case threeFingerSwipeDown
@@ -37,7 +36,7 @@ public enum TrackpadGesture: String, CaseIterable, Sendable {
         case .singleFingerMove, .singleTap, .doubleTap, .tripleTap, .tapDrag:
             return 1
         case .twoFingerScroll, .twoFingerPinch, .twoFingerRotate, .twoFingerTap,
-             .twoFingerSmartZoom, .twoFingerRightEdgeSwipe:
+             .twoFingerRightEdgeSwipe:
             return 2
         case .threeFingerSwipeUp, .threeFingerSwipeDown, .threeFingerSwipeHorizontal,
              .threeFingerTap, .threeFingerDrag:
@@ -88,7 +87,6 @@ public enum TrackpadGestureBinding: Equatable, Sendable {
     case magnify
     case rotate
     case drag
-    case smartZoom
     case system(TrackpadSystemCommand)
     case none
 }
@@ -222,7 +220,6 @@ public struct TrackpadGestureMapping: Equatable, Sendable {
         TrackpadGestureRule(gesture: .twoFingerPinch, enabled: true, binding: .magnify),
         TrackpadGestureRule(gesture: .twoFingerRotate, enabled: false, binding: .rotate),
         TrackpadGestureRule(gesture: .twoFingerTap, enabled: true, binding: .secondaryClick),
-        TrackpadGestureRule(gesture: .twoFingerSmartZoom, enabled: false, binding: .smartZoom),
         TrackpadGestureRule(gesture: .twoFingerRightEdgeSwipe, enabled: false, binding: .system(.notificationCenter)),
         TrackpadGestureRule(gesture: .threeFingerSwipeUp, enabled: true, binding: .system(.missionControl)),
         TrackpadGestureRule(gesture: .threeFingerSwipeDown, enabled: true, binding: .system(.showDesktop)),
@@ -250,7 +247,6 @@ public struct TrackpadGestureMapping: Equatable, Sendable {
         TrackpadGestureRule(gesture: .twoFingerPinch, enabled: true, binding: .magnify),
         TrackpadGestureRule(gesture: .twoFingerRotate, enabled: false, binding: .rotate),
         TrackpadGestureRule(gesture: .twoFingerTap, enabled: true, binding: .secondaryClick),
-        TrackpadGestureRule(gesture: .twoFingerSmartZoom, enabled: false, binding: .smartZoom),
         TrackpadGestureRule(gesture: .twoFingerRightEdgeSwipe, enabled: false, binding: .system(.notificationCenter)),
         TrackpadGestureRule(gesture: .threeFingerSwipeUp, enabled: true, binding: .system(.missionControl)),
         TrackpadGestureRule(gesture: .threeFingerSwipeDown, enabled: true, binding: .system(.appExpose)),
