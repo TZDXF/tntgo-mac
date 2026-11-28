@@ -819,7 +819,7 @@ struct SettingsView: View {
                 }
                 Divider()
                 HStack {
-                    Text("系统默认输出指向 TNT Go 虚拟声卡，音量和静音在虚拟声卡层作用于采样数据，再由 App 读取回环并转发到 TNT go USB 扬声器。读取回环需要麦克风权限；系统默认麦克风仍使用物理 USB 输入。安装或更新驱动需要管理员授权并重启 coreaudiod，声音会短暂中断。")
+                    Text("系统默认输出指向 TNT Go 虚拟声卡，音量和静音在虚拟声卡层作用于采样数据，再由 App 读取回环并转发到 TNT go USB 扬声器。驱动不创建虚拟输入设备，软件音量不需要麦克风权限；系统麦克风始终使用物理 USB 输入。安装或更新驱动需要管理员授权并重启 coreaudiod，声音会短暂中断。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineSpacing(2)

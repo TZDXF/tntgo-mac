@@ -1,14 +1,16 @@
-@preconcurrency import AVFoundation
 import Combine
 import CoreAudio
 import Foundation
-import TNTAudioRouterC
+import TNTGoRingC
 import TNTCore
 
-/// Routes the TNT Go (BlackHole-derived) loopback input to the physical TNT go USB
-/// speaker. The BlackHole-derived driver applies volume/mute to the PCM before the input unit
-/// receives it. Reading that loopback requires microphone permission, but the
-/// system default input is always restored to the physical USB microphone.
+/// Drives the software-volume route: the system default output is the
+/// source-built TNT Go virtual device, and this router plays the PCM the HAL plug-in
+/// produced to the physical TNT go USB speaker.
+///
+/// Only the *output* side is routed. The virtual device declares no input
+/// stream, so the microphone stays on the physical USB endpoint and this class
+/// never asks for microphone permission or opens an input unit.
 ///
 /// Uses `ObservableObject` rather than the Observation framework because the app
 /// targets macOS 13, where `@Observable` is unavailable.
@@ -18,6 +20,9 @@ final class VirtualAudioRouter: ObservableObject {
     @Published private(set) var physicalSpeakerPresent = false
     @Published private(set) var isRouted = false
     @Published private(set) var lastError: String?
+    @Published private(set) var playedFrames: UInt64 = 0
+    @Published private(set) var ioCycleCount: UInt32 = 0
+    @Published private(set) var transportDescription = "未连接"
     /// Volume/mute as the virtual device reports them, so the app shows the
     /// same state the system volume UI does.
     @Published private(set) var volume: Double = 1.0
@@ -29,7 +34,8 @@ final class VirtualAudioRouter: ObservableObject {
     /// button instead of queueing a second authorization prompt.
     @Published private(set) var uninstallInFlight = false
 
-    private var nativeRouter: TNTAudioRouterRef?
+    private var ring: OpaquePointer?
+    private var output: OpaquePointer?
     private var activeVirtualID: AudioDeviceID?
     private var activePhysicalID: AudioDeviceID?
     private var virtualDeviceID: AudioDeviceID?
@@ -43,22 +49,30 @@ final class VirtualAudioRouter: ObservableObject {
     /// right now.
     var canActivate: Bool { virtualDevicePresent && physicalSpeakerPresent && !isRouted }
 
+    /// The menu keeps a stable layout, so the software-volume controls stay
+    /// visible whenever the feature is usable or could be installed. They are
+    /// hidden only when the TNT go's audio is not around at all and the driver
+    /// is not installed.
+    var shouldShowMenuControls: Bool {
+        virtualDevicePresent || physicalSpeakerPresent || installedDriverPresent || canInstall
+    }
+
     /// A short line for the menu bar and the settings page.
     var statusText: String {
         if let lastError { return lastError }
         if isRouted {
-            return "软件音量已启用 · TNT Go 回环"
+            return "软件音量已启用 · \(transportDescription) · 已播放 \(playedFrames) 帧 · IO 周期 \(ioCycleCount)"
         }
         if !virtualDevicePresent { return installedDriverPresent ? "虚拟设备未加载" : "尚未安装 TNT Go 驱动" }
         if !physicalSpeakerPresent { return "未找到 TNT go USB 扬声器" }
         return "未启用（系统默认输出不是 TNT Go）"
     }
 
-    /// Pushes the current route state into the published properties.
+    /// Pushes the current ring/output state into the published properties.
     /// Called periodically from `AppModel.refresh()` and right after any action.
     func refresh() {
         let devices = AudioDeviceLookup.allDevices()
-        let virtual = devices.first { VirtualAudioIdentity.isOwnVirtualUID($0.uid) && $0.hasOutput && $0.hasInput }
+        let virtual = devices.first { VirtualAudioIdentity.isOwnVirtualUID($0.uid) && $0.hasOutput }
         let physical = devices.first {
             VirtualAudioIdentity.isPhysicalTNTGoUID($0.uid) && $0.hasOutput
         } ?? devices.first { VirtualAudioIdentity.isPhysicalTNTGoUID($0.uid) }
@@ -69,7 +83,6 @@ final class VirtualAudioRouter: ObservableObject {
         installedDriverPresent = FileManager.default.fileExists(
             atPath: VirtualAudioIdentity.driverDirectory + "/" + VirtualAudioIdentity.driverBundleName
         )
-        restorePhysicalInputIfNeeded(from: devices)
 
         let defaultOutputID = AudioDeviceLookup.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
         let defaultOutputUID = defaultOutputID.flatMap {
@@ -96,14 +109,11 @@ final class VirtualAudioRouter: ObservableObject {
             lastError = reason
         case .run:
             guard let virtual, let physical else { return }
-            guard Self.microphonePermissionGranted else {
-                stopRoute()
-                lastError = "需要麦克风权限以读取 TNT Go 回环音频"
-                return
-            }
-            // A re-created device gets a new AudioDeviceID and needs a new AUHAL route.
-            if nativeRouter != nil, activePhysicalID == physical.id, activeVirtualID == virtual.id {
+            // A re-created device means the driver reloaded (new AudioDeviceID,
+            // new ring): the old ring would never receive audio again.
+            if output != nil, activePhysicalID == physical.id, activeVirtualID == virtual.id {
                 lastError = nil
+                refreshDiagnostics()
                 refreshVolume(virtual: virtual)
                 return
             }
@@ -121,12 +131,9 @@ final class VirtualAudioRouter: ObservableObject {
 
     /// Makes the virtual device the system default output and starts routing.
     func activate() async throws {
-        guard await Self.requestMicrophonePermission() else {
-            throw RouterError.microphonePermissionDenied
-        }
         let devices = AudioDeviceLookup.allDevices()
         guard let virtual = devices.first(where: {
-            VirtualAudioIdentity.isOwnVirtualUID($0.uid) && $0.hasOutput && $0.hasInput
+            VirtualAudioIdentity.isOwnVirtualUID($0.uid) && $0.hasOutput
         }) else {
             throw RouterError.virtualDeviceMissing
         }
@@ -276,46 +283,58 @@ final class VirtualAudioRouter: ObservableObject {
 
     private func startRoute(virtual: AudioDeviceID, physical: AudioDeviceID) throws {
         stopRoute()
-        var reference: TNTAudioRouterRef?
-        let status = TNTAudioRouterStart(virtual, physical, &reference)
+        guard let ring = tntgo_ring_attach() else {
+            throw RouterError.routeUnavailable("虚拟设备尚未创建音频通道")
+        }
+        // Drop audio captured before this route started (for example the
+        // system playing into the virtual device while the app was not
+        // running): replaying it would produce a burst of stale sound.
+        tntgo_ring_seek_to_write_head(ring)
+        self.ring = ring
+
+        var reference: OpaquePointer?
+        let status = TNTGoAudioOutputStart(physical, ring, &reference)
         guard status == noErr, let reference else {
+            tntgo_ring_release(ring)
+            self.ring = nil
             throw RouterError.routeUnavailable(
-                "打开 TNT Go 回环或 TNT go USB 扬声器失败（\(AudioDeviceLookup.hex(status))）"
+                "打开 TNT go USB 扬声器失败（\(AudioDeviceLookup.hex(status))）"
             )
         }
-        nativeRouter = reference
+        output = reference
         activeVirtualID = virtual
         activePhysicalID = physical
         isRouted = true
+        transportDescription = Self.describe(tntgo_ring_transport(ring))
+        playedFrames = 0
+        ioCycleCount = 0
     }
 
     private func stopRoute() {
-        if let nativeRouter {
-            TNTAudioRouterStop(nativeRouter)
+        if let output {
+            TNTGoAudioOutputStop(output)
         }
-        nativeRouter = nil
+        output = nil
         activeVirtualID = nil
         activePhysicalID = nil
+        if let ring {
+            tntgo_ring_release(ring)
+        }
+        ring = nil
         isRouted = false
+        playedFrames = 0
     }
 
-    private func restorePhysicalInputIfNeeded(from devices: [AudioDeviceLookup.Device]) {
-        guard let defaultInput = AudioDeviceLookup.defaultDevice(kAudioHardwarePropertyDefaultInputDevice),
-              let uid = AudioDeviceLookup.string(defaultInput, selector: kAudioDevicePropertyDeviceUID),
-              VirtualAudioIdentity.isOwnVirtualUID(uid),
-              let physicalInput = devices.first(where: {
-                  VirtualAudioIdentity.isPhysicalTNTGoUID($0.uid) && $0.hasInput
-              }) else { return }
-        try? AudioDeviceLookup.setDefaultInput(physicalInput.id)
-    }
-
-    private static var microphonePermissionGranted: Bool {
-        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-    }
-
-    private static func requestMicrophonePermission() async -> Bool {
-        if microphonePermissionGranted { return true }
-        return await AVCaptureDevice.requestAccess(for: .audio)
+    private func refreshDiagnostics() {
+        guard let output, let ring else { return }
+        playedFrames = TNTGoAudioOutputFramesPlayed(output)
+        transportDescription = Self.describe(tntgo_ring_transport(ring))
+        // The heartbeat advances only while something actually plays into the
+        // virtual device, so it is reported rather than used as a liveness
+        // timeout: an idle default output is normal, not broken. Protection
+        // against a stale ring comes from the session stamp that
+        // `tntgo_ring_attach` compares.
+        ioCycleCount = tntgo_ring_load_heartbeat(ring)
     }
 
     private func refreshVolume(virtual: AudioDeviceLookup.Device?) {
@@ -352,21 +371,27 @@ final class VirtualAudioRouter: ObservableObject {
             }
         }
     }
+
+    private static func describe(_ transport: UInt32) -> String {
+        switch transport {
+        case 1: return "共享内存"
+        case 2: return "共享文件（沙箱回退）"
+        default: return "无音频通道"
+        }
+    }
 }
 
 enum RouterError: LocalizedError {
     case virtualDeviceMissing
     case physicalSpeakerMissing
     case routeUnavailable(String)
-    case microphonePermissionDenied
     case uninstallInProgress
 
     var errorDescription: String? {
         switch self {
-        case .virtualDeviceMissing: return "未检测到 TNT Go，请先安装驱动"
+        case .virtualDeviceMissing: return "未检测到 TNT go 软件音量设备，请先安装驱动"
         case .physicalSpeakerMissing: return "未找到 TNT go USB 扬声器，请检查连接"
         case .routeUnavailable(let detail): return detail
-        case .microphonePermissionDenied: return "需要麦克风权限以读取 TNT Go 回环音频，请在系统设置中允许后重试"
         case .uninstallInProgress: return "正在等待上一次卸载授权"
         }
     }

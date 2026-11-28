@@ -21,6 +21,8 @@
 #include <Accelerate/Accelerate.h>
 #include <Availability.h>
 
+#include "TNTGoRingC.h"
+
 //==================================================================================================
 #pragma mark -
 #pragma mark Macros
@@ -253,6 +255,11 @@ struct ObjectInfo {
 static pthread_mutex_t              gPlugIn_StateMutex                  = PTHREAD_MUTEX_INITIALIZER;
 static UInt32                       gPlugIn_RefCount                    = 0;
 static AudioServerPlugInHostRef     gPlugIn_Host                        = NULL;
+
+/* Private output-only PCM transport shared with the app. Unlike BlackHole's
+ * public input stream, this does not create a virtual microphone or require
+ * microphone permission. */
+static TNTGoRing*                   gTNTGo_Ring                         = NULL;
 
 
 static CFStringRef                  gBox_Name                           = NULL;
@@ -790,6 +797,10 @@ static OSStatus	BlackHole_Initialize(AudioServerPlugInDriverRef inDriver, AudioS
     gDevice_AdjustedTicksPerFrame = gDevice_HostTicksPerFrame - gDevice_HostTicksPerFrame/100.0 * 2.0*(gPitch_Adjust - 0.5);
     
     // DebugMsg("BlackHole theTimeBaseInfo.numer: %u \t theTimeBaseInfo.denom: %u", theTimeBaseInfo.numer, theTimeBaseInfo.denom);
+
+    // Create the private output transport off the realtime thread. The public
+    // device remains output-only; the app attaches to this ring directly.
+    gTNTGo_Ring = tntgo_ring_create();
 	
 Done:
 	return theAnswer;
@@ -4599,6 +4610,20 @@ static OSStatus	BlackHole_DoIOOperation(AudioServerPlugInDriverRef inDriver, Aud
         // Save the last output time.
         lastOutputSampleTime = inIOCycleInfo->mOutputTime.mSampleTime + inIOBufferFrameSize;
         isBufferClear = false;
+
+        // Publish the mixed PCM through the private ring instead of a public
+        // input stream. BlackHole applies output volume in ReadInput, which is
+        // intentionally not published in this derivative, so apply it here.
+        if (inDeviceObjectID == kObjectID_Device)
+        {
+            Float32 gain = gMute_Master_Value ? 0.0f : gVolume_Master_Value;
+            tntgo_ring_write_frames(gTNTGo_Ring,
+                                    (const float*)ioMainBuffer,
+                                    inIOBufferFrameSize,
+                                    gain);
+            tntgo_ring_note_cycle(gTNTGo_Ring,
+                                  gMute_Master_Value ? TNTGO_RING_FLAG_MUTED : 0u);
+        }
     }
 
 Done:

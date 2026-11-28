@@ -21,10 +21,11 @@
 - 许可证：`Audio/TNTGoBlackHole/LICENSE`（GNU GPL v3）
 - 定制配置：`Audio/TNTGoBlackHole/Config.h` 和 `Info.plist`
 
-定制内容仅限产品名称、UID、bundle ID、工厂 UUID、界面元数据和可见性配置。
+定制内容包括产品名称、UID、bundle ID、工厂 UUID、界面元数据、可见性配置，以及
+仅输出设备和私有共享环转发。
 设备显示为 **TNT Go**，不使用 BlackHole 图标。仓库包含对应完整源码和许可证；
 构建出的驱动也会携带 LICENSE。App 通过 Core Audio / AUHAL 与该独立驱动进程通信，
-不把 BlackHole 源码链接进 App 可执行文件。
+不把 BlackHole 源码链接进 App 可执行文件；共享环实现由驱动和 App 分别编译。
 
 BlackHole 名称、标志、包设计、美术资源和商标归 Existential Audio Inc. 所有。
 官方预制安装包不再作为 App 资源分发；当前安装的是本仓库从源码构建的定制版本。

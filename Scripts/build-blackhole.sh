@@ -18,7 +18,9 @@ xcrun clang \
     -mmacosx-version-min=13.0 \
     -arch arm64 -arch x86_64 \
     -DDEBUG=0 -include Audio/TNTGoBlackHole/Config.h \
+    -ISources/TNTGoRingC/include \
     Audio/TNTGoBlackHole/BlackHole.c \
+    Sources/TNTGoRingC/TNTGoRingC.c \
     -framework CoreAudio -framework CoreFoundation -framework Accelerate \
     -o "$DRIVER/Contents/MacOS/TNTGo"
 

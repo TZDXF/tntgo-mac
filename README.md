@@ -16,7 +16,7 @@
 - 使用 BlackHole v0.7.1 源码构建的 **TNT Go** 虚拟声卡：系统默认输出可指向
   TNT Go，音量和静音在虚拟设备层作用于采样数据，再由 App 把回环音频写到
   TNT go 物理 USB 扬声器。原 BlackHole 2ch 会在安装时被替换移除。
-- 系统默认麦克风始终恢复为 TNT go 物理 USB 音频输入；TNT Go 仅用于输出回环。
+- TNT Go 不创建虚拟输入设备，软件音量不需要麦克风权限；系统麦克风使用物理 USB 输入。
 - 触屏坐标映射到指定显示器，支持显示器旋转。
 - 平板式触屏：抬起确认轻点/双击、按住右键、智能直接拖拽或页面平移。
 - 手指接触期间隐藏指针，抬手立即恢复；点击、滚动和缩放不发送额外定位事件。
@@ -95,7 +95,7 @@ TNT go 的摄像头和麦克风使用标准协议，macOS 会直接驱动，**�
 只有测试期间才会采集，关闭面板即停止，不保存或上传音视频，也不回放麦克风声音。
 
 系统默认音频输入始终使用 `Smartisan TNT go` 物理 USB 麦克风。软件音量需要读取
-TNT Go 的回环音频，因此启用时需要麦克风权限；回环数据只在本机实时转发，
+TNT Go 的输出共享环音频；回环数据只在本机实时转发，
 不保存或上传，也不采集物理麦克风内容。
 
 ## TNT go 软件音量
@@ -106,19 +106,20 @@ TNT go 的 USB 扬声器只声明静音、不声明音量，且实测其静音�
 - `Audio/TNTGoBlackHole/Config.h` 在编译期设置 `kDevice_Name="TNT Go"`、
   `kDriver_Name="TNTGo"` 和独立 bundle ID，因此设备 UID 为 `TNTGo_UID`，系统中显示
   “TNT Go”，不是运行时聚合别名。修改方式与 BlackHole 官方“Renaming BlackHole”指南一致。
-- 驱动保留两声道输入/输出及真实音量、静音属性，系统音量 UI、媒体键和 App 滑块读写
-  同一份状态。App 通过 AUHAL 输入单元读取回环，再把 PCM 实时写到 TNT go USB 扬声器。
+- 驱动只公开两声道输出及真实音量、静音属性，系统音量 UI、媒体键和 App 滑块读写
+  同一份状态。混合后的 PCM 在 WriteMix 阶段按增益处理并写入私有共享环，App 再把
+  共享环音频实时写到 TNT go USB 扬声器，不打开 AUHAL 输入单元。
 - 安装时使用 `TNTGo.driver` 替换旧 `BlackHole2ch.driver`，因此原 BlackHole 2ch 不再出现在
   设备列表中。`TNTGoVirtualAudio.driver` 和 `TNTGoSoftwareVolume.driver` 也会一并清理。
-- 读取回环仍需要麦克风权限，但不会读取物理麦克风。App 每次刷新都会检查系统默认输入，
-  若被驱动安装或系统路由改动，则恢复为 TNT go 物理 USB 麦克风。
+- 不创建虚拟麦克风，也不需要麦克风权限。软件音量只读取驱动共享环，不采集任何
+  音频输入；物理 USB 麦克风继续供其他 App 使用。
 
 `Scripts/build-blackhole.sh` 直接编译仓库内的 BlackHole 源码和配置，生成
 `dist/TNTGo.driver`；`Scripts/build-app.sh` 把它放入 App 的 Resources。点击“安装 TNT Go 驱动”
 后不需要联网，管理员授权会把驱动复制到 `/Library/Audio/Plug-Ins/HAL/TNTGo.driver` 并重启
 `coreaudiod`。不要额外重签这个 bundle，以免改变 linker 签名形式。
 
-点击“启用软件音量”后，系统默认输出切到 TNT Go。启用前先建立完整回环链路，失败时不修改
+点击“启用软件音量”后，系统默认输出切到 TNT Go，无需授予麦克风权限。启用前先建立完整回环链路，失败时不修改
 默认输出。停用、退出 App、物理扬声器拔出或卸载驱动时，默认输出回退到 TNT go 物理扬声器；
 物理扬声器不在时回退到 Mac 内置扬声器。从未启用软件音量时，启动或退出 App 不会修改
 系统默认输出。菜单栏图标菜单不显示音频控件，这些操作只保留在设置页。

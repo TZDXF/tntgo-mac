@@ -9,8 +9,9 @@
 #define kDevice2_Name "TNT Go Mirror"
 #define kDevice_IsHidden false
 #define kDevice2_IsHidden true
-#define kDevice_HasInput true
+#define kDevice_HasInput false
 #define kDevice_HasOutput true
+#define kDevice2_HasInput false
 #define kNumber_Of_Channels 2
 #define kEnableVolumeControl true
 #define kCanBeDefaultDevice true

@@ -36,7 +36,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>NSInputMonitoringUsageDescription</key><string>读取并转发 TNT go 实体键盘与触控板报告，用于 Fn 快捷键和指针操作，不记录输入内容。</string>
     <key>NSAccessibilityUsageDescription</key><string>将 TNT go 键盘、触屏和触控板输入转换为 Mac 的按键、指针、点击、滚动与手势事件。</string>
     <key>NSCameraUsageDescription</key><string>仅在手动开启的音视频测试中预览 TNT go 摄像头，不保存或上传画面。</string>
-    <key>NSMicrophoneUsageDescription</key><string>软件音量功能需要读取 TNT Go 回环音频；手动测试时可检测 TNT go 麦克风电平。不保存或上传录音。</string>
+    <key>NSMicrophoneUsageDescription</key><string>仅在手动开启的音频测试中检测 TNT go 麦克风电平。软件音量使用输出共享环，不读取麦克风。不保存或上传录音。</string>
     <key>NSAppleEventsUsageDescription</key><string>键盘 Fn 快捷键与三指轻扫手势需要通过 System Events 发送 Spotlight、截图、调度中心和切换桌面的系统快捷键。</string>
 </dict>
 </plist>
