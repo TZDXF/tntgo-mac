@@ -127,7 +127,7 @@ struct SettingsView: View {
             Button("取消", role: .cancel) {}
             Button("卸载", role: .destructive) { uninstallSoftwareVolumeDriver() }
         } message: {
-            Text("卸载前会先把系统默认输出切回 TNT go USB 扬声器（未连接时切回内置扬声器），然后请求管理员授权删除驱动并重启 coreaudiod。卸载后“TNT go 软件音量”会从系统声音设置里消失。")
+            Text("卸载前会先把系统默认输出切回 TNT go USB 扬声器（未连接时切回内置扬声器），然后请求管理员授权删除驱动并重启 coreaudiod。卸载后“TNT Go”会从系统声音设置里消失。")
         }
     }
 
@@ -819,7 +819,7 @@ struct SettingsView: View {
                 }
                 Divider()
                 HStack {
-                    Text("系统默认输出指向 App 自带的虚拟声卡，音量和静音在虚拟声卡层作用于采样数据，再由 App 转发到 TNT go USB 扬声器。麦克风始终使用物理 USB 输入，不创建虚拟输入设备。安装或更新驱动需要管理员授权并重启 coreaudiod，声音会短暂中断。")
+                    Text("系统默认输出指向 TNT Go 虚拟声卡，音量和静音在虚拟声卡层作用于采样数据，再由 App 读取回环并转发到 TNT go USB 扬声器。读取回环需要麦克风权限；系统默认麦克风仍使用物理 USB 输入。安装或更新驱动需要管理员授权并重启 coreaudiod，声音会短暂中断。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineSpacing(2)
@@ -884,7 +884,7 @@ struct SettingsView: View {
         let router = model.virtualAudio
         if router.isRouted { return "已启用" }
         if router.virtualDevicePresent { return router.canActivate ? "启用软件音量" : "等待设备" }
-        return router.canInstall ? "安装软件音量驱动" : "缺少驱动"
+        return router.canInstall ? "安装 TNT Go 驱动" : "缺少驱动"
     }
 
     private var softwareVolumeActionDisabled: Bool {

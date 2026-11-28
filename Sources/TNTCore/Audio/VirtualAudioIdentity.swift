@@ -1,33 +1,41 @@
 import Foundation
 
-/// Identity and routing rules for the self-hosted virtual audio device.
-///
-/// These constants are the contract between three places that must agree:
-/// the HAL plug-in (`Audio/TNTGoSoftwareVolume`, UID and bundle ID), the app
-/// side that finds the device and the physical speaker, and the migration code
-/// that cleans up the BlackHole-based device shipped before this change. They
-/// live here, not in the driver, so the app and the tests can reason about them
-/// without loading an audio driver.
+/// Identity and routing rules for the source-built TNT Go loopback device.
+/// BlackHole's compile-time constants provide the product name and UID; the
+/// app discovers the device by that UID rather than its display name.
 public enum VirtualAudioIdentity {
-    /// Bundle identifier of the HAL plug-in inside `TNTGoSoftwareVolume.driver`.
-    public static let pluginBundleIdentifier = "dev.tntgo.mac.softwarevolume"
+    /// Bundle identifier of the source-built TNT Go HAL plug-in.
+    public static let pluginBundleIdentifier = "dev.tntgo.mac.blackhole"
 
     /// Device UID the plug-in publishes. Stable across installs so the app can
     /// find the device by UID instead of by name or index.
-    public static let deviceUID = "dev.tntgo.mac.softwarevolume"
+    public static let deviceUID = "TNTGo_UID"
 
     /// User-visible device name as declared by the plug-in.
-    public static let deviceName = "TNT go 软件音量"
+    public static let deviceName = "TNT Go"
 
-    /// UID of the previous BlackHole-based device. The driver is no longer
-    /// shipped, but an existing installation can survive an app update, so the
-    /// migration path must keep recognising it.
+    /// UID of the first custom BlackHole-based device. Kept for source
+    /// compatibility and for callers that only need the oldest identifier.
     public static let legacyDeviceUID = "dev.tntgo.mac.virtualaudio"
 
-    /// Bundle name of the driver this app installs.
-    public static let driverBundleName = "TNTGoSoftwareVolume.driver"
+    /// Every retired virtual device must be detached during migration.
+    public static let retiredDeviceUIDs = [
+        "dev.tntgo.mac.virtualaudio",
+        "dev.tntgo.mac.softwarevolume",
+        "BlackHole2ch_UID",
+    ]
 
-    /// Bundle name of the removed BlackHole-based driver.
+    /// Bundle name of the source-built driver installed by the app.
+    public static let driverBundleName = "TNTGo.driver"
+
+    /// Bundle names of the retired custom and stock BlackHole drivers.
+    public static let retiredDriverBundleNames = [
+        "TNTGoVirtualAudio.driver",
+        "TNTGoSoftwareVolume.driver",
+        "BlackHole2ch.driver",
+    ]
+
+    /// Oldest retired bundle name, retained for legacy repair call sites.
     public static let legacyDriverBundleName = "TNTGoVirtualAudio.driver"
 
     /// Where HAL plug-ins are installed; writing here needs administrator
@@ -47,7 +55,8 @@ public enum VirtualAudioIdentity {
     }
 
     public static func isLegacyVirtualUID(_ uid: String?) -> Bool {
-        uid == legacyDeviceUID
+        guard let uid else { return false }
+        return retiredDeviceUIDs.contains(uid)
     }
 
     /// True for any UID naming a virtual device from either generation, which is
@@ -83,7 +92,7 @@ public enum VirtualAudioIdentity {
             return .idle
         }
         guard virtualDevicePresent else {
-            return .blocked("未检测到 TNT go 软件音量设备，请重新安装驱动")
+            return .blocked("未检测到 TNT Go，请重新安装驱动")
         }
         guard physicalSpeakerPresent else {
             return .blocked("未找到 TNT go USB 扬声器，请检查连接")

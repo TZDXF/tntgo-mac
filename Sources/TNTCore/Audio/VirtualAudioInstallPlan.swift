@@ -1,14 +1,14 @@
 import Foundation
 
-/// The shell script the app hands to `osascript ... with administrator
-/// privileges` when the user installs or removes the HAL driver.
+/// Authorized commands used after the app has downloaded, verified, and
+/// installs the source-built TNT Go driver bundled in the app.
 ///
 /// Kept as data (not a string built inline in the installer) so the exact
 /// authorized command list can be asserted in tests: what is deleted, in which
-/// order, and that only the two known bundles are touched.
+/// order, and that only the known bundles are touched.
 public enum VirtualAudioInstallPlan {
     /// Builds the install script: create the HAL directory, *replace* the
-    /// installed bundle, drop the retired one, restart `coreaudiod`.
+    /// installed bundle, drop both retired custom drivers, restart `coreaudiod`.
     ///
     /// `rm -rf` before `ditto` is deliberate. `ditto` merges into an existing
     /// directory, and a file left over from a previous version breaks the bundle
@@ -23,7 +23,10 @@ public enum VirtualAudioInstallPlan {
             "/bin/mkdir -p \(shellQuote(driverDirectory))",
             "/bin/rm -rf \(shellQuote(installed))",
             "/usr/bin/ditto \(shellQuote(sourcePath)) \(shellQuote(installed))",
-            "/bin/rm -rf \(shellQuote(legacyPath(driverDirectory)))",
+            "/usr/sbin/chown -R root:wheel \(shellQuote(installed))",
+        ] + retiredDriverPaths(driverDirectory).map {
+            "/bin/rm -rf \(shellQuote($0))"
+        } + [
             "/usr/bin/killall coreaudiod",
         ]
     }
@@ -36,13 +39,17 @@ public enum VirtualAudioInstallPlan {
     ) -> [String] {
         [
             "/bin/rm -rf \(shellQuote("\(driverDirectory)/\(VirtualAudioIdentity.driverBundleName)"))",
-            "/bin/rm -rf \(shellQuote(legacyPath(driverDirectory)))",
+        ] + retiredDriverPaths(driverDirectory).map {
+            "/bin/rm -rf \(shellQuote($0))"
+        } + [
             "/usr/bin/killall coreaudiod",
         ]
     }
 
-    public static func legacyPath(_ driverDirectory: String) -> String {
-        "\(driverDirectory)/\(VirtualAudioIdentity.legacyDriverBundleName)"
+    public static func retiredDriverPaths(_ driverDirectory: String) -> [String] {
+        VirtualAudioIdentity.retiredDriverBundleNames.map {
+            "\(driverDirectory)/\($0)"
+        }
     }
 
     /// Wraps the command list into the single AppleScript statement that asks

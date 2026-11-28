@@ -1,14 +1,9 @@
 import Foundation
 import TNTCore
 
-/// Copies the signed driver bundled inside this app into the system HAL
-/// directory. macOS asks the user for administrator authorization, and
-/// `coreaudiod` is restarted so the new plug-in is loaded.
-///
-/// The same routine also removes the previous BlackHole-based driver bundle,
-/// because two generations of the same device with different UIDs must never be
-/// installed side by side. The command list itself lives in
-/// `VirtualAudioInstallPlan` so it can be asserted in tests.
+/// Copies the source-built TNT Go driver bundled inside the app into the HAL
+/// directory with administrator authorization. The driver is BlackHole-derived
+/// GPLv3 code; its source and license are included in the repository.
 enum VirtualAudioInstaller {
     enum InstallError: LocalizedError {
         case driverNotBundled
@@ -16,32 +11,28 @@ enum VirtualAudioInstaller {
 
         var errorDescription: String? {
             switch self {
-            case .driverNotBundled: return "App 中缺少虚拟音频驱动"
+            case .driverNotBundled: return "App 中缺少 TNT Go 音频驱动"
             case .failed(let detail): return detail
             }
         }
     }
 
-    /// True when the app bundle carries the driver that should be installed.
     static var bundledDriverURL: URL? {
         Bundle.main.resourceURL?
             .appendingPathComponent(VirtualAudioIdentity.driverBundleName, isDirectory: true)
     }
 
     static func install(completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
-        guard let driver = bundledDriverURL else {
+        guard let driver = bundledDriverURL,
+              FileManager.default.fileExists(atPath: driver.path) else {
             Task { @MainActor in completion(.failure(InstallError.driverNotBundled)) }
             return
         }
-        runAuthorized(
-            VirtualAudioInstallPlan.install(sourcePath: driver.path),
-            completion: completion
-        )
+        runAuthorized(VirtualAudioInstallPlan.install(sourcePath: driver.path), completion: completion)
     }
 
-    /// Removes the installed driver. The caller (`VirtualAudioRouter.uninstall`)
-    /// must have restored the default output first, otherwise the system would be
-    /// pointing at a bundle that is about to vanish.
+    /// Restores physical output in the caller, then removes the current driver
+    /// and every retired generation, including the stock BlackHole 2ch bundle.
     static func uninstall(completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
         runAuthorized(VirtualAudioInstallPlan.uninstall(), completion: completion)
     }

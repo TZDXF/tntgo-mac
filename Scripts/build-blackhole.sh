@@ -1,0 +1,29 @@
+#!/bin/zsh
+set -euo pipefail
+
+cd "${0:A:h}/.."
+if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+
+DRIVER="dist/TNTGo.driver"
+rm -rf "$DRIVER"
+mkdir -p "$DRIVER/Contents/MacOS" "$DRIVER/Contents/Resources"
+
+# BlackHole v0.7.1, built from the included GPLv3 source with product-specific
+# compile-time names. Do not run codesign here: the linker's arm64 signature is
+# accepted by the Core Audio host, while replacing it also replaces the flags.
+xcrun clang \
+    -bundle -fPIC -O2 -Wall -Wno-format-extra-args \
+    -mmacosx-version-min=13.0 \
+    -arch arm64 -arch x86_64 \
+    -DDEBUG=0 -include Audio/TNTGoBlackHole/Config.h \
+    Audio/TNTGoBlackHole/BlackHole.c \
+    -framework CoreAudio -framework CoreFoundation -framework Accelerate \
+    -o "$DRIVER/Contents/MacOS/TNTGo"
+
+cp Audio/TNTGoBlackHole/Info.plist "$DRIVER/Contents/Info.plist"
+cp Audio/TNTGoBlackHole/LICENSE "$DRIVER/Contents/Resources/LICENSE"
+plutil -lint "$DRIVER/Contents/Info.plist"
+
+printf 'Built: %s\n' "${PWD}/$DRIVER"

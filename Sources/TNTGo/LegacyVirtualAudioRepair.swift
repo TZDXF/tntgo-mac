@@ -10,18 +10,16 @@ import TNTCore
 /// installation can survive an app update. This repair detaches it so audio
 /// keeps working and microphone input stays on the physical USB endpoint.
 ///
-/// The current driver (`dev.tntgo.mac.softwarevolume`) is *not* repaired away:
-/// it is the product's own output device, and while it is the default output the
-/// app's router plays its PCM to the physical speaker.
+/// The current TNTGo_UID device is *not* repaired away. Older custom devices
+/// and the replaced stock BlackHole2ch_UID are detached by this migration.
 enum LegacyVirtualAudioRepair {
-    private static let legacyUID = VirtualAudioIdentity.legacyDeviceUID
-    private static let legacyDriverPath = VirtualAudioIdentity.driverDirectory + "/"
-        + VirtualAudioIdentity.legacyDriverBundleName
-    private static let physicalUIDPrefix = VirtualAudioIdentity.physicalUIDPrefix
+    private static let legacyDriverPaths = VirtualAudioIdentity.retiredDriverBundleNames.map {
+        VirtualAudioIdentity.driverDirectory + "/" + $0
+    }
 
     /// True when the retired driver bundle is still present on disk.
     static var legacyDriverInstalled: Bool {
-        FileManager.default.fileExists(atPath: legacyDriverPath)
+        legacyDriverPaths.contains(where: FileManager.default.fileExists(atPath:))
     }
 
     static func restoreIfNeeded() {

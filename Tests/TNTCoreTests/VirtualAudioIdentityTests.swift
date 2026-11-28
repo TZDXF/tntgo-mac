@@ -89,7 +89,7 @@ final class VirtualAudioIdentityTests: XCTestCase {
                 virtualDevicePresent: false,
                 physicalSpeakerPresent: true
             ),
-            .blocked("未检测到 TNT go 软件音量设备，请重新安装驱动")
+            .blocked("未检测到 TNT Go，请重新安装驱动")
         )
     }
 
@@ -152,6 +152,15 @@ final class VirtualAudioIdentityTests: XCTestCase {
         )
     }
 
+
+    func testRetiredUIDsAreLegacyButTNTGoIsCurrent() {
+        XCTAssertTrue(VirtualAudioIdentity.isLegacyVirtualUID("dev.tntgo.mac.virtualaudio"))
+        XCTAssertTrue(VirtualAudioIdentity.isLegacyVirtualUID("dev.tntgo.mac.softwarevolume"))
+        XCTAssertTrue(VirtualAudioIdentity.isLegacyVirtualUID("BlackHole2ch_UID"))
+        XCTAssertEqual(VirtualAudioIdentity.deviceUID, "TNTGo_UID")
+        XCTAssertEqual(VirtualAudioIdentity.driverBundleName, "TNTGo.driver")
+    }
+
     // MARK: - Legacy repair
 
     func testRepairDoesNothingWithoutTheLegacyDevice() {
@@ -188,7 +197,7 @@ final class VirtualAudioIdentityTests: XCTestCase {
     }
 
     func testRepairKeepsTheNewDeviceAsDefault() {
-        // The product's own device is a valid default output while the router
+        // TNT Go is a valid default output while the router
         // runs; the migration must not pull the system off it.
         let plan = VirtualAudioIdentity.repairPlan(
             legacyPresent: true,

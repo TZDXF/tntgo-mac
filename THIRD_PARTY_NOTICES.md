@@ -11,21 +11,20 @@
 仓库的源码或二进制文件打包进产物。旧式 kext、关闭 SIP 或在脚本中保存用户密码的
 方案均未采用。上述项目名称和链接仅用于来源说明，不代表其作者背书。
 
-# 打包的第三方组件
+# BlackHole（TNT Go 定制驱动）
 
-**无。** 产物中不含任何第三方源码或二进制文件。
+软件音量驱动基于 Existential Audio 的 BlackHole v0.7.1 源码构建：
 
-# 虚拟音频驱动（TNTGoSoftwareVolume.driver）
+- 上游项目：<https://github.com/ExistentialAudio/BlackHole>
+- 对应源码提交：`e2b22aaaba4e507a097131704bf96dabc004d9cf`
+- 源码：`Audio/TNTGoBlackHole/BlackHole.c`
+- 许可证：`Audio/TNTGoBlackHole/LICENSE`（GNU GPL v3）
+- 定制配置：`Audio/TNTGoBlackHole/Config.h` 和 `Info.plist`
 
-`Audio/TNTGoSoftwareVolume/` 下的 HAL AudioServerPlugIn 是本工程的自有实现
-（Copyright © 2026 TZDXF），随本仓库一同分发；仓库目前没有单独的 LICENSE 文件，
-因此驱动不对第三方单独授权，只在本项目内使用。它没有复用 BlackHole、Loopback 或
-任何其他第三方音频驱动的代码或二进制；此前的 `Audio/TNTGoVirtualAudio`（BlackHole
-派生）已从仓库移除，也没有从历史提交（例如 `0387a16`）中恢复。
+定制内容仅限产品名称、UID、bundle ID、工厂 UUID、界面元数据和可见性配置。
+设备显示为 **TNT Go**，不使用 BlackHole 图标。仓库包含对应完整源码和许可证；
+构建出的驱动也会携带 LICENSE。App 通过 Core Audio / AUHAL 与该独立驱动进程通信，
+不把 BlackHole 源码链接进 App 可执行文件。
 
-实现依据 Apple 公开文档与 SDK 头文件（`CoreAudio/AudioServerPlugIn.h`、
-`CoreAudio/AudioHardware.h`、`CoreAudioTypes`）。这些头文件只作为 API 说明使用，
-其内容不随产物分发。Apple、macOS、CoreAudio 为 Apple Inc. 的商标。
-
-驱动与 App 共用的共享环形缓冲区（`Sources/TNTGoRingC/`）同样为本工程自有实现，
-并同时编译进驱动 bundle 与 App，以保证两端的内存布局来自同一份代码。
+BlackHole 名称、标志、包设计、美术资源和商标归 Existential Audio Inc. 所有。
+官方预制安装包不再作为 App 资源分发；当前安装的是本仓库从源码构建的定制版本。
