@@ -5,6 +5,7 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var selectedPage: SettingsPage? = .general
     @State private var showingMediaTest = false
+    @State private var showingUninstallConfirmation = false
     @State private var pencilPIN = ""
 
     private var currentPage: SettingsPage {
@@ -121,6 +122,12 @@ struct SettingsView: View {
             model.media.stopCapture()
         } content: {
             MediaDeviceView(model: model.media)
+        }
+        .alert("卸载 TNT go 软件音量驱动？", isPresented: $showingUninstallConfirmation) {
+            Button("取消", role: .cancel) {}
+            Button("卸载", role: .destructive) { uninstallSoftwareVolumeDriver() }
+        } message: {
+            Text("卸载前会先把系统默认输出切回 TNT go USB 扬声器（未连接时切回内置扬声器），然后请求管理员授权删除驱动并重启 coreaudiod。卸载后“TNT go 软件音量”会从系统声音设置里消失。")
         }
     }
 
@@ -795,6 +802,66 @@ struct SettingsView: View {
                 }
             }
 
+            SettingsCard("软件音量") {
+                HStack(alignment: .center, spacing: 12) {
+                    deviceIcon("speaker.wave.2", connected: model.virtualAudio.virtualDevicePresent)
+                    settingsLabel(
+                        "TNT go 软件音量",
+                        detail: model.virtualAudio.statusText
+                    )
+                    Spacer(minLength: 16)
+                    StatusBadge(
+                        model.virtualAudio.isRouted ? "已接管输出" : "未启用",
+                        color: model.virtualAudio.isRouted ? .green : .secondary,
+                        systemImage: model.virtualAudio.isRouted
+                            ? "checkmark.circle.fill" : "circle"
+                    )
+                }
+                Divider()
+                HStack {
+                    Text("系统默认输出指向 App 自带的虚拟声卡，音量和静音在虚拟声卡层作用于采样数据，再由 App 转发到 TNT go USB 扬声器。麦克风始终使用物理 USB 输入，不创建虚拟输入设备。安装或更新驱动需要管理员授权并重启 coreaudiod，声音会短暂中断。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    Button(softwareVolumePrimaryTitle) {
+                        performSoftwareVolumePrimaryAction()
+                    }
+                    .disabled(softwareVolumeActionDisabled)
+                }
+                Divider()
+                HStack(spacing: 10) {
+                    Toggle("启用软件音量", isOn: Binding(
+                        get: { model.virtualAudio.isRouted },
+                        set: { enabled in
+                            if enabled {
+                                performSoftwareVolumePrimaryAction()
+                            } else {
+                                model.virtualAudio.deactivate()
+                            }
+                        }
+                    ))
+                    .disabled(!model.virtualAudio.isRouted && !model.virtualAudio.canActivate)
+                    Spacer()
+                    if model.virtualAudio.isRouted {
+                        Button("切回 USB 扬声器") { model.virtualAudio.deactivate() }
+                    }
+                }
+                if model.virtualAudio.installedDriverPresent {
+                    Divider()
+                    HStack(alignment: .center, spacing: 12) {
+                        settingsLabel(
+                            "卸载驱动",
+                            detail: "先在授权卸载前切回物理扬声器，再删除 /Library/Audio/Plug-Ins/HAL 下的驱动并重启 coreaudiod"
+                        )
+                        Spacer(minLength: 16)
+                        Button("卸载驱动…") { showingUninstallConfirmation = true }
+                        .disabled(model.virtualAudio.uninstallInFlight)
+                    }
+                }
+            }
+
             SettingsCard("摄像头与麦克风") {
                 mediaStatusRow("摄像头", name: model.media.cameraName, connected: model.media.cameraConnected, icon: "camera")
                 Divider()
@@ -809,6 +876,54 @@ struct SettingsView: View {
                         showingMediaTest = true
                     }
                 }
+            }
+        }
+    }
+
+    private var softwareVolumePrimaryTitle: String {
+        let router = model.virtualAudio
+        if router.isRouted { return "已启用" }
+        if router.virtualDevicePresent { return router.canActivate ? "启用软件音量" : "等待设备" }
+        return router.canInstall ? "安装软件音量驱动" : "缺少驱动"
+    }
+
+    private var softwareVolumeActionDisabled: Bool {
+        let router = model.virtualAudio
+        if router.isRouted { return true }
+        if router.virtualDevicePresent { return !router.canActivate }
+        return !router.canInstall
+    }
+
+    private func uninstallSoftwareVolumeDriver() {
+        model.virtualAudio.uninstall { result in
+            if case .failure(let error) = result {
+                model.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    private func performSoftwareVolumePrimaryAction() {
+        let router = model.virtualAudio
+        if router.virtualDevicePresent {
+            Task { @MainActor in
+                do {
+                    try await router.activate()
+                } catch {
+                    model.lastError = error.localizedDescription
+                }
+                router.refresh()
+            }
+            return
+        }
+        VirtualAudioInstaller.install { result in
+            switch result {
+            case .success:
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    model.virtualAudio.refresh()
+                }
+            case .failure(let error):
+                model.lastError = error.localizedDescription
+                model.virtualAudio.refresh()
             }
         }
     }

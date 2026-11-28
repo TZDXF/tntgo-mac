@@ -13,7 +13,10 @@
 - TNT go 实体键盘 Fn 快捷键：Esc 返回、F1 Spotlight、F2 切换应用、语音键系统听写、F7–F9 音量、F12 截图。
 - 读取 TNT go 完整电池报告，在设置页显示充电状态与电压、电流、温度，菜单栏同步显示电量及充电图标，每 30 秒刷新。
 - 原生 UVC 摄像头与 USB 麦克风检测、相机预览、麦克风实时电平和权限入口。
-- 麦克风始终使用 TNT go 物理 USB 音频输入，不安装或创建虚拟音频设备。
+- 自研虚拟声卡（`Audio/TNTGoSoftwareVolume`，HAL AudioServerPlugIn）：系统默认输出可指向
+  “TNT go 软件音量”，音量和静音在虚拟设备层作用于采样数据，再由 App 把回环音频写到
+  TNT go 物理 USB 扬声器；不依赖 BlackHole 等第三方驱动。
+- 麦克风始终使用 TNT go 物理 USB 音频输入，不创建虚拟输入设备。
 - 触屏坐标映射到指定显示器，支持显示器旋转。
 - 平板式触屏：抬起确认轻点/双击、按住右键、智能直接拖拽或页面平移。
 - 手指接触期间隐藏指针，抬手立即恢复；点击、滚动和缩放不发送额外定位事件。
@@ -91,12 +94,78 @@ TNT go 的摄像头和麦克风使用标准协议，macOS 会直接驱动，**�
 手动开启相机预览和麦克风实时电平；首次使用需要分别授予摄像头和麦克风权限。
 只有测试期间才会采集，关闭面板即停止，不保存或上传音视频，也不回放麦克风声音。
 
-音频输入始终使用 `Smartisan TNT go` 物理 USB 麦克风，不创建虚拟输入设备，也不
-需要麦克风权限回环采集；麦克风权限仅用于手动电平测试。
+音频输入始终使用 `Smartisan TNT go` 物理 USB 麦克风，不创建虚拟输入设备，软件
+音量也不需要麦克风权限或回环采集；麦克风权限仅用于手动电平测试。
 
-旧版本安装过 `TNTGoVirtualAudio.driver` 时，新版启动会自动把默认输入/输出从虚拟
-设备切回 TNT go 物理端点。驱动文件不会自动删除；可执行
-`Scripts/remove-legacy-virtual-audio.sh` 完成管理员授权后移除旧驱动。
+## TNT go 软件音量
+
+TNT go 的 USB 扬声器只声明静音、不声明音量，且实测其静音命令不会真正停止播放。
+为了在不依赖第三方驱动的前提下得到可用的音量与静音，本工程自带一个自己写的
+macOS HAL 音频驱动，只为本产品服务：
+
+- 驱动源码 `Audio/TNTGoSoftwareVolume/TNTGoSoftwareVolume.c`，按 Apple 公开的
+  `CoreAudio/AudioServerPlugIn.h` 与 `AudioHardware.h` 约定实现，不使用 BlackHole、
+  Loopback 或其他第三方驱动的源码或二进制（详见 `THIRD_PARTY_NOTICES.md`）。
+- 设备 UID `dev.tntgo.mac.softwarevolume`，名称“TNT go 软件音量”，传输类型 virtual。
+- **只有输出流**。驱动不声明任何输入流，macOS 因此不会出现虚拟麦克风，App 也无需
+  麦克风权限；物理 USB 麦克风保持为系统输入。
+- 音量和静音是本设备的真实设备属性（`kAudioDevicePropertyVolumeScalar` 与
+  `kAudioDevicePropertyMute`），系统音量 UI、媒体键和 App 滑块读写的是同一份状态。
+  增益在驱动的 `WriteMix` 阶段直接作用在混合后的 PCM 上，不依赖扬声器固件。
+- 驱动把处理后的 PCM 写入一个 48 kHz 立体声 float32 的共享环形缓冲区，App 用绑定到
+  TNT go 物理 USB 扬声器的 HAL 输出 AudioUnit 读取并播放。共享内存是首选通道，
+  若驱动宿主沙箱不允许则回退到 `/Library/Preferences/Audio/Data` 下的独立文件
+  （App 的状态行会写明当前用的是哪一种）。
+
+使用方式：菜单栏“TNT go 软件音量”区域或设置的“软件音量”卡片点击“安装软件音量驱动”，
+在系统要求的管理员授权后驱动被复制到 `/Library/Audio/Plug-Ins/HAL`（先用 `rm -rf`
+清掉同名旧 bundle 再 `ditto`，同时删除旧的 `TNTGoVirtualAudio.driver`）并重启
+`coreaudiod`；随后点击“启用软件音量”把系统默认输出切到该设备，App 开始把回环音频
+写到 USB 扬声器。也可以直接在系统“声音”设置里选择该设备。
+
+**接管期间**退出 App、点击“切回 USB 扬声器”或卸载驱动，都会把默认输出切回物理
+扬声器（物理扬声器不在时切回内置扬声器），避免留下无人播放的虚拟输出。若从未启用
+软件音量（没把系统默认输出交给本 App），启动或退出 App 都不会改动系统默认输出，
+也不碰驱动；只是打开设置页看一眼再退出是安全的。
+
+失败回退：启用前先建立转发链路再切换默认输出，转发打不开就不动系统默认设备；若切换
+默认输出时第二个选择子写入失败，会把改过的 `DefaultOutput` / `DefaultSystemOutput`
+一起还原；启用后若物理扬声器被拔出，App 停止转发并把默认输出回退到物理扬声器，
+连物理扬声器也不在时回退到内置扬声器，并在菜单与设置里说明原因。
+
+卸载：菜单栏“TNT go 软件音量”区域的“卸载驱动…”或设置页“软件音量”卡片里的
+“卸载驱动…”都会先切回物理扬声器（未连接时切回内置扬声器）、再请求管理员授权删除
+`/Library/Audio/Plug-Ins/HAL/TNTGoSoftwareVolume.driver` 并重启 `coreaudiod`。接管期间
+退出 App 也走同一条回退顺序，所以 App 已经退出后默认输出早已回到物理扬声器或内置
+扬声器；此时在终端执行同样效果的授权命令即可（需自行输入管理员密码）：
+
+```zsh
+sudo rm -rf /Library/Audio/Plug-Ins/HAL/TNTGoSoftwareVolume.driver && sudo killall coreaudiod
+```
+
+手工命令不会替你改默认输出：若当前正接管输出，请先退出 App（或在 App 里点
+“切回 USB 扬声器”）再执行它；从未启用过则直接执行即可。
+
+旧一代驱动（`TNTGoVirtualAudio.driver`，BlackHole 方案遗留）仍用
+`Scripts/remove-legacy-virtual-audio.sh` 清理；它不会碰新一代驱动。
+
+旧版本（BlackHole 方案）安装过 `TNTGoVirtualAudio.driver` 时，新版启动会自动把默认
+输入/输出从旧虚拟设备切回 TNT go 物理端点；迁移逻辑保留旧 UID
+`dev.tntgo.mac.virtualaudio` 的识别，不会把新的自有设备当成旧设备处理。
+
+限制与已知边界：
+
+- 共享通道两种后端（POSIX shm 与文件回退）都可用；每次创建环都会写会话戳，App 挂接时
+  优先选择会话更新的那个，因此沙箱拒绝删除上一代残留 shm 对象时不会挂到死环上。会话戳
+  以内核启动时间（`KERN_BOOTTIME`）+ 本次启动的 uptime 组成，而不是纯 `mach_absolute_time()`：
+  文件回退环落在磁盘上会跨重启存活，而 uptime 每次开机从零开始，用纯 uptime 会让上一关机
+  时段留下的文件环看起来比本启动周期的新环更新。环内的 IO 心跳只反映“是否有应用正在往
+  虚拟设备播放”，空闲时不动属正常，所以它只作为状态显示，不作为超时判据。
+- macOS 13 没有音频进程 tap（`AudioHardwareCreateProcessTap` 自 macOS 14.2 起
+  才可用），所以本方案不是“抓取任意 App 的输出”，而是让系统默认输出整体指向自有
+  虚拟设备。这与原需求一致；若未来要支持“保持物理扬声器为默认、只处理某个 App”，
+  需要 macOS 14.2+ 的 process tap，届时可作为可选路径增加，不影响本条默认路径。
+
 
 ## 电池电量
 
@@ -463,6 +532,27 @@ Scripts/build-app.sh release
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift test
 ```
+
+软件音量驱动不依赖 Xcode 工程，单独构建与验证：
+
+```zsh
+Scripts/build-virtual-audio.sh        # 构建 dist/TNTGoSoftwareVolume.driver
+Scripts/test-virtual-audio.sh         # 驱动接口测试（不需要管理员授权）
+Scripts/test-virtual-audio-route.sh   # 真机回环验证（需要接着 TNT go，会响约 2 秒）
+```
+
+`Scripts/test-virtual-audio-route.sh` 不带参数时就使用内置的 TNT go UID 前缀；如果选中的
+输出设备不是 TNT go（例如只接了 HDMI 显示器），脚本会打印 `SKIP` 而不是 `OK`，避免把
+“播到别的设备”当成通过。
+
+`Scripts/test-virtual-audio.sh` 通过 `CFPlugIn` 按 coreaudiod 的方式加载驱动，直接驱动
+`AudioServerPlugIn` 接口，检查设备身份、只有输出流、控制对象图、音量/静音属性可读写、
+`WriteMix` 确实按增益缩放采样、静音输出为零、零时间戳对齐、作用域/元素边界，以及消费者
+能挂接共享环。`TNTGO_RING_FORCE_FILE=1` 可强制走文件回退通道，用来验证沙箱拒绝 POSIX shm 时的路径。
+`Scripts/test-virtual-audio-route.sh` 用替身生产者按墙钟时间写共享环，再由
+`TNTGoAudioOutputStart` 把音频播到 TNT go 物理 USB 扬声器，检查实际播放速率、欠载与
+时钟漂移跳过。两者都覆盖不到「已安装的驱动被 coreaudiod 接受」：那需要管理员授权写入
+`/Library/Audio/Plug-Ins/HAL`，只能由使用者在真机授权后确认。
 
 也可以直接用 Xcode 打开 `Package.swift`。
 

@@ -23,6 +23,9 @@ struct PenInputSample: Equatable {
 final class AppModel: ObservableObject {
     let media = MediaDeviceModel()
     let pencil = PencilBluetoothModel()
+    /// Software-volume route: the system default output can be the app's own
+    /// virtual device, whose PCM is played to the physical TNT go speaker.
+    let virtualAudio = VirtualAudioRouter()
     /// Synchronous stream for the drawing board. Unlike `@Published`, this does
     /// not coalesce adjacent pen reports before SwiftUI renders the next frame.
     let penSamples = PassthroughSubject<PenInputSample, Never>()
@@ -295,6 +298,9 @@ final class AppModel: ObservableObject {
     var nativeTouchCanRequest: Bool { nativeDriver.canRequestActivation }
 
     init() {
+        // A retired virtual device may still be the system default output from
+        // an earlier installation; detach it before anything else touches
+        // audio defaults.
         LegacyVirtualAudioRepair.restoreIfNeeded()
         let storedAutoKeyboard = defaults.object(forKey: "autoKeyboardEnabled") as? Bool ?? false
         let storedAutoHide = defaults.bool(forKey: "autoKeyboardHideOnFocusLoss")
@@ -454,6 +460,10 @@ final class AppModel: ObservableObject {
 
     func shutdown() {
         refreshTimer?.invalidate()
+        // Restore the physical speaker as the default output before quitting;
+        // leaving the system pointed at a virtual device with no consumer would
+        // silence all audio.
+        virtualAudio.shutdown()
         autoKeyboard.stop()
         resetKeyboard()
         hid.stop()
@@ -469,6 +479,7 @@ final class AppModel: ObservableObject {
 
     func refresh() {
         mapper.refresh()
+        virtualAudio.refresh()
         if autoKeyboardEnabled { autoKeyboard.refreshStatus() }
         displays = mapper.displays
         let wasEventPostingGranted = eventPostingGranted

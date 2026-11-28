@@ -87,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settings = NSMenuItem(title: "设置与权限…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
+        setupVirtualAudioItem(model, menu: menu)
         let touch = NSMenuItem(title: "启用触屏", action: #selector(toggleTouch), keyEquivalent: "")
         touch.target = self
         touch.tag = 10
@@ -110,7 +111,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateStatusIcon()
     }
 
+    /// The software-volume controls live in their own menu item view, so the
+    /// slider keeps working while the menu is open and its state can be
+    /// refreshed from the router on every menu update.
+    private func setupVirtualAudioItem(_ model: AppModel, menu: NSMenu) {
+        let item = NSMenuItem(title: "TNT go 软件音量", action: nil, keyEquivalent: "")
+        item.tag = 14
+        let hosting = NSHostingView(rootView: VirtualAudioMenuView(
+            router: model.virtualAudio,
+            onPrimaryAction: { [weak self] in self?.performVirtualAudioPrimaryAction() },
+            onDeactivate: { [weak self] in self?.model?.virtualAudio.deactivate() },
+            onUninstall: { [weak self] in self?.confirmVirtualAudioUninstall() }
+        ))
+        hosting.frame = NSRect(x: 0, y: 0, width: 320, height: 196)
+        item.view = hosting
+        menu.insertItem(item, at: 3)
+    }
+
+    /// Authorized removal of the installed driver. Asking first keeps a
+    /// mis-click from tearing the driver out; the confirmation says what happens
+    /// to the default output.
+    private func confirmVirtualAudioUninstall() {
+        guard let model else { return }
+        let alert = NSAlert()
+        alert.messageText = "卸载 TNT go 软件音量驱动？"
+        // Written without continuation indentation: a multi-line Swift string
+        // literal keeps its leading whitespace, which used to show up as runs of
+        // eight spaces in the rendered alert.
+        alert.informativeText = """
+        卸载前会先把系统默认输出切回 TNT go USB 扬声器（未连接时切回内置扬声器），
+        然后请求管理员授权删除 /Library/Audio/Plug-Ins/HAL 下的驱动并重启 coreaudiod。
+        卸载后“TNT go 软件音量”会从系统声音设置里消失。
+        """
+        alert.addButton(withTitle: "卸载")
+        alert.addButton(withTitle: "取消")
+        alert.alertStyle = .warning
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        model.virtualAudio.uninstall { result in
+            if case .failure(let error) = result {
+                model.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    /// Installs the driver first when it is missing, then activates the route.
+    private func performVirtualAudioPrimaryAction() {
+        guard let model else { return }
+        if model.virtualAudio.virtualDevicePresent {
+            Task { @MainActor in
+                do {
+                    try await model.virtualAudio.activate()
+                } catch {
+                    model.virtualAudio.refresh()
+                    model.lastError = error.localizedDescription
+                }
+                model.virtualAudio.refresh()
+            }
+            return
+        }
+        installVirtualAudioDriver()
+    }
+
+    private func installVirtualAudioDriver() {
+        guard let model else { return }
+        VirtualAudioInstaller.install { result in
+            switch result {
+            case .success:
+                // The installer restarts coreaudiod; the new device appears a
+                // moment later, so refresh after the daemon has come back.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    model.virtualAudio.refresh()
+                }
+            case .failure(let error):
+                model.lastError = error.localizedDescription
+                model.virtualAudio.refresh()
+            }
+        }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
+        model?.virtualAudio.refresh()
         updateStatusMenu()
     }
 
@@ -140,6 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.item(withTag: 11)?.state = model.trackpadEnabled ? .on : .off
         menu.item(withTag: 12)?.state = model.virtualTrackpadVisible ? .on : .off
         menu.item(withTag: 13)?.state = model.virtualKeyboardVisible ? .on : .off
+        menu.item(withTag: 14)?.isHidden = !model.virtualAudio.shouldShowMenuControls
     }
 
     private func updateStatusIcon() {
