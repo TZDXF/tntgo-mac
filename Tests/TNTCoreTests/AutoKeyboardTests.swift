@@ -677,11 +677,13 @@ final class AutoKeyboardTests: XCTestCase {
     func testTextInputRolesMatchTheDocumentedSet() {
         for role in [
             "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox",
-            "AXSecureTextField", "AXWebArea",
+            "AXSecureTextField",
         ] {
             XCTAssertTrue(AutoKeyboardFocusRoles.isTextInputRole(role), role)
         }
-        for role in ["AXButton", "AXWindow", "AXGroup", "AXLink", "AXScrollArea"] {
+        // A web area is the container for the whole page. Focusing blank page
+        // content must not be mistaken for focusing a text input.
+        for role in ["AXButton", "AXWindow", "AXGroup", "AXLink", "AXScrollArea", "AXWebArea"] {
             XCTAssertFalse(AutoKeyboardFocusRoles.isTextInputRole(role), role)
         }
     }

@@ -197,7 +197,7 @@ public struct AutoKeyboardTrigger: Sendable {
 public enum AutoKeyboardFocusRoles {
     public static let textInputRoles: Set<String> = [
         "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox",
-        "AXSecureTextField", "AXWebArea",
+        "AXSecureTextField",
     ]
 
     public static func isTextInputRole(_ role: String) -> Bool {
