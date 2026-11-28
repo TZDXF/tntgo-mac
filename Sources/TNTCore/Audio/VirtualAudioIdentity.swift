@@ -38,6 +38,10 @@ public enum VirtualAudioIdentity {
     /// UID prefix; the USB driver appends the serial and the interface number.
     public static let physicalUIDPrefix = "AppleUSBAudioEngine:deltainno:Smartisan TNT go:"
 
+    /// UID of the Mac's own speaker, used as the last-resort output when the
+    /// TNT go speaker disappears while our device is still the default.
+    public static let builtInOutputUID = "BuiltInSpeakerDevice"
+
     public static func isOwnVirtualUID(_ uid: String?) -> Bool {
         uid == deviceUID
     }
@@ -87,6 +91,29 @@ public enum VirtualAudioIdentity {
         return .run
     }
 
+    /// Where the system output should go when the route stops. Falling back to
+    /// a device nobody consumed would silence the Mac, so the physical speaker is
+    /// preferred and the built-in speakers are the last resort.
+    public enum FallbackOutput: Equatable {
+        case physicalTNTGo
+        case builtIn
+        case none
+
+        /// The device that must be present for this fallback to be usable.
+        public var requiresPhysicalSpeaker: Bool {
+            self == .physicalTNTGo
+        }
+    }
+
+    public static func fallbackOutput(
+        physicalSpeakerPresent: Bool,
+        builtInSpeakerPresent: Bool
+    ) -> FallbackOutput {
+        if physicalSpeakerPresent { return .physicalTNTGo }
+        if builtInSpeakerPresent { return .builtIn }
+        return .none
+    }
+
     /// Defaults the migration repair should restore, given what is available.
     /// Kept as a value type so the migration rules are testable without
     /// touching the audio system.
@@ -105,16 +132,22 @@ public enum VirtualAudioIdentity {
         defaultOutputUID: String?,
         defaultInputUID: String?,
         physicalOutputPresent: Bool,
-        physicalInputPresent: Bool
+        physicalInputPresent: Bool,
+        // System sounds can point at a different device than the default output;
+        // both are repaired together, otherwise alerts would keep playing into
+        // the retired device.
+        defaultSystemOutputUID: String? = nil
     ) -> RepairPlan {
         guard legacyPresent else {
             return RepairPlan(restoreOutputToPhysical: false, restoreInputToPhysical: false)
         }
+        let outputStuck = isLegacyVirtualUID(defaultOutputUID)
+            || isLegacyVirtualUID(defaultSystemOutputUID)
         // The legacy device exposed both streams; the microphone never came
         // from it, so an input default pointing at it must go back to the
         // physical USB microphone too.
         return RepairPlan(
-            restoreOutputToPhysical: isLegacyVirtualUID(defaultOutputUID) && physicalOutputPresent,
+            restoreOutputToPhysical: outputStuck && physicalOutputPresent,
             restoreInputToPhysical: isLegacyVirtualUID(defaultInputUID) && physicalInputPresent
         )
     }

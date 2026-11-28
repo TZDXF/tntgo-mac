@@ -373,9 +373,26 @@ static Boolean IsStreamProperty(const AudioObjectPropertyAddress * address)
     }
 }
 
+/* Only the main element and the two stereo channel elements exist; asking for
+ * element 3+ is a client mistake, and HasProperty says so too. */
 static Boolean IsVolumeElementSettable(UInt32 element)
 {
     return element == kAudioObjectPropertyElementMain || element <= kChannelCount;
+}
+
+static Boolean IsKnownObjectID(AudioObjectID objectID)
+{
+    switch (objectID)
+    {
+        case kObjectID_PlugIn:
+        case kObjectID_Device:
+        case kObjectID_OutputStream:
+        case kObjectID_VolumeControl:
+        case kObjectID_MuteControl:
+            return true;
+        default:
+            return false;
+    }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -389,6 +406,9 @@ static Boolean TNTGo_HasProperty(
 {
     (void)inDriver; (void)inClientProcessID;
     if (inAddress == NULL) { return false; }
+    /* An unknown object ID has no properties at all, not even Name: otherwise a
+       client probing a stale ID would see a phantom object. */
+    if (!IsKnownObjectID(inObjectID)) { return false; }
 
     if (IsStandardObjectProperty(inAddress)) { return true; }
 
@@ -406,13 +426,28 @@ static Boolean TNTGo_HasProperty(
             }
 
         case kObjectID_Device:
-            if (inAddress->mScope == kAudioObjectPropertyScopeInput)
+            if (inAddress->mScope == kAudioObjectPropertyScopeInput
+                || inAddress->mScope == kAudioObjectPropertyScopePlayThrough)
             {
-                /* The device really has no input side. `Streams` still has to
-                   answer (with an empty list) because every device is asked
-                   for it; every other input-scope property does not exist, so a
-                   virtual input device can never be discovered here. */
+                /* The device really has no input or play-through side. `Streams`
+                   still has to answer (with an empty list) because every device
+                   is asked for it; every other property in those scopes does not
+                   exist, so a virtual input device can never be discovered here.
+                   (A play-through stream would otherwise be reported as the
+                   output stream, which put it in the wrong scope.) */
                 return inAddress->mSelector == kAudioDevicePropertyStreams;
+            }
+            if (inAddress->mSelector == kAudioDevicePropertyVolumeScalar
+                || inAddress->mSelector == kAudioDevicePropertyVolumeDecibels
+                || inAddress->mSelector == kAudioDevicePropertyVolumeScalarToDecibels
+                || inAddress->mSelector == kAudioDevicePropertyVolumeDecibelsToScalar
+                || inAddress->mSelector == kAudioDevicePropertyMute)
+            {
+                /* Volume/mute only exist on the elements that exist. Keeping
+                   HasProperty and GetPropertyData in agreement matters: a client
+                   that trusts HasProperty must not be able to read a property
+                   that GetPropertyData then rejects. */
+                return IsVolumeElementSettable(inAddress->mElement);
             }
             return IsDeviceProperty(inAddress);
 
@@ -540,9 +575,10 @@ static OSStatus TNTGo_GetPropertyDataSize(
                 }
                 else if (inObjectID == kObjectID_Device)
                 {
-                    *outDataSize = inAddress->mScope == kAudioObjectPropertyScopeInput
-                        ? 0
-                        : kDeviceOwnedObjectCount * (UInt32)sizeof(AudioObjectID);
+                    *outDataSize = inAddress->mScope == kAudioObjectPropertyScopeGlobal
+                        || inAddress->mScope == kAudioObjectPropertyScopeOutput
+                        ? kDeviceOwnedObjectCount * (UInt32)sizeof(AudioObjectID)
+                        : 0;
                 }
                 else
                 {
@@ -591,12 +627,16 @@ static OSStatus TNTGo_GetPropertyDataSize(
                     *outDataSize = sizeof(UInt32);
                     return noErr;
                 case kAudioDevicePropertyStreams:
-                    *outDataSize = inAddress->mScope == kAudioObjectPropertyScopeInput
-                        ? 0
-                        : sizeof(AudioStreamID);
+                    *outDataSize = inAddress->mScope == kAudioObjectPropertyScopeOutput
+                        ? sizeof(AudioStreamID)
+                        : 0;
                     return noErr;
                 case kAudioObjectPropertyControlList:
-                    *outDataSize = 2 * sizeof(AudioObjectID);
+                    /* ControlList is a global-scope list; in the input or
+                       play-through scope there are no controls to report. */
+                    *outDataSize = inAddress->mScope == kAudioObjectPropertyScopeGlobal
+                        ? 2 * (UInt32)sizeof(AudioObjectID)
+                        : 0;
                     return noErr;
                 case kAudioDevicePropertyRelatedDevices:
                     *outDataSize = 0;
@@ -850,10 +890,12 @@ static OSStatus GetStandardObjectProperty(
             }
             else if (inObjectID == kObjectID_Device)
             {
-                if (inAddress->mScope == kAudioObjectPropertyScopeInput)
+                if (inAddress->mScope != kAudioObjectPropertyScopeGlobal
+                    && inAddress->mScope != kAudioObjectPropertyScopeOutput)
                 {
-                    /* No input objects exist, so clients enumerating the input
-                       side find nothing to use as a microphone. */
+                    /* No input or play-through objects exist, so clients
+                       enumerating those scopes find nothing to use as a
+                       microphone. */
                     *outDataSize = 0;
                     return noErr;
                 }
@@ -979,7 +1021,7 @@ static OSStatus GetDevicePropertyData(
         }
         case kAudioDevicePropertyStreams:
         {
-            if (inAddress->mScope == kAudioObjectPropertyScopeInput)
+            if (inAddress->mScope != kAudioObjectPropertyScopeOutput)
             {
                 *outDataSize = 0;
                 return noErr;
@@ -989,6 +1031,11 @@ static OSStatus GetDevicePropertyData(
         }
         case kAudioObjectPropertyControlList:
         {
+            if (inAddress->mScope != kAudioObjectPropertyScopeGlobal)
+            {
+                *outDataSize = 0;
+                return noErr;
+            }
             AudioObjectID controls[2] = { kObjectID_VolumeControl, kObjectID_MuteControl };
             return EmitData(inDataSize, outDataSize, outData, sizeof(controls), controls);
         }
@@ -1360,7 +1407,14 @@ static OSStatus TNTGo_StartIO(
         if (gRing == NULL)
         {
             gRing = tntgo_ring_create();
-            if (gRing == NULL) { return kAudioHardwareUnspecifiedError; }
+            if (gRing == NULL)
+            {
+                /* Roll the client count back: leaving it incremented would make
+                   DeviceIsRunning report true forever and the next StartIO
+                   would never retry creating the ring. */
+                atomic_fetch_sub(&gRunningClientCount, 1);
+                return kAudioHardwareUnspecifiedError;
+            }
         }
         struct mach_timebase_info timebase;
         mach_timebase_info(&timebase);

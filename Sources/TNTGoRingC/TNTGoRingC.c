@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach_time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -29,6 +30,7 @@ static void InitializeRing(struct TNTGoRing * ring, uint32_t transport)
     memset(ring, 0, RingSize());
     ring->magic = TNTGO_RING_MAGIC;
     ring->version = TNTGO_RING_VERSION;
+    ring->producerSession = mach_absolute_time();
     ring->channels = TNTGO_RING_CHANNELS;
     ring->sampleRate = TNTGO_RING_SAMPLE_RATE;
     ring->capacityFrames = TNTGO_RING_CAPACITY_FRAMES;
@@ -106,17 +108,29 @@ static struct TNTGoRing * MapFile(int create)
 /* ------------------------------------------------------------------------ */
 #pragma mark - Producer API
 
+static int ForceFileBackend(void)
+{
+    const char * value = getenv("TNTGO_RING_FORCE_FILE");
+    return value != NULL && value[0] != '\0' && value[0] != '0';
+}
+
 TNTGoRing * tntgo_ring_create(void)
 {
     /* Clearing both backends first means a ring left over from an earlier
-     * plug-in load can never be mistaken for live audio. */
+     * plug-in load can never be mistaken for live audio. If the unlink is
+     * refused by the caller's sandbox the stale object survives, which is why
+     * every ring carries a session stamp and attach prefers the newest one. */
     tntgo_ring_remove_backing_store();
 
-    struct TNTGoRing * ring = MapSharedMemory(1);
-    if (ring != NULL)
+    struct TNTGoRing * ring = NULL;
+    if (!ForceFileBackend())
     {
-        InitializeRing(ring, TNTGO_RING_TRANSPORT_SHM);
-        return ring;
+        ring = MapSharedMemory(1);
+        if (ring != NULL)
+        {
+            InitializeRing(ring, TNTGO_RING_TRANSPORT_SHM);
+            return ring;
+        }
     }
 
     ring = MapFile(1);
@@ -203,19 +217,37 @@ void tntgo_ring_note_cycle(TNTGoRing * ring, uint32_t flags)
 
 TNTGoRing * tntgo_ring_attach(void)
 {
-    struct TNTGoRing * ring = MapSharedMemory(0);
-    if (ring != NULL)
+    struct TNTGoRing * shared = MapSharedMemory(0);
+    if (shared != NULL && !RingIsValid(shared))
     {
-        if (RingIsValid(ring)) { return ring; }
-        munmap(ring, RingSize());
+        munmap(shared, RingSize());
+        shared = NULL;
     }
 
-    ring = MapFile(0);
-    if (ring != NULL)
+    struct TNTGoRing * file = MapFile(0);
+    if (file != NULL && !RingIsValid(file))
     {
-        if (RingIsValid(ring)) { return ring; }
-        munmap(ring, RingSize());
+        munmap(file, RingSize());
+        file = NULL;
     }
+
+    /* Both valid means one of them is a leftover the producer could not remove
+     * (a shm object the sandboxed driver may not unlink). The one created later
+     * is the ring in use: the driver stamps every create with mach time. */
+    if (shared != NULL && file != NULL)
+    {
+        uint64_t sharedSession = __atomic_load_n(&shared->producerSession, __ATOMIC_ACQUIRE);
+        uint64_t fileSession = __atomic_load_n(&file->producerSession, __ATOMIC_ACQUIRE);
+        if (tntgo_ring_prefer_file_ring(sharedSession, fileSession))
+        {
+            munmap(shared, RingSize());
+            return file;
+        }
+        munmap(file, RingSize());
+        return shared;
+    }
+    if (shared != NULL) { return shared; }
+    if (file != NULL) { return file; }
     return NULL;
 }
 
@@ -368,4 +400,15 @@ uint64_t tntgo_ring_load_read_frame(const TNTGoRing * ring)
 {
     if (ring == NULL) { return 0; }
     return __atomic_load_n(&ring->readFrame, __ATOMIC_ACQUIRE);
+}
+
+int tntgo_ring_prefer_file_ring(uint64_t sharedSession, uint64_t fileSession)
+{
+    return fileSession >= sharedSession;
+}
+
+uint64_t tntgo_ring_load_producer_session(const TNTGoRing * ring)
+{
+    if (ring == NULL) { return 0; }
+    return __atomic_load_n(&ring->producerSession, __ATOMIC_ACQUIRE);
 }

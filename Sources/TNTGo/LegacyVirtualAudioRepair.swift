@@ -41,7 +41,8 @@ enum LegacyVirtualAudioRepair {
             defaultOutputUID: defaultUID(kAudioHardwarePropertyDefaultOutputDevice),
             defaultInputUID: defaultUID(kAudioHardwarePropertyDefaultInputDevice),
             physicalOutputPresent: !physicalOutputs.isEmpty,
-            physicalInputPresent: !physicalInputs.isEmpty
+            physicalInputPresent: !physicalInputs.isEmpty,
+            defaultSystemOutputUID: defaultUID(kAudioHardwarePropertyDefaultSystemOutputDevice)
         )
         if plan.restoreOutputToPhysical, let physical = physicalOutputs.first {
             try? AudioDeviceLookup.setDefaultOutput(physical.id)

@@ -14,7 +14,9 @@
  *   * nothing in the consumer path needs microphone permission.
  *
  * Usage: RouteHarness [uid-prefix]
- * Prints OK with the played-frame count, or FAIL with the CoreAudio status.
+ * With no argument (or an empty one) the TNT go USB audio UID prefix is used.
+ * Prints OK with the played-frame count and the selected device name, or FAIL
+ * with the CoreAudio status.
  *
  * Copyright (c) 2026 TZDXF. Own implementation.
  */
@@ -163,8 +165,17 @@ static AudioDeviceID FindTNTGoOutput(const char * uidPrefix, char * outName, siz
 
 int main(int argc, char ** argv)
 {
-    const char * uidPrefix = argc > 1 ? argv[1] : kDefaultUIDPrefix;
+    /* An empty prefix would match the first output device on the machine
+       (strncmp with length 0 always succeeds), so an empty argument is treated
+       as "not supplied" and the TNT go prefix is used. */
+    const char * uidPrefix = kDefaultUIDPrefix;
+    if (argc > 1 && argv[1] != NULL && argv[1][0] != '\0')
+    {
+        uidPrefix = argv[1];
+    }
     char deviceName[256] = "unknown";
+    printf("UID prefix: '%s'%s\n", uidPrefix,
+           (argc > 1 && argv[1] != NULL && argv[1][0] == '\0') ? " (empty argument ignored)" : "");
     AudioDeviceID physical = FindTNTGoOutput(uidPrefix, deviceName, sizeof(deviceName));
     if (physical == kAudioObjectUnknown)
     {
@@ -173,6 +184,13 @@ int main(int argc, char ** argv)
         return 77;
     }
     printf("Physical output: %s (id %u)\n", deviceName, (unsigned)physical);
+    if (strncmp(deviceName, "Smartisan TNT go", 16) != 0)
+    {
+        /* The whole point of this harness is the TNT go speaker; anything else
+           (HDMI panel, built-in speaker) would make "OK" meaningless. */
+        printf("SKIP selected device '%s' is not the TNT go speaker\n", deviceName);
+        return 77;
+    }
 
     /* The producer stands in for the HAL plug-in: it owns the ring. */
     TNTGoRing * ring = tntgo_ring_create();

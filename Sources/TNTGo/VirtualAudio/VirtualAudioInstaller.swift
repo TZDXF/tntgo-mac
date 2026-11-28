@@ -7,7 +7,8 @@ import TNTCore
 ///
 /// The same routine also removes the previous BlackHole-based driver bundle,
 /// because two generations of the same device with different UIDs must never be
-/// installed side by side.
+/// installed side by side. The command list itself lives in
+/// `VirtualAudioInstallPlan` so it can be asserted in tests.
 enum VirtualAudioInstaller {
     enum InstallError: LocalizedError {
         case driverNotBundled
@@ -32,40 +33,24 @@ enum VirtualAudioInstaller {
             Task { @MainActor in completion(.failure(InstallError.driverNotBundled)) }
             return
         }
-
-        let target = VirtualAudioIdentity.driverDirectory
-        let bundle = VirtualAudioIdentity.driverBundleName
-        let legacy = VirtualAudioIdentity.legacyDriverBundleName
-        let command = [
-            "/bin/mkdir -p \(shellQuote(target))",
-            "/usr/bin/ditto \(shellQuote(driver.path)) \(shellQuote("\(target)/\(bundle)"))",
-            // Remove the previous generation driver in the same authorized
-            // step; leaving it installed would keep the retired device visible
-            // and could make coreaudiod load two drivers that look related.
-            "/bin/rm -rf \(shellQuote("\(target)/\(legacy)"))",
-            "/usr/bin/killall coreaudiod",
-        ].joined(separator: " && ")
-
-        runAuthorized(command, completion: completion)
+        runAuthorized(
+            VirtualAudioInstallPlan.install(sourcePath: driver.path),
+            completion: completion
+        )
     }
 
+    /// Removes the installed driver. The caller (`VirtualAudioRouter.uninstall`)
+    /// must have restored the default output first, otherwise the system would be
+    /// pointing at a bundle that is about to vanish.
     static func uninstall(completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
-        let target = VirtualAudioIdentity.driverDirectory
-        let bundle = VirtualAudioIdentity.driverBundleName
-        let legacy = VirtualAudioIdentity.legacyDriverBundleName
-        let command = [
-            "/bin/rm -rf \(shellQuote("\(target)/\(bundle)"))",
-            "/bin/rm -rf \(shellQuote("\(target)/\(legacy)"))",
-            "/usr/bin/killall coreaudiod",
-        ].joined(separator: " && ")
-        runAuthorized(command, completion: completion)
+        runAuthorized(VirtualAudioInstallPlan.uninstall(), completion: completion)
     }
 
     private static func runAuthorized(
-        _ command: String,
+        _ commands: [String],
         completion: @escaping @MainActor (Result<Void, Error>) -> Void
     ) {
-        let source = "do shell script \"\(appleScriptEscape(command))\" with administrator privileges"
+        let source = VirtualAudioInstallPlan.authorizedAppleScript(commands)
         DispatchQueue.global(qos: .userInitiated).async {
             let process = Process()
             let errorPipe = Pipe()
@@ -89,14 +74,5 @@ enum VirtualAudioInstaller {
                 Task { @MainActor in completion(.failure(error)) }
             }
         }
-    }
-
-    private static func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    private static func appleScriptEscape(_ value: String) -> String {
-        value.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
     }
 }

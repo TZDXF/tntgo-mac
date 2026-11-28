@@ -334,6 +334,56 @@ int main(int argc, char ** argv)
     }
     {
         AudioObjectPropertyAddress address = {
+            kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopePlayThrough,
+            kAudioObjectPropertyElementMain
+        };
+        UInt32 size = 1;
+        Check((*gRef)->GetPropertyDataSize(gRef, device, 0, &address, 0, NULL, &size) == noErr
+              && size == 0,
+              "the device owns no play-through objects");
+    }
+    {
+        AudioObjectPropertyAddress address = {
+            kAudioDevicePropertyStreams, kAudioObjectPropertyScopePlayThrough,
+            kAudioObjectPropertyElementMain
+        };
+        UInt32 size = 1;
+        Check((*gRef)->GetPropertyDataSize(gRef, device, 0, &address, 0, NULL, &size) == noErr
+              && size == 0,
+              "the play-through stream list is empty, not the output stream");
+    }
+    {
+        /* An unknown object ID must not answer even for standard properties,
+           otherwise a stale client ID looks like a live object. */
+        Check(!HasProperty((AudioObjectID)99, kAudioObjectPropertyName,
+                           kAudioObjectPropertyScopeGlobal),
+              "an unknown object ID has no properties, not even Name");
+    }
+    {
+        /* HasProperty and GetPropertyData must agree about elements. */
+        AudioObjectPropertyAddress address = {
+            kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput, 3
+        };
+        Check(HasProperty(device, kAudioDevicePropertyVolumeScalar,
+                          kAudioObjectPropertyScopeOutput),
+              "the main element volume still exists");
+        AudioObjectPropertyAddress elementAddress = {
+            kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput, 3
+        };
+        Check((*gRef)->HasProperty(gRef, device, 0, &elementAddress) == 0,
+              "volume element 3 does not exist");
+        Float32 value = 0;
+        UInt32 used = 0;
+        Check((*gRef)->GetPropertyData(gRef, device, 0, &elementAddress, 0, NULL,
+                                       sizeof(value), &used, &value)
+              == kAudioHardwareUnknownPropertyError,
+              "volume element 3 cannot be read either");
+        address.mElement = 1;
+        Check((*gRef)->HasProperty(gRef, device, 0, &address) != 0,
+              "volume element 1 still exists");
+    }
+    {
+        AudioObjectPropertyAddress address = {
             kAudioObjectPropertyControlList, kAudioObjectPropertyScopeGlobal,
             kAudioObjectPropertyElementMain
         };

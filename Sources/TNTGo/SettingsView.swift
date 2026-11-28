@@ -5,6 +5,7 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var selectedPage: SettingsPage? = .general
     @State private var showingMediaTest = false
+    @State private var showingUninstallConfirmation = false
     @State private var pencilPIN = ""
 
     private var currentPage: SettingsPage {
@@ -121,6 +122,12 @@ struct SettingsView: View {
             model.media.stopCapture()
         } content: {
             MediaDeviceView(model: model.media)
+        }
+        .alert("卸载 TNT go 软件音量驱动？", isPresented: $showingUninstallConfirmation) {
+            Button("取消", role: .cancel) {}
+            Button("卸载", role: .destructive) { uninstallSoftwareVolumeDriver() }
+        } message: {
+            Text("卸载前会先把系统默认输出切回 TNT go USB 扬声器（未连接时切回内置扬声器），然后请求管理员授权删除驱动并重启 coreaudiod。卸载后“TNT go 软件音量”会从系统声音设置里消失。")
         }
     }
 
@@ -793,6 +800,18 @@ struct SettingsView: View {
                         Button("切回 USB 扬声器") { model.virtualAudio.deactivate() }
                     }
                 }
+                if model.virtualAudio.installedDriverPresent {
+                    Divider()
+                    HStack(alignment: .center, spacing: 12) {
+                        settingsLabel(
+                            "卸载驱动",
+                            detail: "先在授权卸载前切回物理扬声器，再删除 /Library/Audio/Plug-Ins/HAL 下的驱动并重启 coreaudiod"
+                        )
+                        Spacer(minLength: 16)
+                        Button("卸载驱动…") { showingUninstallConfirmation = true }
+                        .disabled(model.virtualAudio.uninstallInFlight)
+                    }
+                }
             }
 
             SettingsCard("摄像头与麦克风") {
@@ -825,6 +844,14 @@ struct SettingsView: View {
         if router.isRouted { return true }
         if router.virtualDevicePresent { return !router.canActivate }
         return !router.canInstall
+    }
+
+    private func uninstallSoftwareVolumeDriver() {
+        model.virtualAudio.uninstall { result in
+            if case .failure(let error) = result {
+                model.lastError = error.localizedDescription
+            }
+        }
     }
 
     private func performSoftwareVolumePrimaryAction() {

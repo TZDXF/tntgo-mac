@@ -11,6 +11,7 @@ struct VirtualAudioMenuView: View {
     @ObservedObject var router: VirtualAudioRouter
     var onPrimaryAction: () -> Void
     var onDeactivate: () -> Void
+    var onUninstall: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -35,17 +36,25 @@ struct VirtualAudioMenuView: View {
             .disabled(!router.volumeAvailable)
             .accessibilityLabel("TNT go 软件音量")
 
-            Text(router.statusText)
+            Text(router.isRouted
+                 ? "音频输出已接管，音量和静音写入虚拟声卡层"
+                 : router.statusText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if router.isRouted {
-                NativeMenuButton(title: "停用并切回 USB 扬声器") { onDeactivate() }
-            } else {
-                NativeMenuButton(title: primaryTitle) { onPrimaryAction() }
-                    .disabled(!router.canActivate && router.canInstall == false)
+            HStack(spacing: 8) {
+                if router.isRouted {
+                    NativeMenuButton(title: "停用并切回 USB 扬声器") { onDeactivate() }
+                } else {
+                    NativeMenuButton(title: primaryTitle) { onPrimaryAction() }
+                        .disabled(!router.canActivate && router.canInstall == false)
+                }
+                if router.installedDriverPresent {
+                    NativeMenuButton(title: "卸载驱动…") { onUninstall() }
+                        .disabled(router.uninstallInFlight)
+                }
             }
             if router.isReachableButNotDefault {
                 Text("也可以直接在系统声音设置中选择「TNT go 软件音量」作为输出。")

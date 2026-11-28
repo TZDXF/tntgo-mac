@@ -244,6 +244,65 @@ final class RingTransportTests: XCTestCase {
                        queuedFrames - requestFrames - targetBacklog)
     }
 
+    func testEveryRingCarriesItsCreationSession() {
+        guard let producer, let consumer = tntgo_ring_attach() else {
+            return XCTFail("ring unavailable")
+        }
+        defer { tntgo_ring_release(consumer) }
+        // A stale ring from an earlier session must be distinguishable from the
+        // live one; the session stamp is what `tntgo_ring_attach` compares.
+        XCTAssertNotEqual(tntgo_ring_load_producer_session(producer), 0)
+        XCTAssertEqual(
+            tntgo_ring_load_producer_session(producer),
+            tntgo_ring_load_producer_session(consumer)
+        )
+    }
+
+    func testAttachPrefersTheNewerSessionWhenBothBackendsSurvive() {
+        // Rule used by attach when a leftover ring (shm the sandboxed driver
+        // could not unlink) sits next to the live one: the newer session wins,
+        // and only a tie falls to the file ring.
+        XCTAssertNotEqual(tntgo_ring_prefer_file_ring(100, 200), 0)
+        XCTAssertEqual(tntgo_ring_prefer_file_ring(200, 100), 0)
+        XCTAssertNotEqual(tntgo_ring_prefer_file_ring(150, 150), 0)
+    }
+
+    func testFileBackendIsUsableWhenSharedMemoryIsRefused() {
+        // `TNTGO_RING_FORCE_FILE` is how the file fallback (the path the HAL
+        // driver host is allowed to write when POSIX shm is denied) is proven:
+        // the producer takes the file backend, and a consumer still attaches.
+        setenv("TNTGO_RING_FORCE_FILE", "1", 1)
+        defer { unsetenv("TNTGO_RING_FORCE_FILE") }
+
+        guard let fileRing = tntgo_ring_create() else {
+            return XCTFail("file backend unavailable")
+        }
+        defer { tntgo_ring_release(fileRing) }
+        XCTAssertEqual(tntgo_ring_transport(fileRing), UInt32(TNTGO_RING_TRANSPORT_FILE))
+
+        guard let consumer = tntgo_ring_attach() else {
+            return XCTFail("consumer could not attach the file ring")
+        }
+        defer { tntgo_ring_release(consumer) }
+        XCTAssertEqual(
+            tntgo_ring_load_producer_session(consumer),
+            tntgo_ring_load_producer_session(fileRing)
+        )
+
+        let frames: UInt32 = 64
+        var source = [Float](repeating: 0.25, count: Int(frames) * 2)
+        source.withUnsafeBufferPointer { buffer in
+            if let base = buffer.baseAddress {
+                _ = tntgo_ring_write_frames(fileRing, base, frames, 1.0)
+            }
+        }
+        var destination = [Float](repeating: 1, count: Int(frames) * 2)
+        destination.withUnsafeMutableBufferPointer { buffer in
+            _ = tntgo_ring_read_frames(consumer, buffer.baseAddress, frames)
+        }
+        XCTAssertEqual(destination.first ?? 0, 0.25)
+    }
+
     func testCycleHeartbeatAndMuteFlagArePublishedToTheConsumer() {
         guard let producer, let consumer = tntgo_ring_attach() else {
             return XCTFail("ring unavailable")

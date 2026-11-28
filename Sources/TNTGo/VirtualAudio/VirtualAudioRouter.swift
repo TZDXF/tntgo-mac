@@ -21,6 +21,7 @@ final class VirtualAudioRouter: ObservableObject {
     @Published private(set) var isRouted = false
     @Published private(set) var lastError: String?
     @Published private(set) var playedFrames: UInt64 = 0
+    @Published private(set) var ioCycleCount: UInt32 = 0
     @Published private(set) var transportDescription = "未连接"
     /// Volume/mute as the virtual device reports them, so the app shows the
     /// same state the system volume UI does.
@@ -29,6 +30,9 @@ final class VirtualAudioRouter: ObservableObject {
     @Published private(set) var volumeAvailable = false
     @Published private(set) var muteAvailable = false
     @Published private(set) var installedDriverPresent = false
+    /// True while an authorized uninstall is running, so the UI can disable the
+    /// button instead of queueing a second authorization prompt.
+    @Published private(set) var uninstallInFlight = false
 
     private var ring: OpaquePointer?
     private var output: OpaquePointer?
@@ -56,7 +60,9 @@ final class VirtualAudioRouter: ObservableObject {
     /// A short line for the menu bar and the settings page.
     var statusText: String {
         if let lastError { return lastError }
-        if isRouted { return "软件音量已启用 · \(transportDescription) · 已播放 \(playedFrames) 帧" }
+        if isRouted {
+            return "软件音量已启用 · \(transportDescription) · 已播放 \(playedFrames) 帧 · IO 周期 \(ioCycleCount)"
+        }
         if !virtualDevicePresent { return installedDriverPresent ? "虚拟设备未加载" : "尚未安装软件音量驱动" }
         if !physicalSpeakerPresent { return "未找到 TNT go USB 扬声器" }
         return "未启用（系统默认输出不是 TNT go 软件音量）"
@@ -93,11 +99,12 @@ final class VirtualAudioRouter: ObservableObject {
             lastError = nil
         case .blocked(let reason):
             stopRoute()
-            // The virtual device the system still points at is gone (driver
-            // uninstalled, coreaudiod restarted). Falling back keeps sound
-            // working instead of leaving the system on a dead device.
-            if let physical {
-                try? AudioDeviceLookup.setDefaultOutput(physical.id)
+            // Our device is still the system default but cannot be routed: the
+            // TNT go speaker was unplugged or the driver went away. Fall back to
+            // whatever output exists (physical speaker, else built-in) instead of
+            // leaving the system on a device nobody consumes.
+            if let fallback = fallbackOutput(from: devices) {
+                try? AudioDeviceLookup.setDefaultOutput(fallback.id)
             }
             lastError = reason
         case .run:
@@ -137,14 +144,16 @@ final class VirtualAudioRouter: ObservableObject {
         }
         // Install the route first: if it cannot start, the system default
         // output must not be left pointing at a silent device.
-        do {
-            try startRoute(virtual: virtual.id, physical: physical.id)
-        } catch {
-            throw error
-        }
+        try startRoute(virtual: virtual.id, physical: physical.id)
+
+        // `setDefaultOutput` writes DefaultOutput and then DefaultSystemOutput.
+        // If the second write fails the first has already moved, so keep the
+        // previous pair and put it back instead of leaving half a switch.
+        let previousDefaults = AudioDeviceLookup.defaultOutputs()
         do {
             try AudioDeviceLookup.setDefaultOutput(virtual.id)
         } catch {
+            AudioDeviceLookup.restoreDefaultOutputs(previousDefaults)
             stopRoute()
             throw error
         }
@@ -153,21 +162,69 @@ final class VirtualAudioRouter: ObservableObject {
         lastError = nil
     }
 
+    /// Where to send the system output when the route stops: the physical TNT go
+    /// speaker when it is still there, otherwise the Mac's own speakers. Leaving
+    /// the system on a virtual device nobody consumes would silence every app.
+    private func fallbackOutput(from devices: [AudioDeviceLookup.Device]) -> AudioDeviceLookup.Device? {
+        let physical = devices.first(where: {
+            VirtualAudioIdentity.isPhysicalTNTGoUID($0.uid) && $0.hasOutput
+        })
+        let builtIn = devices.first(where: {
+            $0.id == AudioDeviceLookup.builtInOutputID(from: devices)
+        })
+        switch VirtualAudioIdentity.fallbackOutput(
+            physicalSpeakerPresent: physical != nil,
+            builtInSpeakerPresent: builtIn != nil
+        ) {
+        case .physicalTNTGo: return physical
+        case .builtIn: return builtIn
+        case .none: return nil
+        }
+    }
+
     /// Puts the physical speaker back as the default output and stops routing.
     /// Called both by the user's "uninstall/disable" action and by app
     /// termination, so quitting never leaves the system without sound.
     func deactivate() {
         stopRoute()
-        if let physical = AudioDeviceLookup.allDevices().first(where: {
-            VirtualAudioIdentity.isPhysicalTNTGoUID($0.uid) && $0.hasOutput
-        }) {
-            try? AudioDeviceLookup.setDefaultOutput(physical.id)
+        if let fallback = fallbackOutput(from: AudioDeviceLookup.allDevices()) {
+            try? AudioDeviceLookup.setDefaultOutput(fallback.id)
         }
         lastError = nil
     }
 
     func shutdown() {
         deactivate()
+    }
+
+    /// Removes the installed HAL driver after putting the system output back on
+    /// physical hardware: an authorized `rm` of the bundle plus a `coreaudiod`
+    /// restart, exactly the reverse of `install`. The default output is restored
+    /// *before* the removal so the system is never left pointing at a device that
+    /// is about to disappear.
+    func uninstall(completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
+        guard !uninstallInFlight else {
+            // A second click while the authorization prompt is up: report it
+            // rather than silently dropping the caller's completion.
+            completion(.failure(RouterError.uninstallInProgress))
+            return
+        }
+        uninstallInFlight = true
+        deactivate()
+        VirtualAudioInstaller.uninstall { [weak self] result in
+            self?.uninstallInFlight = false
+            switch result {
+            case .success:
+                // coreaudiod restarts; the device disappears a moment later.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    self?.refresh()
+                }
+            case .failure(let error):
+                self?.lastError = error.localizedDescription
+                self?.refresh()
+            }
+            completion(result)
+        }
     }
 
     // MARK: - Volume
@@ -243,6 +300,7 @@ final class VirtualAudioRouter: ObservableObject {
         isRouted = true
         transportDescription = Self.describe(tntgo_ring_transport(ring))
         playedFrames = 0
+        ioCycleCount = 0
     }
 
     private func stopRoute() {
@@ -264,6 +322,12 @@ final class VirtualAudioRouter: ObservableObject {
         guard let output, let ring else { return }
         playedFrames = TNTGoAudioOutputFramesPlayed(output)
         transportDescription = Self.describe(tntgo_ring_transport(ring))
+        // The heartbeat advances only while something actually plays into the
+        // virtual device, so it is reported rather than used as a liveness
+        // timeout: an idle default output is normal, not broken. Protection
+        // against a stale ring comes from the session stamp that
+        // `tntgo_ring_attach` compares.
+        ioCycleCount = tntgo_ring_load_heartbeat(ring)
     }
 
     private func refreshVolume(virtual: AudioDeviceLookup.Device?) {
@@ -314,12 +378,14 @@ enum RouterError: LocalizedError {
     case virtualDeviceMissing
     case physicalSpeakerMissing
     case routeUnavailable(String)
+    case uninstallInProgress
 
     var errorDescription: String? {
         switch self {
         case .virtualDeviceMissing: return "未检测到 TNT go 软件音量设备，请先安装驱动"
         case .physicalSpeakerMissing: return "未找到 TNT go USB 扬声器，请检查连接"
         case .routeUnavailable(let detail): return detail
+        case .uninstallInProgress: return "正在等待上一次卸载授权"
         }
     }
 }

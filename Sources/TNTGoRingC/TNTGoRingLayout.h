@@ -16,7 +16,7 @@
 /* 'TGOR'; rejects memory that is not our ring. */
 #define TNTGO_RING_MAGIC    0x54474F52u
 /* Bumped whenever the layout below changes. */
-#define TNTGO_RING_VERSION  1u
+#define TNTGO_RING_VERSION  2u
 
 /* POSIX shared memory is the primary backend. */
 #define TNTGO_RING_SHM_NAME      "/tntgo_softwarevolume_pcm"
@@ -49,6 +49,11 @@ struct TNTGoRing
     uint32_t driftFrames;
     uint32_t flags;
     uint32_t transport;
+
+    /* Creation stamp of the ring, in host ticks, written once by the producer.
+     * The app uses it to pick the newest ring when a stale one from an earlier
+     * session is still mapped (see tntgo_ring_attach). */
+    uint64_t producerSession;
 
     uint32_t reserved[2];
 

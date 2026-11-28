@@ -29,7 +29,15 @@ xcrun clang \
     -o dist/tests/route-harness
 
 exit_code=0
-dist/tests/route-harness "${1:-}" || exit_code=$?
+# A quoted "${1-}" still expands to a zero-length argument in zsh, which the
+# harness would treat as a prefix matching any output device. Invoke it with no
+# argument at all when the user gave none, so the built-in TNT go prefix applies.
+if (( $# > 0 )); then
+    dist/tests/route-harness "$1" || exit_code=$?
+else
+    dist/tests/route-harness || exit_code=$?
+fi
+
 if [[ $exit_code -eq 77 ]]; then
     print "SKIP TNT go USB speaker not connected"
     exit 0

@@ -62,7 +62,12 @@ typedef struct TNTGoRing TNTGoRing;
 TNTGoRing * tntgo_ring_create(void);
 
 /* Consumer side: maps the ring the driver created and validates its format.
- * Returns NULL while the driver has not created one yet. */
+ * Returns NULL while the driver has not created one yet.
+ *
+ * Both backends are inspected. When a stale ring from an earlier session is
+ * still mapped next to the live one (an old POSIX shm object that the sandboxed
+ * driver could not unlink, for example), the newest `producerSession` wins,
+ * which is the ring the driver is actually writing. */
 TNTGoRing * tntgo_ring_attach(void);
 
 /* Unmaps a handle obtained from the two calls above. */
@@ -111,6 +116,13 @@ uint32_t tntgo_ring_load_underrun(const TNTGoRing * ring);
 uint32_t tntgo_ring_load_drift(const TNTGoRing * ring);
 uint64_t tntgo_ring_load_write_frame(const TNTGoRing * ring);
 uint64_t tntgo_ring_load_read_frame(const TNTGoRing * ring);
+uint64_t tntgo_ring_load_producer_session(const TNTGoRing * ring);
+
+/* Selection rule used by tntgo_ring_attach when both backends hold a valid ring.
+ * Returns non-zero when the file-backed ring is the newer session, i.e. the one
+ * the driver is actually writing. Exposed so the rule can be tested without
+ * having to reproduce an unlink failure across users. */
+int tntgo_ring_prefer_file_ring(uint64_t sharedSession, uint64_t fileSession);
 
 /* The app-side consumer (HAL output unit to the physical TNT go speaker).
  * Pulled in here so a single `import TNTGoRingC` gives Swift both halves of the

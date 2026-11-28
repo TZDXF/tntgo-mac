@@ -93,6 +93,37 @@ final class VirtualAudioIdentityTests: XCTestCase {
         )
     }
 
+    // MARK: - Fallback output
+
+    func testFallbackPrefersThePhysicalSpeaker() {
+        XCTAssertEqual(
+            VirtualAudioIdentity.fallbackOutput(
+                physicalSpeakerPresent: true, builtInSpeakerPresent: true
+            ),
+            .physicalTNTGo
+        )
+    }
+
+    func testFallbackUsesTheBuiltInSpeakerWhenTheTNTGoIsUnplugged() {
+        // The unplugged case is exactly where "stop routing" used to leave the
+        // system on a virtual output with no consumer, i.e. silent.
+        XCTAssertEqual(
+            VirtualAudioIdentity.fallbackOutput(
+                physicalSpeakerPresent: false, builtInSpeakerPresent: true
+            ),
+            .builtIn
+        )
+    }
+
+    func testFallbackIsEmptyWhenNothingPlaysOutput() {
+        XCTAssertEqual(
+            VirtualAudioIdentity.fallbackOutput(
+                physicalSpeakerPresent: false, builtInSpeakerPresent: false
+            ),
+            .none
+        )
+    }
+
     // MARK: - Legacy repair
 
     func testRepairDoesNothingWithoutTheLegacyDevice() {
@@ -148,6 +179,32 @@ final class VirtualAudioIdentityTests: XCTestCase {
             defaultInputUID: VirtualAudioIdentity.legacyDeviceUID,
             physicalOutputPresent: false,
             physicalInputPresent: false
+        )
+        XCTAssertEqual(plan, .init(restoreOutputToPhysical: false, restoreInputToPhysical: false))
+    }
+
+    func testRepairAlsoCoversTheSystemSoundsDevice() {
+        // Alerts and UI sounds have their own default; leaving it on the retired
+        // device would keep those sounds routed into a dead output.
+        let plan = VirtualAudioIdentity.repairPlan(
+            legacyPresent: true,
+            defaultOutputUID: "BuiltInSpeakerDevice",
+            defaultInputUID: "BuiltInMicrophoneDevice",
+            physicalOutputPresent: true,
+            physicalInputPresent: true,
+            defaultSystemOutputUID: VirtualAudioIdentity.legacyDeviceUID
+        )
+        XCTAssertEqual(plan, .init(restoreOutputToPhysical: true, restoreInputToPhysical: false))
+    }
+
+    func testRepairIgnoresTheSystemSoundsDeviceWhenItIsFine() {
+        let plan = VirtualAudioIdentity.repairPlan(
+            legacyPresent: true,
+            defaultOutputUID: "BuiltInSpeakerDevice",
+            defaultInputUID: "BuiltInMicrophoneDevice",
+            physicalOutputPresent: true,
+            physicalInputPresent: true,
+            defaultSystemOutputUID: "BuiltInSpeakerDevice"
         )
         XCTAssertEqual(plan, .init(restoreOutputToPhysical: false, restoreInputToPhysical: false))
     }
