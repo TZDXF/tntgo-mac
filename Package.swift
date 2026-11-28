@@ -11,6 +11,19 @@ let package = Package(
     ],
     targets: [
         .target(name: "TNTCore"),
+        // The shared-memory ring and the HAL output unit that carries the
+        // software-volume PCM to the physical TNT go speaker. The same C code
+        // is compiled into the HAL plug-in bundle by
+        // Scripts/build-virtual-audio.sh, so the driver and the app share one
+        // ring definition.
+        .target(
+            name: "TNTGoRingC",
+            linkerSettings: [
+                .linkedFramework("AudioToolbox"),
+                .linkedFramework("AudioUnit"),
+                .linkedFramework("CoreAudio"),
+            ]
+        ),
         .executableTarget(
             name: "tntgo-probe",
             dependencies: ["TNTCore"],
@@ -18,7 +31,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "TNTGo",
-            dependencies: ["TNTCore"],
+            dependencies: ["TNTCore", "TNTGoRingC"],
             linkerSettings: [
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("AVFoundation"),
@@ -31,5 +44,7 @@ let package = Package(
             ]
         ),
         .testTarget(name: "TNTCoreTests", dependencies: ["TNTCore"]),
+        // Exercises the shared ring the HAL plug-in and the app both use.
+        .testTarget(name: "TNTGoRingTests", dependencies: ["TNTGoRingC"]),
     ]
 )
