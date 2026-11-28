@@ -320,10 +320,10 @@ final class EventPoster {
         }
     }
 
-    /// Types one key from the on-screen keyboard. Printable keys without a
-    /// modifier carry a Unicode payload so the result does not depend on the
-    /// active keyboard layout; chords and editing keys are posted as real key
-    /// codes with `CGEventFlags`, which is what the foreground app reads.
+    /// Types one key from the on-screen keyboard. Printable and editing keys
+    /// use real key codes with `CGEventFlags`, including unmodified typing, so
+    /// Chinese and other input methods can compose text and consume candidates.
+    /// Unicode insertion is only a fallback for characters with no ANSI key.
     func postVirtualKey(_ stroke: VirtualKeyStroke) {
         // Typing never moves the pointer, so the pointer-visibility bookkeeping
         // that touch and trackpad input needs is deliberately skipped here.

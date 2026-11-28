@@ -67,7 +67,7 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
     private func labelSize(for key: VirtualKey, in frame: CGRect) -> CGFloat {
         let base = min(frame.height * 0.5, 19)
         switch key {
-        case .shift, .delete, .returnKey, .modifier, .mode: return min(base, 13)
+        case .shift, .delete, .returnKey, .modifier, .mode, .inputSource: return min(base, 13)
         case .space: return min(base, 13)
         default: return base
         }

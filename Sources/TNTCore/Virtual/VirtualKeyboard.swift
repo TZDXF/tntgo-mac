@@ -161,10 +161,12 @@ public struct VirtualKeyCode: Equatable, Hashable, Sendable {
 /// What a key press ultimately posts. Kept separate from `VirtualKey` so the
 /// AppKit layer never has to reason about shift, modes or modifiers.
 public enum VirtualKeyStroke: Equatable, Sendable {
-    /// Layout-independent typing: a Unicode payload, no modifier flags.
+    /// Fallback for a character with no ANSI key on the virtual keyboard.
+    /// Printable keys that do have an ANSI mapping use `key`, even without
+    /// modifiers, so the active input method receives and can compose them.
     case text(String)
-    /// A physical key press with the given modifier flags, used for editing
-    /// keys and for every `⌘`/`⌥`/`⌃` chord.
+    /// A physical key press with the given modifier flags. This is the normal
+    /// path for printable and editing keys, including IME composition.
     case key(VirtualKeyCode, VirtualModifiers)
 }
 
@@ -234,6 +236,12 @@ public struct VirtualKeyboardState: Equatable, Sendable {
                 lastArmedModifierSide = side
             }
             return nil
+        case .inputSource:
+            // macOS “Select the previous input source”. Keep this independent
+            // of any sticky virtual modifier so the button always means switch.
+            isShifted = false
+            modifiers = []
+            return .key(.space, .control)
         case .delete:
             return editingKey(.delete)
         case .returnKey:
@@ -270,23 +278,21 @@ public struct VirtualKeyboardState: Equatable, Sendable {
         return produce(typed: typed, base: base, shift: shifted)
     }
 
-    /// Prints the typed character. Without `⌘`/`⌥`/`⌃` this stays a Unicode
-    /// payload so the result matches the key label regardless of the active
-    /// keyboard layout; with a modifier armed it must be a real key code, or
-    /// the foreground app would never see the shortcut.
+    /// Prints through the same key-code path as a hardware keyboard. Unicode
+    /// insertion bypasses input methods, so even an unmodified letter, number,
+    /// punctuation mark or space must remain a physical key event. Only a
+    /// character absent from the ANSI map falls back to direct Unicode text.
     private mutating func produce(typed: Character, base: Character, shift: Bool) -> VirtualKeyStroke {
         defer {
             isShifted = false
             modifiers = []
         }
-        guard !modifiers.isEmpty else { return .text(String(typed)) }
-        let flags = modifiers
         guard let code = VirtualKeyCode.forCharacter(base) else {
             // No ANSI key carries this character; type it plainly rather than
             // dropping the keystroke.
             return .text(String(typed))
         }
-        var chords = flags
+        var chords = modifiers
         if shift || code.requiresShift {
             chords.insert(.shift)
         }
@@ -335,6 +341,8 @@ public enum VirtualKey: Hashable, Sendable {
     case delete
     case returnKey
     case space
+    /// Sends the macOS select-previous-input-source shortcut (⌃Space).
+    case inputSource
     case mode(VirtualKeyboardMode)
 }
 
@@ -453,6 +461,7 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
         case .delete: return "⌫"
         case .returnKey: return "↵"
         case .space: return "空格"
+        case .inputSource: return "中/英"
         case .mode(let mode): return mode.label
         }
     }
@@ -461,7 +470,7 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
     /// the dimmer "secondary" fill so the letter grid stays visually dominant.
     public func isSecondary(_ key: VirtualKey) -> Bool {
         switch key {
-        case .shift, .delete, .returnKey, .modifier, .mode, .space: return true
+        case .shift, .delete, .returnKey, .modifier, .mode, .space, .inputSource: return true
         case .letter, .digit, .symbol: return false
         }
     }
@@ -499,8 +508,8 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
     /// just to square the row off.
     ///
     /// The bottom row is shared by all three layouts, in physical order:
-    /// layout switches at the far left, then `⌃ ⌥ ⌘` left of the space bar,
-    /// the space bar, then the mirrored `⌘ ⌥` pair on the right. A real Mac
+    /// layout switches at the far left, then `⌃ ⌥ ⌘` and the input-source
+    /// switch left of the space bar, then the mirrored `⌘ ⌥` pair on the right. A real Mac
     /// keyboard has `⌘`/`⌥` on both sides; `⌃` and `⇧` appear only once, on the
     /// left.
     /// `↵` belongs on this row in the layouts that have no other return key
@@ -511,6 +520,7 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
             .modifier(.control, .left),
             .modifier(.option, .left),
             .modifier(.command, .left),
+            .inputSource,
             .space,
             .modifier(.command, .right),
             .modifier(.option, .right),
@@ -522,7 +532,7 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
     /// width in all three layouts so switching modes never resizes it; the
     /// letters layout simply ends its row where a real keyboard's bottom row
     /// ends, instead of stretching the space bar to fill the leftover units.
-    static let bottomRowWidths: [CGFloat] = [1.2, 1.2, 0.9, 0.9, 0.9, 3.45, 0.9, 0.9]
+    static let bottomRowWidths: [CGFloat] = [1.2, 1.2, 0.9, 0.9, 0.9, 1.2, 2.25, 0.9, 0.9]
 
     /// The numeric and symbol pads add `↵` at the far right, in the units the
     /// letters layout leaves empty. `↵` is the same width there as on the

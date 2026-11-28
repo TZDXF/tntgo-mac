@@ -850,9 +850,10 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(rows[4].keys[2], .modifier(.control, .left))
         XCTAssertEqual(rows[4].keys[3], .modifier(.option, .left))
         XCTAssertEqual(rows[4].keys[4], .modifier(.command, .left))
-        XCTAssertEqual(rows[4].keys[5], .space)
-        XCTAssertEqual(rows[4].keys[6], .modifier(.command, .right))
-        XCTAssertEqual(rows[4].keys[7], .modifier(.option, .right))
+        XCTAssertEqual(rows[4].keys[5], .inputSource)
+        XCTAssertEqual(rows[4].keys[6], .space)
+        XCTAssertEqual(rows[4].keys[7], .modifier(.command, .right))
+        XCTAssertEqual(rows[4].keys[8], .modifier(.option, .right))
     }
 
     func testShiftAppearsExactlyOnceAndOnlyOnTheLeft() {
@@ -973,15 +974,15 @@ final class VirtualPanelTests: XCTestCase {
     func testShiftTypesTheShiftedCharacterAndClears() {
         var state = VirtualKeyboardState()
         _ = state.press(.shift)
-        XCTAssertEqual(state.press(.digit(1)), .text("!"))
+        XCTAssertEqual(state.press(.digit(1)), .key(VirtualKeyCode.forCharacter("1")!, .shift))
         XCTAssertFalse(state.isShifted, "⇧ is one-shot")
-        XCTAssertEqual(state.press(.digit(1)), .text("1"))
+        XCTAssertEqual(state.press(.digit(1)), .key(VirtualKeyCode.forCharacter("1")!, []))
         _ = state.press(.shift)
-        XCTAssertEqual(state.press(.symbol(",")), .text("<"))
+        XCTAssertEqual(state.press(.symbol(",")), .key(VirtualKeyCode.forCharacter(",")!, .shift))
         _ = state.press(.shift)
-        XCTAssertEqual(state.press(.symbol("/")), .text("?"))
+        XCTAssertEqual(state.press(.symbol("/")), .key(VirtualKeyCode.forCharacter("/")!, .shift))
         _ = state.press(.shift)
-        XCTAssertEqual(state.press(.letter("z")), .text("Z"))
+        XCTAssertEqual(state.press(.letter("z")), .key(VirtualKeyCode.forLetter("z")!, .shift))
     }
 
     func testShiftedDigitInAChordUsesThePhysicalKeyWithFlags() {
@@ -1200,7 +1201,7 @@ final class VirtualPanelTests: XCTestCase {
     }
 
     func testBottomRowOrderIsTheSameInEveryLayout() {
-        // Mode switches, then `⌃ ⌥ ⌘`, then the space bar, then `⌘ ⌥` — and on
+        // Mode switches, then `⌃ ⌥ ⌘`, 中/英, the space bar, then `⌘ ⌥` — and on
         // the pads, `↵` last. Learning one layout must carry over to the others.
         for mode in VirtualKeyboardMode.allCases {
             let layout = keyboardLayout(mode: mode)
@@ -1209,9 +1210,12 @@ final class VirtualPanelTests: XCTestCase {
             XCTAssertEqual(bottom.keys[2], .modifier(.control, .left))
             XCTAssertEqual(bottom.keys[3], .modifier(.option, .left))
             XCTAssertEqual(bottom.keys[4], .modifier(.command, .left))
-            XCTAssertEqual(bottom.keys[5], .space)
-            XCTAssertEqual(bottom.keys[6], .modifier(.command, .right))
-            XCTAssertEqual(bottom.keys[7], .modifier(.option, .right))
+            XCTAssertEqual(bottom.keys[5], .inputSource)
+            XCTAssertEqual(layout.label(for: .inputSource), "中/英")
+            XCTAssertTrue(layout.isSecondary(.inputSource))
+            XCTAssertEqual(bottom.keys[6], .space)
+            XCTAssertEqual(bottom.keys[7], .modifier(.command, .right))
+            XCTAssertEqual(bottom.keys[8], .modifier(.option, .right))
             // The space bar is still the widest target on the row.
             if let space = layout.frame(for: .space) {
                 let widest = layout.keys.filter { $0.frame.minY == space.minY }.map(\.frame.width).max() ?? 0
@@ -1259,10 +1263,10 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(numeric.label(for: .symbol("=")), "=")
 
         var state = VirtualKeyboardState(mode: .symbols, isShifted: true)
-        XCTAssertEqual(state.press(.symbol("[")), .text("["))
+        XCTAssertEqual(state.press(.symbol("[")), .key(VirtualKeyCode.forCharacter("[")!, []))
         XCTAssertFalse(state.isShifted, "the press still consumes ⇧")
         state = VirtualKeyboardState(mode: .numeric, isShifted: true)
-        XCTAssertEqual(state.press(.digit(3)), .text("3"))
+        XCTAssertEqual(state.press(.digit(3)), .key(VirtualKeyCode.forCharacter("3")!, []))
     }
 
     func testOnlyTheLastArmedModifierKeyLooksPressed() {
@@ -1318,9 +1322,31 @@ final class VirtualPanelTests: XCTestCase {
         var state = VirtualKeyboardState()
         XCTAssertNil(state.press(.shift))
         XCTAssertTrue(state.isShifted)
-        XCTAssertEqual(state.press(.letter("a")), .text("A"))
+        XCTAssertEqual(state.press(.letter("a")), .key(VirtualKeyCode.forLetter("a")!, .shift))
         XCTAssertFalse(state.isShifted)
-        XCTAssertEqual(state.press(.letter("b")), .text("b"))
+        XCTAssertEqual(state.press(.letter("b")), .key(VirtualKeyCode.forLetter("b")!, []))
+    }
+
+    func testPlainTypingUsesPhysicalKeyEventsForInputMethods() {
+        // Direct Unicode insertion prints pinyin letters instead of letting the
+        // active Chinese IME compose them. Every ANSI printable key must follow
+        // the hardware-key path, including space and number-row candidate keys.
+        var state = VirtualKeyboardState()
+        for letter in "nihao" {
+            XCTAssertEqual(
+                state.press(.letter(letter)),
+                .key(VirtualKeyCode.forLetter(letter)!, [])
+            )
+        }
+        XCTAssertEqual(state.press(.digit(1)), .key(VirtualKeyCode.forCharacter("1")!, []))
+        XCTAssertEqual(state.press(.space), .key(.space, []))
+
+        guard case .key(let code, let modifiers)? = state.press(.letter("n")) else {
+            return XCTFail("plain typing must not use a direct Unicode payload")
+        }
+        let events = VirtualKeyChord.events(keyCode: code.keyCode, modifiers: modifiers)
+        XCTAssertEqual(events.map(\.isDown), [true, false])
+        XCTAssertTrue(events.allSatisfy { $0.keyCode == VirtualKeyCode.forLetter("n")!.keyCode })
     }
 
     func testModeToggleIsStickyAndClearsShift() {
@@ -1329,19 +1355,41 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertNil(state.press(.mode(.symbols)))
         XCTAssertEqual(state.mode, .symbols)
         XCTAssertFalse(state.isShifted)
-        XCTAssertEqual(state.press(.symbol("(")), .text("("))
+        XCTAssertEqual(state.press(.symbol("(")), .key(VirtualKeyCode.forCharacter("(")!, .shift))
         XCTAssertNil(state.press(.mode(.numeric)))
         XCTAssertEqual(state.mode, .numeric)
-        XCTAssertEqual(state.press(.digit(5)), .text("5"))
+        XCTAssertEqual(state.press(.digit(5)), .key(VirtualKeyCode.forCharacter("5")!, []))
         XCTAssertNil(state.press(.mode(.letters)))
         XCTAssertEqual(state.mode, .letters)
     }
 
     func testSpaceAndEditingKeysArePhysicalKeyCodes() {
         var state = VirtualKeyboardState()
-        XCTAssertEqual(state.press(.space), .text(" "))
+        XCTAssertEqual(state.press(.space), .key(.space, []))
         XCTAssertEqual(state.press(.delete), .key(VirtualKeyCode.delete, []))
         XCTAssertEqual(state.press(.returnKey), .key(VirtualKeyCode.returnKey, []))
+    }
+
+    func testInputSourceButtonSendsSelectPreviousInputSourceShortcut() {
+        var state = VirtualKeyboardState()
+        _ = state.press(.shift)
+        _ = state.press(.modifier(.command, .left))
+
+        // The dedicated button is never combined with a sticky modifier. It
+        // sends exactly macOS's default “Select the previous input source”.
+        XCTAssertEqual(state.press(.inputSource), .key(.space, .control))
+        XCTAssertFalse(state.isShifted)
+        XCTAssertTrue(state.modifiers.isEmpty)
+
+        let events = VirtualKeyChord.events(keyCode: VirtualKeyCode.space.keyCode, modifiers: .control)
+        XCTAssertEqual(events.map(\.keyCode), [VirtualKeyChord.controlKey, 49, 49, VirtualKeyChord.controlKey])
+        XCTAssertEqual(events.map(\.isDown), [true, true, false, false])
+
+        // It remains a one-touch action in every keyboard layout.
+        for mode in VirtualKeyboardMode.allCases {
+            state = VirtualKeyboardState(mode: mode, isShifted: false)
+            XCTAssertEqual(state.press(.inputSource), .key(.space, .control), "\(mode)")
+        }
     }
 
     func testCommandSpaceFormsARealChord() {
@@ -1359,12 +1407,13 @@ final class VirtualPanelTests: XCTestCase {
         _ = control.press(.modifier(.control, .left))
         XCTAssertEqual(control.press(.space), .key(VirtualKeyCode.space, VirtualModifiers.control))
 
-        // Without a modifier the space bar still types a plain space.
+        // Without a modifier the space bar still uses key code 49 so an input
+        // method can consume it to select a candidate.
         var plain = VirtualKeyboardState()
-        XCTAssertEqual(plain.press(.space), .text(" "))
-        // Even with ⇧ (which has no shifted space) it stays a plain space.
+        XCTAssertEqual(plain.press(.space), .key(.space, []))
+        // ⇧ has no shifted-space character, but the physical shift flag remains.
         var shifted = VirtualKeyboardState(mode: .letters, isShifted: true)
-        XCTAssertEqual(shifted.press(.space), VirtualKeyStroke.text(" "))
+        XCTAssertEqual(shifted.press(.space), .key(.space, .shift))
 
         // But ⇧ must reach the flags when a chord is armed: ⌘⇧␣ is a shortcut.
         var commandShift = VirtualKeyboardState()
@@ -1387,15 +1436,15 @@ final class VirtualPanelTests: XCTestCase {
         // `⇧` is the real shift layer now: ⇧3 is `#`, ⇧. is `>`, ⇧5 is `%`.
         var state = VirtualKeyboardState()
         _ = state.press(.shift)
-        XCTAssertEqual(state.press(.digit(3)), .text("#"))
+        XCTAssertEqual(state.press(.digit(3)), .key(VirtualKeyCode.forCharacter("3")!, .shift))
         _ = state.press(.shift)
-        XCTAssertEqual(state.press(.symbol(".")), .text(">"))
+        XCTAssertEqual(state.press(.symbol(".")), .key(VirtualKeyCode.forCharacter(".")!, .shift))
         _ = state.press(.shift)
-        XCTAssertEqual(state.press(.digit(5)), .text("%"))
+        XCTAssertEqual(state.press(.digit(5)), .key(VirtualKeyCode.forCharacter("5")!, .shift))
         XCTAssertFalse(state.isShifted, "one key consumes the shift")
         // A key with no shift mapping still types itself and clears shift.
         _ = state.press(.shift)
-        XCTAssertEqual(state.press(.symbol("#")), .text("#"))
+        XCTAssertEqual(state.press(.symbol("#")), .key(VirtualKeyCode.forCharacter("#")!, .shift))
     }
 
     func testModifierArmsAndCommitsOneCommandChord() {
@@ -1407,7 +1456,7 @@ final class VirtualPanelTests: XCTestCase {
             .key(VirtualKeyCode.forLetter("c")!, VirtualModifiers.command)
         )
         XCTAssertFalse(state.isArmed(VirtualModifiers.command), "a modifier is a one-shot, like a real ⌘ tap")
-        XCTAssertEqual(state.press(.letter("c")), .text("c"))
+        XCTAssertEqual(state.press(.letter("c")), .key(VirtualKeyCode.forLetter("c")!, []))
     }
 
     func testModifiersStackIntoOneChordAndThenClear() {
@@ -1426,7 +1475,7 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertTrue(state.isArmed(VirtualModifiers.control))
         XCTAssertNil(state.press(.modifier(.control, .left)))
         XCTAssertFalse(state.isArmed(VirtualModifiers.control))
-        XCTAssertEqual(state.press(.letter("a")), .text("a"))
+        XCTAssertEqual(state.press(.letter("a")), .key(VirtualKeyCode.forLetter("a")!, []))
     }
 
     func testCommandChordsUseRealKeyCodesNotUnicode() {
