@@ -56,15 +56,15 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         case .unavailable(let reason), .failed(let reason):
             return reason
         case .inactive:
-            return "启用后由 macOS 直接处理触屏，兼容模式手势设置暂不生效"
+            return "由 macOS 直接处理触屏"
         case .hoverFilterActive:
-            return "当前加载的是输入过滤驱动；安装更新并重新插拔 TNT go 后可启用原生直接触控"
+            return "更新驱动并重新连接后可启用原生触屏"
         case .activating:
-            return "正在提交 DriverKit 系统扩展请求"
+            return "正在启用系统扩展"
         case .awaitingApproval:
-            return "请在系统设置 → 通用 → 登录项与扩展中允许驱动程序扩展"
+            return "请在系统设置中允许驱动程序扩展"
         case .active:
-            return "macOS 正在向支持的应用提供原生直接触控"
+            return "正在使用原生直接触控"
         }
     }
 

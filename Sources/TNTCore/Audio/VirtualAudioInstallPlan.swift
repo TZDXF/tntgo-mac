@@ -7,6 +7,18 @@ import Foundation
 /// authorized command list can be asserted in tests: what is deleted, in which
 /// order, and that only the known bundles are touched.
 public enum VirtualAudioInstallPlan {
+    /// The upstream BlackHole bundle version stayed unchanged across TNT Go
+    /// shared-ring fixes. The build therefore records a deterministic source
+    /// fingerprint; unlike a Mach-O comparison, relinking with a new UUID does
+    /// not look like a driver update.
+    public static func requiresDriverReplacement(
+        installedSourceHash: String?,
+        bundledSourceHash: String?
+    ) -> Bool {
+        guard let bundledSourceHash else { return false }
+        return installedSourceHash != bundledSourceHash
+    }
+
     /// Builds the install script: create the HAL directory, *replace* the
     /// installed bundle, drop both retired custom drivers, restart `coreaudiod`.
     ///

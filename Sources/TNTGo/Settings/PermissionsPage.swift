@@ -9,7 +9,7 @@ struct PermissionsPage: View {
             SettingsCard("系统权限") {
                 permissionRow(
                     title: "辅助功能",
-                    detail: "发送点击、拖动、滚动和手势事件",
+                    detail: "控制点击、滚动和手势",
                     icon: "accessibility",
                     granted: model.eventPostingGranted,
                     action: model.requestEventPosting
@@ -17,7 +17,7 @@ struct PermissionsPage: View {
                 Divider()
                 permissionRow(
                     title: "输入监控",
-                    detail: "读取与键盘共用接口的触控板报告",
+                    detail: "读取 TNT go 触控板输入",
                     icon: "eye",
                     granted: model.inputMonitoringGranted,
                     action: model.requestInputMonitoring
@@ -25,7 +25,7 @@ struct PermissionsPage: View {
             }
 
             HStack(spacing: 12) {
-                Label("修改权限后，可刷新设备与授权状态。", systemImage: "info.circle")
+                Label("修改权限后可刷新状态。", systemImage: "info.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()

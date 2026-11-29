@@ -32,7 +32,7 @@ struct PencilPage: View {
                 }
                 Divider()
                 HStack(spacing: 10) {
-                    Button(pencil.isScanning ? "正在搜索…" : "搜索 Smartisan Pencil",
+                    Button(pencil.isScanning ? "正在搜索…" : "搜索手写笔",
                            systemImage: "antenna.radiowaves.left.and.right") {
                         pencil.scan()
                     }
@@ -47,7 +47,7 @@ struct PencilPage: View {
                         ProgressView().controlSize(.small)
                     }
                 }
-                Text("不依赖系统“蓝牙”设备列表，应用会同时扫描蓝牙 LE 与经典蓝牙。请先唤醒笔、让它进入配对状态，并在手机或 Windows 上断开其连接。")
+                Text("唤醒手写笔并断开其他设备后再搜索。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -118,7 +118,7 @@ struct PencilPage: View {
                         pen.active
                             ? (pen.barrelClickSent ? "笔身按钮右键" : "正在书写")
                             : (pen.inRange ? "笔已靠近屏幕" : "等待笔输入"),
-                        detail: model.penEnabled ? "Report 45 · 2160×1440 数字化仪" : "已在触屏页停用手写笔"
+                        detail: model.penEnabled ? "压感与倾角已启用" : "已在触屏页停用"
                     )
                     Spacer()
                     StatusBadge(
@@ -129,14 +129,14 @@ struct PencilPage: View {
                 }
                 Divider()
                 HStack {
-                    SettingsRows.settingsLabel("笔尖压力", detail: "12 位原始压力，0–4095")
+                    SettingsRows.settingsLabel("笔尖压力")
                     Spacer()
                     Text("\(pen.pressure) / 4095")
                         .monospacedDigit()
                 }
                 Divider()
                 HStack {
-                    SettingsRows.settingsLabel("倾角 X / Y", detail: "8 位有符号倾角，单位度")
+                    SettingsRows.settingsLabel("倾角 X / Y")
                     Spacer()
                     Text("\(pen.tiltX)° / \(pen.tiltY)°")
                         .monospacedDigit()
@@ -145,7 +145,7 @@ struct PencilPage: View {
                 HStack {
                     SettingsRows.settingsLabel(
                         "笔键事件",
-                        detail: pencil.lastButtonGesture.map { "最近：\(pencilGestureTitle($0))" } ?? "通过蓝牙事件通道检测"
+                        detail: pencil.lastButtonGesture.map { "最近：\(pencilGestureTitle($0))" } ?? "尚未检测到笔键"
                     )
                     Spacer()
                     Text(pencil.lastButtonEventAt.map { "\(pencil.buttonEventCount) 次 · \($0.formatted(date: .omitted, time: .standard))" } ?? "尚未收到")
@@ -170,7 +170,7 @@ struct PencilPage: View {
                 pencilActionRow("单击", selection: $model.pencilBarrelClickAction)
                 Divider()
                 pencilActionRow("双击", selection: $model.pencilBarrelDoubleClickAction)
-                Text("按住笔身按钮并用笔尖点击屏幕会直接执行右键。短按和长按发送相同蓝牙报文，因此不另设长按映射；双击由 2088:80 识别。")
+                Text("按住笔身按钮并点击屏幕可直接右键。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Divider()
@@ -181,7 +181,7 @@ struct PencilPage: View {
                 pencilActionRow("双击", selection: $model.pencilTopDoubleClickAction)
                 Divider()
                 pencilActionRow("长按", selection: $model.pencilTopLongPressAction)
-                Text("顶端按钮单击由 2088:90 确认，双击由 91 识别，长按由 93/94 识别。单击会等待双击判定窗口；默认动作均为“无操作”。")
+                Text("单击会等待双击判定；默认不执行操作。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -189,7 +189,7 @@ struct PencilPage: View {
             if pencil.isConnected {
                 SettingsCard("蓝牙连接详情") {
                     HStack {
-                        SettingsRows.settingsLabel("电量", detail: pencil.batteryLevel == nil ? "笔尚未上报标准电量特征" : "来自 Bluetooth Battery Service")
+                        SettingsRows.settingsLabel("电量")
                         Spacer()
                         StatusBadge(
                             pencilChargingTitle,
@@ -199,40 +199,44 @@ struct PencilPage: View {
                         Text(pencil.batteryLevel.map { "\($0)%" } ?? "未知")
                             .monospacedDigit()
                     }
-                    if !pencil.services.isEmpty {
-                        Divider()
-                        Text("已发现的服务")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        ForEach(pencil.services, id: \.self) { service in
-                            Text(service)
-                                .font(.caption.monospaced())
-                                .textSelection(.enabled)
-                        }
-                    }
                 }
             }
 
             SettingsCard("蓝牙诊断") {
-                HStack {
-                    Text("原始报文")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("复制诊断信息", systemImage: "doc.on.doc") {
-                        pencil.copyDiagnostics()
+                DisclosureGroup("显示原始报文与服务") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !pencil.services.isEmpty {
+                            Text("已发现的服务")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            ForEach(pencil.services, id: \.self) { service in
+                                Text(service)
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        HStack {
+                            Text("原始报文")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("复制诊断信息", systemImage: "doc.on.doc") {
+                                pencil.copyDiagnostics()
+                            }
+                            .controlSize(.small)
+                        }
+                        Text(pencil.logLines.isEmpty
+                             ? "连接后显示原始报文。"
+                             : pencil.logLines.suffix(30).joined(separator: "\n"))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
                     }
-                    .controlSize(.small)
+                    .padding(.top, 8)
                 }
-                Text(pencil.logLines.isEmpty
-                     ? "连接后在此显示 GATT 通知与 RFCOMM 原始报文。"
-                     : pencil.logLines.suffix(30).joined(separator: "\n"))
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
             }
         }
     }

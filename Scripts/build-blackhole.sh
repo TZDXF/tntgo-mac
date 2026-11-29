@@ -10,6 +10,12 @@ DRIVER="dist/TNTGo.driver"
 rm -rf "$DRIVER"
 mkdir -p "$DRIVER/Contents/MacOS" "$DRIVER/Contents/Resources"
 
+# The linker's Mach-O UUID changes on every build, so executable bytes cannot
+# tell the app whether a semantically older driver is installed. Hash every
+# compiled input and this build script instead; the value is deterministic when
+# the driver has not changed and is written into the bundled Info.plist below.
+DRIVER_SOURCE_HASH="$(shasum -a 256     Audio/TNTGoBlackHole/BlackHole.c     Audio/TNTGoBlackHole/Config.h     Audio/TNTGoBlackHole/Info.plist     Sources/TNTGoRingC/TNTGoRingC.c     Sources/TNTGoRingC/include/TNTGoRingC.h     Sources/TNTGoRingC/TNTGoRingLayout.h     Scripts/build-blackhole.sh     | shasum -a 256 | awk '{print $1}')"
+
 # BlackHole v0.7.1, built from the included GPLv3 source with product-specific
 # compile-time names. Do not run codesign here: the linker's arm64 signature is
 # accepted by the Core Audio host, while replacing it also replaces the flags.
@@ -26,6 +32,8 @@ xcrun clang \
 
 cp Audio/TNTGoBlackHole/Info.plist "$DRIVER/Contents/Info.plist"
 cp Audio/TNTGoBlackHole/LICENSE "$DRIVER/Contents/Resources/LICENSE"
+/usr/libexec/PlistBuddy -c "Add :TNTGoSourceHash string $DRIVER_SOURCE_HASH" \
+    "$DRIVER/Contents/Info.plist"
 plutil -lint "$DRIVER/Contents/Info.plist"
 
 printf 'Built: %s\n' "${PWD}/$DRIVER"

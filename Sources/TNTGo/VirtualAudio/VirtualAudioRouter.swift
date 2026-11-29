@@ -30,6 +30,7 @@ final class VirtualAudioRouter: ObservableObject {
     @Published private(set) var volumeAvailable = false
     @Published private(set) var muteAvailable = false
     @Published private(set) var installedDriverPresent = false
+    @Published private(set) var driverUpdateNeeded = false
     /// True while an authorized uninstall is running, so the UI can disable the
     /// button instead of queueing a second authorization prompt.
     @Published private(set) var uninstallInFlight = false
@@ -51,7 +52,9 @@ final class VirtualAudioRouter: ObservableObject {
 
     /// True when the user could switch the default output to the virtual device
     /// right now.
-    var canActivate: Bool { virtualDevicePresent && physicalSpeakerPresent && !isRouted }
+    var canActivate: Bool {
+        virtualDevicePresent && physicalSpeakerPresent && !isRouted && !driverUpdateNeeded
+    }
 
     /// The menu keeps a stable layout, so the software-volume controls stay
     /// visible whenever the feature is usable or could be installed. They are
@@ -65,11 +68,12 @@ final class VirtualAudioRouter: ObservableObject {
     var statusText: String {
         if let lastError { return lastError }
         if isRouted {
-            return "软件音量已启用 · \(transportDescription) · 已播放 \(playedFrames) 帧 · IO 周期 \(ioCycleCount)"
+            return "软件音量已启用"
         }
+        if driverUpdateNeeded { return "驱动版本过旧，请先更新 TNT Go 驱动" }
         if !virtualDevicePresent { return installedDriverPresent ? "虚拟设备未加载" : "尚未安装 TNT Go 驱动" }
         if !physicalSpeakerPresent { return "未找到 TNT go USB 扬声器" }
-        return "未启用（系统默认输出不是 TNT Go）"
+        return "未启用"
     }
 
     /// Pushes the current ring/output state into the published properties.
@@ -87,6 +91,7 @@ final class VirtualAudioRouter: ObservableObject {
         installedDriverPresent = FileManager.default.fileExists(
             atPath: VirtualAudioIdentity.driverDirectory + "/" + VirtualAudioIdentity.driverBundleName
         )
+        driverUpdateNeeded = installedDriverPresent && VirtualAudioInstaller.installedDriverNeedsUpdate
 
         let defaultOutputID = AudioDeviceLookup.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
         let defaultOutputUID = defaultOutputID.flatMap {

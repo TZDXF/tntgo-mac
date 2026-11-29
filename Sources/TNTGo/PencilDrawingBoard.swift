@@ -20,13 +20,8 @@ struct PencilDrawingBoard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("在画板内书写，笔迹粗细会随笔尖压力实时变化")
-                        .font(.callout)
-                    Text("轻压画细线，重压画粗线；也可使用鼠标检查画板（无压感）。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("用笔或鼠标书写，笔迹随压感变化。")
+                    .font(.callout)
                 Spacer(minLength: 8)
                 Button("撤销", systemImage: "arrow.uturn.backward") {
                     undoRequest += 1
@@ -76,7 +71,7 @@ struct PencilDrawingBoard: View {
                     .accessibilityLabel("当前笔尖压力")
                     .accessibilityValue("\(pressure)，共 \(PenReport.maximumPressure)")
                 HStack {
-                    Text(sample.map { "数字化仪坐标  \($0.x), \($0.y)" } ?? "数字化仪坐标  —, —")
+                    Text(sample.map { "坐标  \($0.x), \($0.y)" } ?? "坐标  —, —")
                     Spacer()
                     Text("压力范围 0–4095")
                 }

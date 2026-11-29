@@ -22,6 +22,29 @@ enum VirtualAudioInstaller {
             .appendingPathComponent(VirtualAudioIdentity.driverBundleName, isDirectory: true)
     }
 
+    /// A virtual device left by an older App build is not sufficient to enable
+    /// software volume: its driver may predate the shared-ring implementation.
+    /// Legacy bundles have no source fingerprint and therefore require an
+    /// update as soon as the App bundles a fingerprinted driver.
+    static var installedDriverNeedsUpdate: Bool {
+        let installed = URL(fileURLWithPath: VirtualAudioIdentity.driverDirectory, isDirectory: true)
+            .appendingPathComponent(VirtualAudioIdentity.driverBundleName, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: installed.path),
+              let bundled = bundledDriverURL else { return false }
+        return VirtualAudioInstallPlan.requiresDriverReplacement(
+            installedSourceHash: sourceHash(for: installed),
+            bundledSourceHash: sourceHash(for: bundled)
+        )
+    }
+
+    private static func sourceHash(for driver: URL) -> String? {
+        let info = driver.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: info),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let dictionary = plist as? [String: Any] else { return nil }
+        return dictionary["TNTGoSourceHash"] as? String
+    }
+
     static func install(completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
         guard let driver = bundledDriverURL,
               FileManager.default.fileExists(atPath: driver.path) else {

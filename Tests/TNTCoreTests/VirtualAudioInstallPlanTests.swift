@@ -8,6 +8,26 @@ final class VirtualAudioInstallPlanTests: XCTestCase {
     private let source = "/Applications/TNT Go.app/Contents/Resources/TNTGo.driver"
     private let installed = "/Library/Audio/Plug-Ins/HAL/TNTGo.driver"
 
+    func testDriverReplacementComparesTheDeterministicSourceFingerprint() {
+        let current = "driver-source-sha256"
+        XCTAssertFalse(VirtualAudioInstallPlan.requiresDriverReplacement(
+            installedSourceHash: current,
+            bundledSourceHash: current
+        ))
+        XCTAssertTrue(VirtualAudioInstallPlan.requiresDriverReplacement(
+            installedSourceHash: "older-driver-source",
+            bundledSourceHash: current
+        ))
+        XCTAssertTrue(VirtualAudioInstallPlan.requiresDriverReplacement(
+            installedSourceHash: nil,
+            bundledSourceHash: current
+        ))
+        XCTAssertFalse(VirtualAudioInstallPlan.requiresDriverReplacement(
+            installedSourceHash: current,
+            bundledSourceHash: nil
+        ))
+    }
+
     func testInstallReplacesTheBundleBeforeCopyingAndPreservesItsSignature() {
         let commands = VirtualAudioInstallPlan.install(
             sourcePath: source,

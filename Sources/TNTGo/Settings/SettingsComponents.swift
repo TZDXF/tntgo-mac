@@ -29,14 +29,14 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .general: "管理启动、输入手势与悬浮触控原点"
-        case .keyboard: "设置 TNT go 实体键盘快捷键与语音键"
-        case .virtualKeyboard: "管理悬浮虚拟键盘的显示与自动弹出"
-        case .touch: "配置显示器、单指操作与滚动"
-        case .trackpad: "调整点击方式、速度与滚动"
-        case .pencil: "连接 Smartisan Pencil 并检查蓝牙报文"
-        case .devices: "查看输入与音视频设备连接状态"
-        case .permissions: "管理 Mac 输入控制所需的授权"
+        case .general: "启动与手势"
+        case .keyboard: "实体键盘"
+        case .virtualKeyboard: "悬浮键盘与自动显示"
+        case .touch: "触屏模式与手势"
+        case .trackpad: "指针、滚动与手势"
+        case .pencil: "连接、输入与笔键"
+        case .devices: "设备状态与音视频"
+        case .permissions: "输入控制权限"
         }
     }
 

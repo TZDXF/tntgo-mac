@@ -9,7 +9,7 @@ struct TouchPage: View {
             SettingsCard("原生触屏") {
                 HStack(alignment: .center, spacing: 16) {
                     SettingsRows.deviceIcon("hand.draw", connected: model.nativeTouchActive)
-                    SettingsRows.settingsLabel("DriverKit 直接触控", detail: model.nativeTouchDetailText)
+                    SettingsRows.settingsLabel("原生直接触控", detail: model.nativeTouchDetailText)
                     Spacer(minLength: 16)
                     StatusBadge(
                         model.nativeTouchStatusText,
@@ -19,7 +19,7 @@ struct TouchPage: View {
                 }
                 Divider()
                 HStack {
-                    Text("需要 macOS 27 或更高版本；首次启用时请在系统设置中批准驱动程序扩展。")
+                    Text("需要 macOS 27；首次使用需批准系统扩展。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -27,20 +27,20 @@ struct TouchPage: View {
                     if model.nativeTouchBusy {
                         ProgressView().controlSize(.small)
                     }
-                    Button(model.nativeTouchActive ? "停用原生触屏" : "安装并启用") {
+                    Button(model.nativeTouchActive ? "停用" : "安装并启用") {
                         model.setNativeTouchEnabled(!model.nativeTouchActive)
                     }
                     .disabled(model.nativeTouchBusy || !model.nativeTouchCanRequest)
                 }
             }
 
-            SettingsCard("兼容模式触屏") {
-                SettingsRows.settingsToggle("启用触屏", detail: "将手指触摸操作转换为 Mac 输入事件", isOn: $model.touchEnabled)
+            SettingsCard("兼容模式") {
+                SettingsRows.settingsToggle("启用触屏", isOn: $model.touchEnabled)
                 Divider()
-                SettingsRows.settingsToggle("启用手写笔", detail: "将笔尖坐标、4096 级压力和倾角转换为 Tablet 输入事件", isOn: $model.penEnabled)
+                SettingsRows.settingsToggle("启用手写笔", detail: "支持压感和倾角", isOn: $model.penEnabled)
                 Divider()
                 HStack(alignment: .center, spacing: 16) {
-                    SettingsRows.settingsLabel("目标显示器", detail: "选择接收触屏操作的显示器")
+                    SettingsRows.settingsLabel("目标显示器")
                     Spacer(minLength: 16)
                     Picker("目标显示器", selection: $model.selectedDisplayID) {
                         Text("自动选择").tag(CGDirectDisplayID(0))
@@ -54,7 +54,7 @@ struct TouchPage: View {
                 }
                 Divider()
                 HStack(alignment: .center, spacing: 16) {
-                    SettingsRows.settingsLabel("单指移动", detail: "设置在页面上滑动时的默认行为")
+                    SettingsRows.settingsLabel("单指移动")
                     Spacer(minLength: 16)
                     Picker("单指移动", selection: $model.touchDragMode) {
                         Text("智能识别拖拽或平移").tag(0)
@@ -66,7 +66,7 @@ struct TouchPage: View {
                     .frame(width: 220, alignment: .trailing)
                 }
                 Divider()
-                SettingsRows.settingsToggle("反转滚动方向", detail: "仅修改触屏的双指滚动方向", isOn: $model.touchReverseScroll)
+                SettingsRows.settingsToggle("反转滚动方向", isOn: $model.touchReverseScroll)
             }
             .disabled(model.nativeTouchActive)
 

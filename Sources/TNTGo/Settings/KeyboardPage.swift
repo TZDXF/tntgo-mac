@@ -6,7 +6,7 @@ struct KeyboardPage: View {
 
     var body: some View {
         Group {
-            SettingsCard("TNT go 实体键盘") {
+            SettingsCard("实体键盘") {
                 HStack(alignment: .center, spacing: 12) {
                     SettingsRows.deviceIcon("keyboard", connected: model.keyboardShortcutsActive)
                     SettingsRows.settingsLabel(
@@ -25,19 +25,19 @@ struct KeyboardPage: View {
                 Divider()
                 SettingsRows.settingsToggle(
                     "启用 Fn 快捷键",
-                    detail: "将键帽上的返回、Spotlight、应用切换、音量和截图图标转换为 Mac 操作",
+                    detail: "使用键帽图标对应的 Mac 快捷键",
                     isOn: $model.keyboardShortcutsEnabled
                 )
                 Divider()
                 SettingsRows.settingsToggle(
                     "语音键按住说话",
                     detail: model.keyboardDictationHoldToTalk
-                        ? "按住语音键开始听写，松手结束"
+                        ? "按住说话，松手结束"
                         : "按一下语音键开始听写，再按一下结束",
                     isOn: $model.keyboardDictationHoldToTalk
                 )
                 .disabled(!model.keyboardShortcutsEnabled)
-                Text("键盘不会上报 Fn 的按住状态。启用快捷键后，功能键优先执行键帽图标；需要标准 F 键时请关闭此功能。")
+                Text("需要标准 F 键时，请关闭 Fn 快捷键。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineSpacing(2)
@@ -49,13 +49,13 @@ struct KeyboardPage: View {
                     .foregroundStyle(.secondary)
                 Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 12) {
                     shortcutRow("Esc", action: "返回", detail: "灯亮时单击为标准 Esc")
-                    shortcutRow("F1", action: "Spotlight", detail: "打开系统搜索")
-                    shortcutRow("F2", action: "切换应用", detail: "打开应用切换器")
-                    shortcutRow("F7 – F9", action: "声音", detail: "灯亮单按为标准 F 键，Fn 组合调节音量")
-                    shortcutRow("F10 – F11", action: "原生按键", detail: "灯灭可调亮度；灯亮为标准 F 键")
-                    shortcutRow("F12", action: "区域截图", detail: "灯灭时打开 macOS 截图工具；灯亮为标准 F12")
+                    shortcutRow("F1", action: "Spotlight", detail: "系统搜索")
+                    shortcutRow("F2", action: "切换应用", detail: "应用切换器")
+                    shortcutRow("F7 – F9", action: "音量", detail: "Fn 组合调节音量")
+                    shortcutRow("F10 – F11", action: "亮度", detail: "灯灭时调节亮度")
+                    shortcutRow("F12", action: "区域截图", detail: "灯灭时打开截图工具")
                 }
-                Text("F3–F6 不绑定动作。使用语音键前，请先在 macOS 系统设置中启用听写。")
+                Text("F3–F6 保留原生按键；听写需先在系统设置中启用。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineSpacing(2)
@@ -67,16 +67,16 @@ struct KeyboardPage: View {
     private var keyboardModeDetail: String {
         if model.keyboardShortcutsActive {
             return model.keyboardShortcutsExclusive
-                ? "已独占接管 TNT go 键盘，普通输入、组合键与长按重复保持可用"
-                : "普通输入和音量由 macOS 处理，其余 Fn 动作由 TNT go 转换"
+                ? "快捷键已接管，普通输入保持可用"
+                : "普通输入由 macOS 处理，Fn 动作由 TNT go 转换"
         }
         if !model.keyboardShortcutsEnabled {
-            return "快捷键已关闭，键盘由 macOS 原生驱动处理"
+            return "快捷键已关闭"
         }
         if !model.eventPostingGranted {
-            return "需要辅助功能权限，授权后自动启用 Fn 快捷键"
+            return "需要辅助功能权限"
         }
-        return "系统未允许独占键盘，当前保留 macOS 原生键盘"
+        return "当前使用 macOS 原生键盘"
     }
 
     private func shortcutRow(_ keys: String, action: String, detail: String) -> some View {
