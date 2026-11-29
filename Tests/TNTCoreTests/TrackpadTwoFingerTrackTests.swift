@@ -161,6 +161,81 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         XCTAssertEqual(track.pairing, [0, 1])
     }
 
+    /// Reviewer's reproduction: finger 1 lands and lifts, finger 2 lands later in
+    /// the **same** `scanTime`. One finger at a time is not a two-finger gesture,
+    /// but `peakContactIDs` counted two ids and the "pair" spanned 90°, so the next
+    /// real frame measured −0.348 rad (−20°) of rotation that never happened.
+    func testSerialHandoffFrameIsRejectedAndStartsNoRotation() {
+        var builder = TrackpadFrameBuilder()
+        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001)
+        let options = TrackpadTwoFingerOptions(rotationEnabled: true)
+
+        // scan 30: finger 1 down, then lifted; finger 2 down afterwards.
+        _ = builder.append(report(id: 1, x: 600, y: 300, scan: 30), timestamp: 0)
+        _ = builder.append(report(id: 1, x: 600, y: 300, tip: false, scan: 30), timestamp: 0.008)
+        _ = builder.append(report(id: 2, x: 900, y: 600, scan: 30), timestamp: 0.016)
+        let handoff = builder.append(report(id: 2, x: 900, y: 600, tip: false, scan: 30), timestamp: 0.024).completedTick
+            ?? builder.diagnosticCaptureEndSnapshot()!
+
+        XCTAssertEqual(handoff.peakContactCount, 2, "two ids were down somewhere in this tick")
+        XCTAssertNil(handoff.peakPairIDs, "but never at the same time")
+        XCTAssertNil(handoff.peakPairAngle)
+        XCTAssertNil(handoff.peakPairDistance)
+        XCTAssertNil(handoff.peakPairCentre)
+        XCTAssertFalse(TrackpadTwoFingerTrack.isTwoFingerFrame(handoff),
+                       "the gate must reject a serial hand-off")
+
+        // And it must not seed a pair that the next real frame can rotate against.
+        XCTAssertEqual(track.consume(tick: handoff, options: options, timestamp: 0.024), [])
+        XCTAssertNil(track.pairing)
+        XCTAssertFalse(track.rotationActive)
+    }
+
+    /// The fake rotation the reviewer measured, end to end: hand-off frame, then a
+    /// genuine two-finger frame. The genuine frame must start the session rather
+    /// than report −0.348 rad against a pair that never existed.
+    func testHandoffFrameCannotProduceTheMeasuredFakeRotation() {
+        var builder = TrackpadFrameBuilder()
+        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001)
+        let options = TrackpadTwoFingerOptions(rotationEnabled: true)
+
+        _ = builder.append(report(id: 1, x: 600, y: 300, scan: 40), timestamp: 0)
+        _ = builder.append(report(id: 1, x: 600, y: 300, tip: false, scan: 40), timestamp: 0.008)
+        _ = builder.append(report(id: 2, x: 900, y: 600, scan: 40), timestamp: 0.016)
+        _ = builder.append(report(id: 2, x: 900, y: 600, tip: false, scan: 41), timestamp: 0.024)
+        let handoff = builder.diagnosticCaptureEndSnapshot()!
+
+        _ = track.consume(tick: handoff, options: options, timestamp: 0.024)
+
+        // A genuine pair, at a completely different place and angle.
+        _ = builder.append(report(id: 0, x: 100, y: 200, scan: 42), timestamp: 0.032)
+        _ = builder.append(report(id: 1, x: 500, y: 200, scan: 42), timestamp: 0.033)
+        let real = builder.append(report(id: 0, x: 100, y: 200, scan: 43), timestamp: 0.048).completedTick!
+        let signals = track.consume(tick: real, options: options, timestamp: 0.048)
+
+        XCTAssertEqual(signals, [.rotateBegan],
+                       "the real frame starts the session; no rotation may be derived: \(signals)")
+        XCTAssertEqual(track.pairing, [0, 1])
+        XCTAssertEqual(track.accumulatedRotation, 0)
+    }
+
+    /// A lift followed by a new touch of the same id **within one tick** is not one
+    /// presence either: the second down must not be paired with a finger that was
+    /// already gone.
+    func testReusedIDWithinOneTickOnlyCountsItsSecondTouch() {
+        var builder = TrackpadFrameBuilder()
+        _ = builder.append(report(id: 0, x: 100, y: 100, scan: 50), timestamp: 0)
+        _ = builder.append(report(id: 0, x: 100, y: 100, tip: false, scan: 50), timestamp: 0.004)
+        _ = builder.append(report(id: 0, x: 700, y: 400, scan: 50), timestamp: 0.008)
+        _ = builder.append(report(id: 1, x: 800, y: 400, scan: 50), timestamp: 0.012)
+        let tick = builder.diagnosticCaptureEndSnapshot()!
+        XCTAssertNotNil(tick.peakPairIDs, "these two really were down together at the end")
+        // The pair must be (id 0 at its **second** position, id 1).
+        XCTAssertEqual(tick.peakPairDistance ?? -1, 100, accuracy: 0.001,
+                       "the reused id's first position is 700 counts away and must not be used")
+        XCTAssertEqual(tick.peakPairCentre, InputPoint(x: 750, y: 400))
+    }
+
     func testTwoContactGateNeedsExactlyTwoReportLevelContacts() {
         XCTAssertTrue(TrackpadTwoFingerTrack.isTwoFingerFrame(tick(scan: 1, [(0, 10, 10), (1, 400, 10)])))
         XCTAssertFalse(TrackpadTwoFingerTrack.isTwoFingerFrame(tick(scan: 1, [(0, 10, 10)])))
@@ -244,6 +319,52 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         XCTAssertLessThan(abs(small), 0.05, "a wrap across ±π is a small step, not a whole turn")
     }
 
+    // MARK: - Centroid / axis on an empty-slot frame
+
+    /// Reviewer's P1-2: `centroid` went through `resolve()`, so on a frame closed
+    /// by an empty-slot report the two-finger midpoint jumped onto the surviving
+    /// finger. That was enough to flip `axis` from vertical to horizontal and
+    /// back, with a `(0, 0)` frame in between.
+    func testEmptySlotFrameDoesNotFlipTheScrollAxis() {
+        // The clean pair: two fingers stacked vertically, so the centroid moves
+        // straight down and the axis is vertical.
+        var track = TrackpadTwoFingerTrack(axisWindowFrames: 3)
+        let options = TrackpadTwoFingerOptions(axisLockEnabled: true)
+
+        var builder = TrackpadFrameBuilder()
+        var y: UInt16 = 200
+        _ = builder.append(report(id: 0, x: 100, y: y, scan: 1), timestamp: 0)
+        _ = builder.append(report(id: 1, x: 200, y: y, scan: 1), timestamp: 0.001)
+        _ = builder.append(report(id: 0, x: 100, y: y, scan: 2), timestamp: 0.016)
+        _ = builder.append(report(id: 1, x: 200, y: y, scan: 2), timestamp: 0.017)
+        let first = builder.append(report(id: 0, x: 100, y: y + 40, scan: 3), timestamp: 0.032).completedTick!
+        _ = track.consume(tick: first, options: options, timestamp: 0.032)
+
+        for step in 0..<4 {
+            y = UInt16(UInt16(200) + UInt16((step + 2) * 40))
+            _ = builder.append(report(id: 0, x: 100, y: y, scan: UInt16(4 + step)), timestamp: 0.032 + Double(step) * 0.016)
+            _ = builder.append(report(id: 1, x: 200, y: y, scan: UInt16(4 + step)), timestamp: 0.033 + Double(step) * 0.016)
+            // Every second frame is closed by an empty-slot report over finger 0.
+            if step.isMultiple(of: 2) {
+                _ = builder.append(report(id: 0, x: 0, y: 0, tip: false, confidence: false, scan: UInt16(4 + step)), timestamp: 0.034 + Double(step) * 0.016)
+            }
+            let next = builder.append(
+                report(id: 0, x: 100, y: y, scan: UInt16(5 + step)),
+                timestamp: 0.048 + Double(step) * 0.016
+            ).completedTick!
+            if next.contactCount != next.peakContactCount {
+                // The empty-slot frame: its centroid must still be the pair
+                // midpoint (150, y), not finger 1's position (200, y).
+                XCTAssertEqual(next.centroid, InputPoint(x: 150, y: Double(y)),
+                               "the centroid must follow the report-level pair")
+            }
+            _ = track.consume(tick: next, options: options, timestamp: 0.048 + Double(step) * 0.016)
+        }
+
+        XCTAssertEqual(track.axis, .vertical,
+                       "a straight vertical stroke must not flip axis on empty-slot frames")
+    }
+
     // MARK: - Rotation dead zone
 
     /// Reviewer's reproduction: two static fingers plus ±1 count of noise used to
@@ -303,6 +424,35 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         }
         XCTAssertEqual(changed.count, 1, "\(signals)")
         XCTAssertGreaterThan(abs(changed[0]), 0.09, "one event carries the accumulated angle")
+    }
+
+    /// The angular-rate bound is an **anomaly guard**, and its default is pinned by
+    /// an exact literal: raising or lowering it has to break a test, because a value
+    /// too low silences a genuine fast rotation and a value too high never fires.
+    func testAngularRateBoundDefaultIsPinned() {
+        XCTAssertEqual(TrackpadTwoFingerTrack.defaultMaximumRotationPerSecond, 400,
+                       "400 rad/s ≈ 22918°/s: an anomaly guard, not a physical limit")
+        let track = TrackpadTwoFingerTrack()
+        XCTAssertEqual(track.maximumRotationPerSecond, 400)
+        XCTAssertEqual(track.maximumRotationPerSecondInDegrees, 400 * 180 / Double.pi, accuracy: 1e-9)
+        // A physically impossible hand speed still passes; only a broken timestamp fails.
+        XCTAssertTrue(
+            TrackpadTwoFingerTrack.isPlausibleStep(
+                .pi / 2,
+                isSplitFrame: false,
+                elapsed: 1.0 / 120,
+                maximumPerTick: 0.001,
+                maximumPerSecond: TrackpadTwoFingerTrack.defaultMaximumRotationPerSecond
+            ),
+            "90° in 8 ms (≈6750°/s) is far-fetched but must not be dropped as an anomaly"
+        )
+        XCTAssertFalse(
+            TrackpadTwoFingerTrack.isPlausibleStep(
+                .pi / 2, isSplitFrame: false, elapsed: 0.00001,
+                maximumPerTick: 0.001, maximumPerSecond: TrackpadTwoFingerTrack.defaultMaximumRotationPerSecond
+            ),
+            "a 10 µs delta is a broken timestamp, not a rotation"
+        )
     }
 
     func testDeadZoneIsInjectable() {
@@ -524,21 +674,24 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
 
     /// With every option off the recognizer still consumes frames, so enabling a
     /// switch at runtime does not start from a stale pair and report a jump that
-    /// never happened. (The old engine had an explicit early-return guard whose
-    /// body was the same call, i.e. dead code; the behavior it claimed to
-    /// protect is pinned here instead.)
+    /// never happened.
+    ///
+    /// The discriminating case: the pair stays at one angle while disabled, and
+    /// the first enabled frame is at that **same** angle. A warm baseline means
+    /// zero delta, so the only thing that may appear is `.rotateBegan`. If the
+    /// pair had not been warmed, the first enabled frame would jump from a
+    /// non-existent/older angle and the dead zone would let a `.changed` through.
     func testDisabledFramesStillWarmThePairSoRuntimeEnableDoesNotJump() {
         var engine = TrackpadGestureEngine()
-        let step = 8 * Double.pi / 180
         var actions: [TrackpadAction] = []
         for index in 0..<3 {
-            for (id, x, y) in pair(angle: Double(index) * step) {
+            for (id, x, y) in pair(angle: 0) {
                 actions += engine.process(
                     report: report(id: id, x: x, y: y, scan: UInt16(index * 2)),
                     timestamp: Double(index) * 0.016
                 )
             }
-            for (id, x, y) in pair(angle: Double(index) * step) {
+            for (id, x, y) in pair(angle: 0) {
                 actions += engine.process(
                     report: report(id: id, x: x, y: y, scan: UInt16(index * 2 + 1)),
                     timestamp: Double(index) * 0.016 + 0.001
@@ -552,13 +705,13 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         defer { engine.updateTwoFingerOptions(.disabled) }
         var after: [TrackpadAction] = []
         for index in 3..<5 {
-            for (id, x, y) in pair(angle: Double(index) * step) {
+            for (id, x, y) in pair(angle: 0) {
                 after += engine.process(
                     report: report(id: id, x: x, y: y, scan: UInt16(index * 2)),
                     timestamp: Double(index) * 0.016
                 )
             }
-            for (id, x, y) in pair(angle: Double(index) * step) {
+            for (id, x, y) in pair(angle: 0) {
                 after += engine.process(
                     report: report(id: id, x: x, y: y, scan: UInt16(index * 2 + 1)),
                     timestamp: Double(index) * 0.016 + 0.001
@@ -569,9 +722,8 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
             if case .rotate(_, let phase) = action { return phase }
             return nil
         }
-        XCTAssertTrue(phases.contains(.began), "\(after)")
-        XCTAssertFalse(phases.contains(.changed),
-                       "the pair baseline was warm, so no rotation may be invented: \(after)")
+        XCTAssertEqual(phases, [.began],
+                       "the baseline was warm and the angle never changed: \(after)")
     }
 
     func testEngineResetKeepsTwoFingerOptions() {

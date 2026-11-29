@@ -207,16 +207,35 @@ public struct TrackpadTwoFingerTrack: Sendable {
     /// 3°/frame and must still reach the target app.
     public static let defaultMaximumRotationPerTick: Double = 2.9 * .pi / 180
 
-    /// ≈3400°/s, a sanity bound rather than a physical limit: a deliberate fast
-    /// rotation is around 200–500°/s, so anything an order of magnitude beyond
-    /// that is a timestamp or framing artefact. This is what makes `timestamp`
-    /// a real parameter instead of a dead one.
-    public static let defaultMaximumRotationPerSecond: Double = 60
+    /// **400 rad/s ≈ 22918°/s — a pure timestamp-anomaly guard, not a physical
+    /// limit.**
+    ///
+    /// A deliberate fast rotation is 200–500°/s and an extreme one stays under
+    /// ~1500°/s, so this bound is an order of magnitude clear of anything a hand
+    /// can do. It is set that high on purpose: at 3438°/s a 2 ms report period
+    /// with an 8°/frame step (≈4000°/s) would be misjudged as "too fast", and a
+    /// false positive silences a real gesture. The main defence against split
+    /// frames is `maximumRotationPerTick`; this bound only catches a broken
+    /// timestamp delta, which is what makes `timestamp` a real parameter instead
+    /// of a dead one.
+    public static let defaultMaximumRotationPerSecond: Double = 400
+
+    /// Degrees per second, for readers and log lines. The stored value is rad/s.
+    public var maximumRotationPerSecondInDegrees: Double {
+        maximumRotationPerSecond * 180 / .pi
+    }
 
     /// The report-level gate: exactly two distinct contacts were down in this
-    /// frame. Three or more fingers are a different gesture entirely.
+    /// frame **and they were down at the same time**.
+    ///
+    /// Three or more fingers are a different gesture entirely. The simultaneity
+    /// half of this gate matters because `peakContactIDs` alone also accepts a
+    /// serial hand-off — finger 1 lifts, finger 2 lands, all inside one
+    /// `scanTime` — which is one finger at a time, not a two-finger gesture. Left
+    /// through, such a frame produced a "pair" 90° apart and the next real frame
+    /// measured −0.348 rad of rotation that never happened.
     public static func isTwoFingerFrame(_ tick: TrackpadTick) -> Bool {
-        tick.peakContactCount == 2
+        tick.peakContactCount == 2 && tick.peakPairIDs != nil
     }
 
     public mutating func reset() {

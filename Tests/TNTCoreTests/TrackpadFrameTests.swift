@@ -626,6 +626,27 @@ final class TrackpadTickLineTests: XCTestCase {
         return bytes.withUnsafeBufferPointer { TouchpadReport(bytes: $0.baseAddress!, count: $0.count)! }
     }
 
+    /// Same frame as `pad`, but with the tip bit under the caller's control.
+    private func report(
+        id: UInt8,
+        x: UInt16,
+        y: UInt16,
+        tip: Bool,
+        count: UInt8,
+        scan: UInt16
+    ) -> TouchpadReport {
+        var bytes = [UInt8](repeating: 0, count: 8)
+        bytes[0] = 2
+        bytes[1] = id << 4 | (tip ? 0x03 : 0x01)
+        bytes[2] = UInt8(x & 0xFF)
+        bytes[3] = UInt8((x >> 8) & 0x0F) | UInt8((y & 0x0F) << 4)
+        bytes[4] = UInt8(y >> 4)
+        bytes[5] = UInt8(scan & 0xFF)
+        bytes[6] = UInt8(scan >> 8)
+        bytes[7] = count
+        return bytes.withUnsafeBufferPointer { TouchpadReport(bytes: $0.baseAddress!, count: $0.count)! }
+    }
+
     private func tick(scan: UInt16, contacts: [(UInt8, UInt16, UInt16, Bool)]) -> TrackpadTick {
         var builder = TrackpadFrameBuilder()
         for (id, x, y, tip) in contacts {
@@ -656,6 +677,39 @@ final class TrackpadTickLineTests: XCTestCase {
         )
         XCTAssertTrue(line.contains("contacts=4 ids=[0, 1, 2, 3]"), line)
         XCTAssertFalse(line.contains("partial=1"))
+    }
+
+    /// `firstTwoSpan` must come from the same report-level pair as the geometry.
+    /// It used to read the resolved distance, so an empty-slot frame printed
+    /// `contacts=2` next to `firstTwoSpan=-` — a contradictory line in a capture
+    /// report that the user reads by hand.
+    func testSpanOnTheTickLineComesFromTheReportLevelPair() {
+        var builder = TrackpadFrameBuilder()
+        _ = builder.append(pad(id: 0, x: 100, y: 200, count: 2, scan: 70), timestamp: 0)
+        _ = builder.append(pad(id: 1, x: 400, y: 200, count: 2, scan: 70), timestamp: 0.001)
+        _ = builder.append(report(id: 0, x: 0, y: 0, tip: false, count: 2, scan: 70), timestamp: 0.002)
+        let tick = builder.append(pad(id: 0, x: 100, y: 200, count: 2, scan: 71), timestamp: 0.003).completedTick!
+        XCTAssertNil(tick.firstTwoContactDistance, "the resolved set lost finger 0")
+        let line = TrackpadProbeLog.tickLine(index: 1, tick: tick)
+        XCTAssertTrue(line.contains("contacts=2"), line)
+        XCTAssertTrue(line.contains("firstTwoSpan=300"), "the report-level span must be printed: \(line)")
+        XCTAssertFalse(line.contains("firstTwoSpan=-"), "no contradiction between contacts and span: \(line)")
+        XCTAssertFalse(line.contains("sequential=1"))
+    }
+
+    /// A serial hand-off has two ids but never two fingers at once, so the line
+    /// must say so instead of printing a span that came from nowhere.
+    func testTickLineMarksASequentialHandOff() {
+        var builder = TrackpadFrameBuilder()
+        _ = builder.append(pad(id: 1, x: 600, y: 300, count: 2, scan: 80), timestamp: 0)
+        _ = builder.append(report(id: 1, x: 600, y: 300, tip: false, count: 2, scan: 80), timestamp: 0.008)
+        _ = builder.append(pad(id: 2, x: 900, y: 600, count: 2, scan: 80), timestamp: 0.016)
+        _ = builder.append(report(id: 2, x: 900, y: 600, tip: false, count: 2, scan: 80), timestamp: 0.024)
+        let tick = builder.diagnosticCaptureEndSnapshot()!
+        let line = TrackpadProbeLog.tickLine(index: 2, tick: tick)
+        XCTAssertTrue(line.contains("contacts=2"), line)
+        XCTAssertTrue(line.contains("firstTwoSpan=-"), line)
+        XCTAssertTrue(line.contains("sequential=1"), "the reader must not have to guess: \(line)")
     }
 
     func testPartialTickIsMarkedInTheLine() {
