@@ -54,9 +54,13 @@ public enum SwipeDirection: Equatable, Sendable {
 
 public enum SystemAction: Equatable, Sendable {
     case missionControl
+    /// App Exposé（当前应用的所有窗口），macOS 默认快捷键 Ctrl+↓。
+    case appExpose
     case showDesktop
     case switchApplication(SwipeDirection)
     case switchDesktop(SwipeDirection)
+    /// 启动台。没有键盘快捷键，通过打开 Launchpad.app 触发。
+    case launchpad
     case spotlight
     case notificationCenter
 }

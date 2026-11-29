@@ -17,6 +17,8 @@ public enum TrackpadGesture: String, CaseIterable, Sendable {
     case twoFingerRotate
     case twoFingerTap
     case twoFingerRightEdgeSwipe
+    case twoFingerHorizontalSwipe
+    case smartZoom
     case threeFingerSwipeUp
     case threeFingerSwipeDown
     case threeFingerSwipeHorizontal
@@ -36,7 +38,7 @@ public enum TrackpadGesture: String, CaseIterable, Sendable {
         case .singleFingerMove, .singleTap, .doubleTap, .tripleTap, .tapDrag:
             return 1
         case .twoFingerScroll, .twoFingerPinch, .twoFingerRotate, .twoFingerTap,
-             .twoFingerRightEdgeSwipe:
+             .twoFingerRightEdgeSwipe, .twoFingerHorizontalSwipe, .smartZoom:
             return 2
         case .threeFingerSwipeUp, .threeFingerSwipeDown, .threeFingerSwipeHorizontal,
              .threeFingerTap, .threeFingerDrag:
@@ -48,12 +50,18 @@ public enum TrackpadGesture: String, CaseIterable, Sendable {
     }
 
     /// Gestures that can only share a contact count if the user picks one.
-    /// A three-finger drag cannot coexist with a three-finger horizontal swipe:
-    /// the drag would swallow every sideways stroke before the swipe threshold.
+    /// A three-finger drag commits on the first movement (button down + pointer
+    /// follows), so it swallows **every** three-finger stroke before any swipe
+    /// threshold is reached — up, down and horizontal alike. This mirrors macOS:
+    /// enabling three-finger drag there retires the whole three-finger swipe
+    /// family (Mission Control / App Exposé move to four fingers, space
+    /// switching to two).
     public var mutuallyExclusiveWith: [TrackpadGesture] {
         switch self {
-        case .threeFingerDrag: return [.threeFingerSwipeHorizontal]
-        case .threeFingerSwipeHorizontal: return [.threeFingerDrag]
+        case .threeFingerDrag:
+            return [.threeFingerSwipeUp, .threeFingerSwipeDown, .threeFingerSwipeHorizontal]
+        case .threeFingerSwipeUp, .threeFingerSwipeDown, .threeFingerSwipeHorizontal:
+            return [.threeFingerDrag]
         default: return []
         }
     }
@@ -87,6 +95,13 @@ public enum TrackpadGestureBinding: Equatable, Sendable {
     case magnify
     case rotate
     case drag
+    /// Two-finger double tap: the macOS smart-zoom toggle. Posting depends on a
+    /// private Quartz field that must be verified on hardware first.
+    case smartMagnify
+    /// Two-finger horizontal flick posting an NSEvent swipe (page back/forward).
+    /// Also gated on unverified private fields; the space-switch binding is the
+    /// default for the same stroke.
+    case swipePages
     case system(TrackpadSystemCommand)
     case none
 }
@@ -221,6 +236,8 @@ public struct TrackpadGestureMapping: Equatable, Sendable {
         TrackpadGestureRule(gesture: .twoFingerRotate, enabled: false, binding: .rotate),
         TrackpadGestureRule(gesture: .twoFingerTap, enabled: true, binding: .secondaryClick),
         TrackpadGestureRule(gesture: .twoFingerRightEdgeSwipe, enabled: false, binding: .system(.notificationCenter)),
+        TrackpadGestureRule(gesture: .twoFingerHorizontalSwipe, enabled: false, binding: .none),
+        TrackpadGestureRule(gesture: .smartZoom, enabled: false, binding: .none),
         TrackpadGestureRule(gesture: .threeFingerSwipeUp, enabled: true, binding: .system(.missionControl)),
         TrackpadGestureRule(gesture: .threeFingerSwipeDown, enabled: true, binding: .system(.showDesktop)),
         TrackpadGestureRule(gesture: .threeFingerSwipeHorizontal, enabled: true, binding: .system(.switchApplication(.right))),
@@ -234,9 +251,20 @@ public struct TrackpadGestureMapping: Equatable, Sendable {
         TrackpadGestureRule(gesture: .fourFingerTap, enabled: true, binding: .system(.notificationCenter)),
     ])
 
-    /// The agreed MacBook-style mapping. Three-finger drag stays off because the
-    /// three-finger horizontal swipe keeps its current job, and rotating needs a
-    /// private Quartz field that still has to be verified, so it ships off.
+    /// The MacBook-style mapping this app now ships. Differences from the
+    /// MacBook defaults that are deliberate or forced:
+    ///
+    /// - `.threeFingerDrag` ships off (like macOS, where it lives in
+    ///   Accessibility): enabling it retires the whole three-finger swipe family
+    ///   through `mutuallyExclusiveWith`.
+    /// - `.threeFingerTap` is off: MacBook binds it to Look Up & Data Detectors,
+    ///   which has no public trigger. The settings page can re-bind it to
+    ///   Spotlight.
+    /// - `.smartZoom` is off until the private Quartz field behind smart
+    ///   magnify is verified on hardware (same situation as rotation).
+    /// - `.fourFingerSwipeHorizontal` is an extra beyond the MacBook set (space
+    ///   switching already lives on two/three fingers there); kept on as a
+    ///   convenience.
     public static let macBookReference = TrackpadGestureMapping(rules: [
         TrackpadGestureRule(gesture: .singleFingerMove, enabled: true, binding: .pointer),
         TrackpadGestureRule(gesture: .singleTap, enabled: true, binding: .click(clickCount: 1)),
@@ -247,10 +275,12 @@ public struct TrackpadGestureMapping: Equatable, Sendable {
         TrackpadGestureRule(gesture: .twoFingerPinch, enabled: true, binding: .magnify),
         TrackpadGestureRule(gesture: .twoFingerRotate, enabled: false, binding: .rotate),
         TrackpadGestureRule(gesture: .twoFingerTap, enabled: true, binding: .secondaryClick),
-        TrackpadGestureRule(gesture: .twoFingerRightEdgeSwipe, enabled: false, binding: .system(.notificationCenter)),
+        TrackpadGestureRule(gesture: .twoFingerRightEdgeSwipe, enabled: true, binding: .system(.notificationCenter)),
+        TrackpadGestureRule(gesture: .twoFingerHorizontalSwipe, enabled: true, binding: .system(.switchSpace(.right))),
+        TrackpadGestureRule(gesture: .smartZoom, enabled: false, binding: .smartMagnify),
         TrackpadGestureRule(gesture: .threeFingerSwipeUp, enabled: true, binding: .system(.missionControl)),
         TrackpadGestureRule(gesture: .threeFingerSwipeDown, enabled: true, binding: .system(.appExpose)),
-        TrackpadGestureRule(gesture: .threeFingerSwipeHorizontal, enabled: true, binding: .system(.switchApplication(.right))),
+        TrackpadGestureRule(gesture: .threeFingerSwipeHorizontal, enabled: true, binding: .system(.switchSpace(.right))),
         TrackpadGestureRule(gesture: .threeFingerTap, enabled: false, binding: .system(.spotlight)),
         TrackpadGestureRule(gesture: .threeFingerDrag, enabled: false, binding: .drag),
         TrackpadGestureRule(gesture: .fourFingerSwipeHorizontal, enabled: true, binding: .system(.switchSpace(.right))),
@@ -289,6 +319,17 @@ public struct TrackpadThresholds: Equatable, Sendable {
     public var magnificationEpsilon: Double
     /// Right-hand fraction of the pad that turns a physical click into a right click.
     public var rightClickZoneRatio: Double
+    /// A two-finger contact must start inside this right-hand fraction of the pad
+    /// to be an edge swipe for Notification Center.
+    public var rightEdgeZoneRatio: Double
+    /// Leftward centroid travel needed before a right-edge two-finger contact
+    /// opens Notification Center.
+    public var edgeSwipeDistance: Double
+    /// Windowed centroid speed (pad units per second) a two-finger stroke must
+    /// reach to count as a horizontal flick that switches spaces. A deliberate
+    /// horizontal scroll drag stays an order of magnitude below this; a flick is
+    /// a short burst. The pad's raw span is 2751 × 1771 units.
+    public var spaceSwitchFlickSpeed: Double
 
     public init(
         contactStaleness: TimeInterval = 0.08,
@@ -300,7 +341,10 @@ public struct TrackpadThresholds: Equatable, Sendable {
         scrollTravel: Double = 12,
         swipeDistance: Double = 200,
         magnificationEpsilon: Double = 0.0001,
-        rightClickZoneRatio: Double = 0.72
+        rightClickZoneRatio: Double = 0.72,
+        rightEdgeZoneRatio: Double = 0.85,
+        edgeSwipeDistance: Double = 150,
+        spaceSwitchFlickSpeed: Double = 1500
     ) {
         self.contactStaleness = contactStaleness
         self.doubleTapInterval = doubleTapInterval
@@ -312,6 +356,9 @@ public struct TrackpadThresholds: Equatable, Sendable {
         self.swipeDistance = swipeDistance
         self.magnificationEpsilon = magnificationEpsilon
         self.rightClickZoneRatio = rightClickZoneRatio
+        self.rightEdgeZoneRatio = rightEdgeZoneRatio
+        self.edgeSwipeDistance = edgeSwipeDistance
+        self.spaceSwitchFlickSpeed = spaceSwitchFlickSpeed
     }
 
     /// Defaults for a pad whose usable size is still unmeasured: the same digits

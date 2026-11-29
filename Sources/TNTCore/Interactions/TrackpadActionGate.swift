@@ -11,10 +11,23 @@ public struct TrackpadActionGate: Equatable, Sendable {
     public var gesturesEnabled: Bool
     /// Two-finger rotation; off until the private Quartz field is verified.
     public var rotationEnabled: Bool
+    /// Two-finger double tap (smart zoom); off until the private Quartz field
+    /// behind smart magnify is verified on hardware.
+    public var smartZoomEnabled: Bool
+    /// Synthetic NSEvent swipes (page back/forward); off until the private
+    /// Quartz fields behind swipe events are verified on hardware.
+    public var syntheticSwipeEnabled: Bool
 
-    public init(gesturesEnabled: Bool = true, rotationEnabled: Bool = false) {
+    public init(
+        gesturesEnabled: Bool = true,
+        rotationEnabled: Bool = false,
+        smartZoomEnabled: Bool = false,
+        syntheticSwipeEnabled: Bool = false
+    ) {
         self.gesturesEnabled = gesturesEnabled
         self.rotationEnabled = rotationEnabled
+        self.smartZoomEnabled = smartZoomEnabled
+        self.syntheticSwipeEnabled = syntheticSwipeEnabled
     }
 
     /// Whether the rotate phases reach the event poster.
@@ -37,9 +50,16 @@ public struct TrackpadActionGate: Equatable, Sendable {
     /// A `.rotate` action may be posted only when both switches allow it. The
     /// ended phase carries a value of 0 and must **not** be filtered out by
     /// value, or a target app stays in "rotating" state forever.
+    ///
+    /// `.smartMagnify` and `.pageSwipe` are gated the same way: both depend on
+    /// private Quartz fields whose round-trip was checked by the probe's
+    /// `--gesture-fields` mode, and the recognition side (`TrackpadGestureMapping`)
+    /// gates them separately.
     public func allows(_ action: TrackpadAction) -> Bool {
         switch action {
         case .rotate: return postsRotation
+        case .smartMagnify: return gesturesEnabled && smartZoomEnabled
+        case .pageSwipe: return gesturesEnabled && syntheticSwipeEnabled
         case .scrollAxisLock: return false
         default: return true
         }

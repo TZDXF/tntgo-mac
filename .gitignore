@@ -4,3 +4,5 @@
 DerivedData/
 dist/
 *.xcuserstate
+
+.zcode

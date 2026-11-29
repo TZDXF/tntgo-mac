@@ -15,11 +15,21 @@ final class EventPoster {
     /// Two-finger rotation, off until the pad geometry and the rotation field
     /// are verified on hardware.
     var rotationEnabled = false
+    /// Two-finger double tap (smart magnify), off until the probe's
+    /// `--gesture-fields` run verifies the event type on hardware.
+    var smartZoomEnabled = false
+    /// Synthetic page swipe events, off until field 116's encoding is verified.
+    var syntheticSwipeEnabled = false
 
     /// The two-finger posting switchboard. Kept in `TNTCore` so its gates are
     /// unit-tested; `EventPoster` never decides on its own.
     private var actionGate: TrackpadActionGate {
-        TrackpadActionGate(gesturesEnabled: gesturesEnabled, rotationEnabled: rotationEnabled)
+        TrackpadActionGate(
+            gesturesEnabled: gesturesEnabled,
+            rotationEnabled: rotationEnabled,
+            smartZoomEnabled: smartZoomEnabled,
+            syntheticSwipeEnabled: syntheticSwipeEnabled
+        )
     }
     var keyboardDictationHoldToTalk = false
     var displayBounds: () -> CGRect = { CGRect.null }
@@ -256,6 +266,16 @@ final class EventPoster {
                 reversed: reverseScroll,
                 location: cursorLocation()
             )
+        case .smartMagnify:
+            // The gate is the only decision point: recognition and the mapping
+            // were checked upstream; posting depends on the verified-field gate.
+            if actionGate.allows(.smartMagnify) {
+                postSmartMagnify(at: cursorLocation())
+            }
+        case .pageSwipe(let direction):
+            if actionGate.allows(.pageSwipe(direction)) {
+                postPageSwipe(direction: direction, at: cursorLocation())
+            }
         case .magnify(let value, let phase):
             if gesturesEnabled { postMagnify(value: value, phase: phase, location: cursorLocation()) }
         case .rotate(let radians, let phase):
@@ -786,21 +806,85 @@ final class EventPoster {
         event.post(tap: .cghidEventTap)
     }
 
+    /// Smart zoom (two-finger double tap) reuses the same synthesis trick as
+    /// `postMagnify`, with event type 33 (`NSEventTypeSmartMagnify`) and no
+    /// phase — the native event is a discrete notification, not a stream.
+    ///
+    /// **Provisional until verified**: the subtype value and whether type 33
+    /// survives the private-field path on this macOS at all are exactly what
+    /// the probe's `--gesture-fields` mode checks. Rotation ships off because
+    /// field 115 failed that check; smart zoom stays behind
+    /// `TrackpadActionGate.smartZoomEnabled` until this one passes.
+    private func postSmartMagnify(at location: InputPoint) {
+        guard let event = CGEvent(source: nil),
+              let typeField = CGEventField(rawValue: 55),
+              let subtypeField = CGEventField(rawValue: 110) else { return }
+        event.location = CGPoint(x: location.x, y: location.y)
+        event.setIntegerValueField(typeField, value: 33)
+        event.setIntegerValueField(subtypeField, value: 8)
+        event.post(tap: .cghidEventTap)
+    }
+
+    /// Synthetic page swipe (NSEvent type 32, `NSEventTypeSwipe`) for the
+    /// two-finger back/forward binding.
+    ///
+    /// **Provisional until verified**, like smart zoom: the direction lives in
+    /// field 116, whose encoding is not documented. The probe's
+    /// `--gesture-fields` mode posts all four values so the receiving app's
+    /// reaction identifies the order; until that run, the gate ships this off.
+    private func postPageSwipe(direction: SwipeDirection, at location: InputPoint) {
+        guard let event = CGEvent(source: nil),
+              let typeField = CGEventField(rawValue: 55),
+              let subtypeField = CGEventField(rawValue: 110),
+              let directionField = CGEventField(rawValue: 116) else { return }
+        event.location = CGPoint(x: location.x, y: location.y)
+        event.setIntegerValueField(typeField, value: 32)
+        event.setIntegerValueField(subtypeField, value: 8)
+        event.setIntegerValueField(directionField, value: Self.swipeDirectionValue(direction))
+        event.post(tap: .cghidEventTap)
+    }
+
+    /// Candidate encoding of field 116, to be confirmed by `--gesture-fields`:
+    /// ordered like the gesture phase values, up first. If real hardware
+    /// disagrees, fix the mapping here and record the observed order in the
+    /// README — nothing else depends on the numeric values.
+    private static func swipeDirectionValue(_ direction: SwipeDirection) -> Int64 {
+        switch direction {
+        case .up: return 0
+        case .down: return 1
+        case .left: return 2
+        case .right: return 3
+        }
+    }
+
     private func postSystemAction(_ action: SystemAction) {
         switch action {
         case .missionControl:
             postHotkey(126, modifiers: [.control])
+        case .appExpose:
+            // App Exposé（当前应用的所有窗口）：macOS 默认快捷键 Ctrl+↓。
+            postHotkey(125, modifiers: [.control])
         case .showDesktop:
             postHotkey(103, modifiers: [], functionKey: true)
         case .switchApplication(let direction):
             postHotkey(48, modifiers: direction == .left ? [.command, .shift] : [.command])
         case .switchDesktop(let direction):
             postHotkey(direction == .left ? 123 : 124, modifiers: [.control])
+        case .launchpad:
+            openLaunchpad()
         case .spotlight:
             postHotkey(49, modifiers: [.command])
         case .notificationCenter:
             openNotificationCenter()
         }
+    }
+
+    /// 启动台没有键盘快捷键，直接打开 Launchpad.app。
+    private func openLaunchpad() {
+        guard let url = NSWorkspace.shared.urlForApplication(
+            withBundleIdentifier: "com.apple.launchpad.launcher"
+        ) else { return }
+        NSWorkspace.shared.open(url)
     }
 
     private static func keyboardFlags(from modifiers: UInt8) -> CGEventFlags {

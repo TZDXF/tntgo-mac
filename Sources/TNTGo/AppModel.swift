@@ -118,6 +118,53 @@ final class AppModel: ObservableObject {
             applyTwoFingerOptions()
         }
     }
+    /// macOS 辅助功能式三指拖移。默认关；开启时三指轻扫族整体让位
+    /// （`TrackpadGesture.mutuallyExclusiveWith`），与 macOS 行为一致。
+    @Published var trackpadThreeFingerDrag: Bool {
+        didSet {
+            defaults.set(trackpadThreeFingerDrag, forKey: "trackpadThreeFingerDrag")
+            applyTrackpadMapping()
+        }
+    }
+    /// 双指横滑切换空间（快甩+强水平轴仲裁）。默认开，对齐 MacBook 默认值；
+    /// 横向滚动误触发时可关闭。
+    @Published var trackpadTwoFingerSpaceSwitch: Bool {
+        didSet {
+            defaults.set(trackpadTwoFingerSpaceSwitch, forKey: "trackpadTwoFingerSpaceSwitch")
+            applyTrackpadMapping()
+        }
+    }
+    /// 双指右缘滑入通知中心。默认开，对齐 MacBook。
+    @Published var trackpadEdgeSwipe: Bool {
+        didSet {
+            defaults.set(trackpadEdgeSwipe, forKey: "trackpadEdgeSwipe")
+            applyTrackpadMapping()
+        }
+    }
+    /// 双指双击智能缩放。依赖的合成字段尚未在本机验证（探针 `--gesture-fields`），
+    /// 验证通过前保持关闭。
+    @Published var trackpadSmartZoom: Bool {
+        didSet {
+            defaults.set(trackpadSmartZoom, forKey: "trackpadSmartZoom")
+            applyTrackpadMapping()
+        }
+    }
+    /// 三指轻点的动作：MacBook 上的「查找/数据检测器」没有公开触发方式，
+    /// 所以默认无动作；想要的话可以绑回 Spotlight。取值 "none"/"spotlight"。
+    @Published var threeFingerTapAction: String {
+        didSet {
+            defaults.set(threeFingerTapAction, forKey: "threeFingerTapAction")
+            applyTrackpadMapping()
+        }
+    }
+    /// 四指轻点的动作。MacBook 没有这个手势，默认无动作；可绑回通知中心。
+    /// 取值 "none"/"notificationCenter"。
+    @Published var fourFingerTapAction: String {
+        didSet {
+            defaults.set(fourFingerTapAction, forKey: "fourFingerTapAction")
+            applyTrackpadMapping()
+        }
+    }
     @Published var pointerSpeed: Double {
         didSet {
             defaults.set(pointerSpeed, forKey: "pointerSpeed")
@@ -214,6 +261,10 @@ final class AppModel: ObservableObject {
 
     /// 自动弹出当前为何不生效（权限、外接键盘等），显示在设置页。
     @Published private(set) var autoKeyboardStatus: String?
+
+    /// 输入法候选窗的一次性诊断报告，只存在于内存，供设置页展示核对。
+    @Published private(set) var imeCandidateDiagnostics: String?
+    @Published private(set) var isRunningIMECandidateDiagnostics = false
 
     @Published private(set) var touchConnected = false
     @Published private(set) var touchActive = false
@@ -330,6 +381,14 @@ final class AppModel: ObservableObject {
         // S2 features stay off until the pad's real geometry is measured (S0).
         trackpadRotationEnabled = defaults.bool(forKey: "trackpadRotationEnabled")
         trackpadAxisLockEnabled = defaults.bool(forKey: "trackpadAxisLockEnabled")
+        // MacBook 对齐的手势开关默认值跟随 `macBookReference` 预设。
+        trackpadThreeFingerDrag = defaults.bool(forKey: "trackpadThreeFingerDrag")
+        trackpadTwoFingerSpaceSwitch = defaults.object(forKey: "trackpadTwoFingerSpaceSwitch") as? Bool ?? true
+        trackpadEdgeSwipe = defaults.object(forKey: "trackpadEdgeSwipe") as? Bool ?? true
+        // 智能缩放的合成字段尚未验证，验证通过前默认关。
+        trackpadSmartZoom = defaults.bool(forKey: "trackpadSmartZoom")
+        threeFingerTapAction = defaults.string(forKey: "threeFingerTapAction") ?? "none"
+        fourFingerTapAction = defaults.string(forKey: "fourFingerTapAction") ?? "none"
         gesturesEnabled = defaults.object(forKey: "gesturesEnabled") as? Bool ?? true
         pointerSpeed = defaults.object(forKey: "pointerSpeed") as? Double ?? 1.0
         virtualTrackpadSpeed = defaults.object(forKey: "virtualTrackpadSpeed") as? Double ?? 1.0
@@ -354,6 +413,7 @@ final class AppModel: ObservableObject {
         poster.tapToClick = tapToClick
         poster.gesturesEnabled = gesturesEnabled
         applyTwoFingerOptions()
+        applyTrackpadMapping()
         poster.keyboardDictationHoldToTalk = keyboardDictationHoldToTalk
         hid.touchScreenExclusive = TouchRouting.shouldSeizeTouchScreen(
             virtualPanelVisible: virtualTrackpadVisible || virtualKeyboardVisible,
@@ -526,6 +586,21 @@ final class AppModel: ObservableObject {
         resetTouch()
     }
 
+    /// 扫描输入法候选窗的可读性。只在内存中保留一份报告，供核对 AX 读取方案。
+    func runIMECandidateDiagnostics() {
+        guard !isRunningIMECandidateDiagnostics else { return }
+        isRunningIMECandidateDiagnostics = true
+        imeCandidateDiagnostics = nil
+        IMECandidateReader.diagnostics { [weak self] report in
+            self?.imeCandidateDiagnostics = report
+            self?.isRunningIMECandidateDiagnostics = false
+        }
+    }
+
+    func clearIMECandidateDiagnostics() {
+        imeCandidateDiagnostics = nil
+    }
+
     func requestInputMonitoring() {
         permissions.requestInputMonitoring()
     }
@@ -561,6 +636,35 @@ final class AppModel: ObservableObject {
             poster.post(action)
         }
         poster.rotationEnabled = trackpadRotationEnabled
+    }
+
+    /// The mapping the engine actually runs: `macBookReference`（MacBook 对齐
+    /// 基线）加上设置页的用户覆盖。互斥由 `withEnabled` 自动处理——开启三指
+    /// 拖移会关掉三指轻扫族，与 macOS 的做法一致。
+    private func currentTrackpadMapping() -> TrackpadGestureMapping {
+        var mapping = TrackpadGestureMapping.macBookReference
+        mapping = mapping.withEnabled(trackpadThreeFingerDrag, for: .threeFingerDrag)
+        mapping = mapping.withEnabled(trackpadTwoFingerSpaceSwitch, for: .twoFingerHorizontalSwipe)
+        mapping = mapping.withEnabled(trackpadEdgeSwipe, for: .twoFingerRightEdgeSwipe)
+        mapping = mapping.withEnabled(trackpadSmartZoom, for: .smartZoom)
+        if threeFingerTapAction == "spotlight" {
+            mapping = mapping.withEnabled(true, for: .threeFingerTap)
+        }
+        if fourFingerTapAction == "notificationCenter" {
+            mapping = mapping.withEnabled(true, for: .fourFingerTap)
+        }
+        return mapping
+    }
+
+    /// Pushes the composed mapping and the matching posting gates into the
+    /// engine and poster. Called from init and from every gesture setting's
+    /// `didSet`, so a toggle takes effect without restarting.
+    private func applyTrackpadMapping() {
+        trackpadEngine.updateMapping(currentTrackpadMapping())
+        poster.smartZoomEnabled = trackpadSmartZoom
+        // 网页翻页走同一个双指横滑识别器，验证通过前保持关（无设置入口，
+        // 见探针 `--gesture-fields` 的验证流程）。
+        poster.syntheticSwipeEnabled = false
     }
 
     func resetGestures() {

@@ -918,7 +918,7 @@ final class TrackpadGestureMappingTests: XCTestCase {
         }
     }
 
-    /// Every one of the 21 rules is asserted, not a sample: the whole point of
+    /// Every one of the rules is asserted, not a sample: the whole point of
     /// `currentBehavior` is that it reproduces the hardcoded mixer exactly, so a
     /// change to any single rule has to break this test.
     func testCurrentBehaviorPresetMatchesShippedHardcodedMapping() {
@@ -933,6 +933,8 @@ final class TrackpadGestureMappingTests: XCTestCase {
             (.twoFingerRotate, false, .rotate),
             (.twoFingerTap, true, .secondaryClick),
             (.twoFingerRightEdgeSwipe, false, .system(.notificationCenter)),
+            (.twoFingerHorizontalSwipe, false, .none),
+            (.smartZoom, false, .none),
             (.threeFingerSwipeUp, true, .system(.missionControl)),
             (.threeFingerSwipeDown, true, .system(.showDesktop)),
             (.threeFingerSwipeHorizontal, true, .system(.switchApplication(.right))),
@@ -951,10 +953,12 @@ final class TrackpadGestureMappingTests: XCTestCase {
         XCTAssertEqual(mapping.binding(for: .threeFingerSwipeDown), .system(.showDesktop))
         XCTAssertTrue(mapping.isEnabled(.threeFingerDrag) == false)
         XCTAssertTrue(mapping.isEnabled(.twoFingerRotate) == false)
+        XCTAssertTrue(mapping.isEnabled(.smartZoom) == false)
+        XCTAssertTrue(mapping.isEnabled(.twoFingerHorizontalSwipe) == false)
     }
 
-    /// The agreed MacBook mapping, rule by rule, so S2/S4 cannot silently drift
-    /// away from what was approved either.
+    /// The shipped MacBook mapping, rule by rule, so a later change cannot
+    /// silently drift away from what was approved either.
     func testMacBookReferencePresetIsFullySpecified() {
         let expected: [(TrackpadGesture, Bool, TrackpadGestureBinding)] = [
             (.singleFingerMove, true, .pointer),
@@ -966,10 +970,12 @@ final class TrackpadGestureMappingTests: XCTestCase {
             (.twoFingerPinch, true, .magnify),
             (.twoFingerRotate, false, .rotate),
             (.twoFingerTap, true, .secondaryClick),
-            (.twoFingerRightEdgeSwipe, false, .system(.notificationCenter)),
+            (.twoFingerRightEdgeSwipe, true, .system(.notificationCenter)),
+            (.twoFingerHorizontalSwipe, true, .system(.switchSpace(.right))),
+            (.smartZoom, false, .smartMagnify),
             (.threeFingerSwipeUp, true, .system(.missionControl)),
             (.threeFingerSwipeDown, true, .system(.appExpose)),
-            (.threeFingerSwipeHorizontal, true, .system(.switchApplication(.right))),
+            (.threeFingerSwipeHorizontal, true, .system(.switchSpace(.right))),
             (.threeFingerTap, false, .system(.spotlight)),
             (.threeFingerDrag, false, .drag),
             (.fourFingerSwipeHorizontal, true, .system(.switchSpace(.right))),
@@ -1002,14 +1008,19 @@ final class TrackpadGestureMappingTests: XCTestCase {
     func testMacBookReferenceMovestheAgreedBindings() {
         let mapping = TrackpadGestureMapping.macBookReference
         XCTAssertEqual(mapping.binding(for: .threeFingerSwipeDown), .system(.appExpose))
+        XCTAssertEqual(mapping.binding(for: .threeFingerSwipeHorizontal), .system(.switchSpace(.right)),
+                       "three-finger horizontal switching spaces replaces the Windows-style Cmd+Tab")
         XCTAssertEqual(mapping.binding(for: .fourFingerSpread), .system(.showDesktop))
         XCTAssertEqual(mapping.binding(for: .fourFingerPinch), .system(.launchpad))
         XCTAssertEqual(mapping.binding(for: .fourFingerSwipeUp), .system(.missionControl))
+        XCTAssertEqual(mapping.binding(for: .twoFingerHorizontalSwipe), .system(.switchSpace(.right)))
         XCTAssertTrue(mapping.isEnabled(.fourFingerPinch))
         XCTAssertTrue(mapping.isEnabled(.fourFingerSpread))
+        XCTAssertTrue(mapping.isEnabled(.twoFingerHorizontalSwipe))
+        XCTAssertTrue(mapping.isEnabled(.twoFingerRightEdgeSwipe))
         XCTAssertFalse(mapping.isEnabled(.threeFingerDrag), "three-finger drag ships off by default")
         XCTAssertFalse(mapping.isEnabled(.twoFingerRotate), "rotation needs an unverified private field")
-        XCTAssertFalse(mapping.isEnabled(.twoFingerRightEdgeSwipe))
+        XCTAssertFalse(mapping.isEnabled(.smartZoom), "smart zoom needs an unverified private field")
         XCTAssertFalse(mapping.isEnabled(.fourFingerTap))
         XCTAssertFalse(mapping.isEnabled(.threeFingerTap))
     }
@@ -1017,7 +1028,11 @@ final class TrackpadGestureMappingTests: XCTestCase {
     func testEnablingThreeFingerDragDisablesThreeFingerSwipe() {
         let mapping = TrackpadGestureMapping.macBookReference.withEnabled(true, for: .threeFingerDrag)
         XCTAssertTrue(mapping.isEnabled(.threeFingerDrag))
+        // The drag commits on the first movement, so the whole three-finger
+        // swipe family yields — exactly like macOS's Accessibility toggle.
         XCTAssertFalse(mapping.isEnabled(.threeFingerSwipeHorizontal))
+        XCTAssertFalse(mapping.isEnabled(.threeFingerSwipeUp))
+        XCTAssertFalse(mapping.isEnabled(.threeFingerSwipeDown))
         XCTAssertTrue(mapping.conflicts.isEmpty)
     }
 
@@ -1035,10 +1050,12 @@ final class TrackpadGestureMappingTests: XCTestCase {
         let dragIndex = rules.firstIndex { $0.gesture == .threeFingerDrag }!
         rules[dragIndex] = TrackpadGestureRule(gesture: .threeFingerDrag, enabled: true, binding: .drag)
         let conflicting = TrackpadGestureMapping(rules: rules)
-        XCTAssertEqual(conflicting.conflicts.count, 1)
-        // The pair is reported once; which side is named first follows rule order.
-        let pair = conflicting.conflicts.first.map { Set([$0.gesture, $0.other]) }
-        XCTAssertEqual(pair, Set([.threeFingerDrag, .threeFingerSwipeHorizontal]))
+        // Drag fights all three three-finger swipes, one pair each.
+        XCTAssertEqual(conflicting.conflicts.count, 3)
+        let pairs = conflicting.conflicts.map { Set([$0.gesture, $0.other]) }
+        XCTAssertTrue(pairs.contains(Set([.threeFingerDrag, .threeFingerSwipeHorizontal])))
+        XCTAssertTrue(pairs.contains(Set([.threeFingerDrag, .threeFingerSwipeUp])))
+        XCTAssertTrue(pairs.contains(Set([.threeFingerDrag, .threeFingerSwipeDown])))
     }
 
     func testEnabledGesturesAreGroupedByContactCount() {
@@ -1184,8 +1201,12 @@ final class TrackpadGestureMappingTests: XCTestCase {
         (id: id, x: x, y: y, tip: tip, button: button, time: time)
     }
 
-    private func run(_ steps: [PadStep], thresholds: TrackpadThresholds) -> [TrackpadAction] {
-        var engine = TrackpadGestureEngine(thresholds: thresholds)
+    private func run(
+        _ steps: [PadStep],
+        thresholds: TrackpadThresholds,
+        mapping: TrackpadGestureMapping = .currentBehavior
+    ) -> [TrackpadAction] {
+        var engine = TrackpadGestureEngine(thresholds: thresholds, mapping: mapping)
         var actions: [TrackpadAction] = []
         for item in steps {
             actions += engine.process(
@@ -1208,20 +1229,22 @@ final class TrackpadGestureMappingTests: XCTestCase {
     /// must disagree — that is only possible if the recognizer actually reads the
     /// field. The reviewer measured 9 of these 10 fields could be hardcoded back
     /// into the engine with every test still green; this table closes that hole.
+    /// Edge/flick scenarios run under `macBookReference`, the only preset where
+    /// their gestures are bound.
     func testEveryThresholdFieldChangesRecognizerBehaviourWhenInjected() {
         let defaults = TrackpadThresholds.currentBehavior
 
-        // Name, thresholds with one field moved, and a stream whose recognizer
-        // output differs between the two. Every scenario was checked to really
+        // Name, thresholds with one field moved, report stream, and the mapping
+        // to run the recognizer with. Every scenario was checked to really
         // diverge (see the pairs printed in the failure message).
-        let cases: [(String, TrackpadThresholds, [PadStep])] = [
+        let cases: [(String, TrackpadThresholds, [PadStep], TrackpadGestureMapping)] = [
             // A second finger that stops reporting while still down only keeps
             // the stroke alive when the staleness window is wide enough.
             ("contactStaleness", TrackpadThresholds(contactStaleness: 0.9), [
                 step(0, 100, 100, at: 0),
                 step(1, 500, 100, at: 0.001),
                 step(1, 500, 140, at: 0.5),
-            ]),
+            ], .currentBehavior),
             // The second tap 0.45 s later only counts as a double click when the
             // interval limit covers that gap.
             ("doubleTapInterval", TrackpadThresholds(doubleTapInterval: 0.6), [
@@ -1229,7 +1252,7 @@ final class TrackpadGestureMappingTests: XCTestCase {
                 step(0, 100, 100, tip: false, at: 0.05),
                 step(0, 100, 100, at: 0.5),
                 step(0, 100, 100, tip: false, at: 0.55),
-            ]),
+            ], .currentBehavior),
             // The same pair is a double click, not two clicks, only when the
             // tap distance limit is raised past the 200-count move.
             ("doubleTapDistance", TrackpadThresholds(doubleTapDistance: 400), [
@@ -1237,20 +1260,20 @@ final class TrackpadGestureMappingTests: XCTestCase {
                 step(0, 100, 100, tip: false, at: 0.05),
                 step(0, 300, 100, at: 0.2),
                 step(0, 300, 100, tip: false, at: 0.25),
-            ]),
+            ], .currentBehavior),
             // A 0.4 s stationary hold only resolves to a tap when the duration
             // cap covers it.
             ("tapMaximumDuration", TrackpadThresholds(tapMaximumDuration: 0.6), [
                 step(0, 100, 100, at: 0),
                 step(0, 100, 100, tip: false, at: 0.4),
-            ]),
+            ], .currentBehavior),
             // 40 counts of travel still ends in a click only when the travel cap
             // is raised above it.
             ("tapMaximumTravel", TrackpadThresholds(tapMaximumTravel: 60), [
                 step(0, 100, 100, at: 0),
                 step(0, 140, 100, at: 0.05),
                 step(0, 140, 100, tip: false, at: 0.1),
-            ]),
+            ], .currentBehavior),
             // Fingers spreading symmetrically stay a scroll unless the distance
             // change needed to enter pinch is lowered below the actual spread.
             ("pinchDistanceChange", TrackpadThresholds(pinchDistanceChange: 100), [
@@ -1260,7 +1283,7 @@ final class TrackpadGestureMappingTests: XCTestCase {
                 step(1, 420, 200, at: 0.021),
                 step(0, 70, 200, at: 0.03),
                 step(1, 430, 200, at: 0.031),
-            ]),
+            ], .currentBehavior),
             // Two fingers sliding only emit the early scroll phases when the
             // travel needed to enter scrolling is raised.
             ("scrollTravel", TrackpadThresholds(scrollTravel: 60), [
@@ -1272,7 +1295,7 @@ final class TrackpadGestureMappingTests: XCTestCase {
                 step(1, 400, 150, at: 0.031),
                 step(0, 100, 200, at: 0.04),
                 step(1, 400, 200, at: 0.041),
-            ]),
+            ], .currentBehavior),
             // A wide pinch followed by one-count steps only reports the small
             // magnifications when the epsilon is small enough.
             ("magnificationEpsilon", TrackpadThresholds(magnificationEpsilon: 0.01), [
@@ -1284,13 +1307,13 @@ final class TrackpadGestureMappingTests: XCTestCase {
                 step(1, 421, 200, at: 0.031),
                 step(0, 78, 200, at: 0.04),
                 step(1, 422, 200, at: 0.041),
-            ]),
+            ], .currentBehavior),
             // A press in the middle of the pad is a right click only when the
             // "lower right" zone starts earlier.
             ("rightClickZoneRatio", TrackpadThresholds(rightClickZoneRatio: 0.5), [
                 step(0, 1500, 1300, button: true, at: 0),
                 step(0, 1500, 1300, tip: false, button: true, at: 0.05),
-            ]),
+            ], .currentBehavior),
             // 150 counts of three-finger travel is a swipe only when the distance
             // required is lowered below it.
             ("swipeDistance", TrackpadThresholds(swipeDistance: 100), [
@@ -1300,13 +1323,55 @@ final class TrackpadGestureMappingTests: XCTestCase {
                 step(0, 100, 250, at: 0.03),
                 step(1, 300, 250, at: 0.031),
                 step(2, 500, 250, at: 0.032),
-            ]),
+            ], .currentBehavior),
+            // A two-finger stroke starting at x=2400 (87% of the span) starts in
+            // the right-edge band only when the zone ratio is at its shipped 0.85;
+            // the raised 0.9 keeps the same stroke a plain scroll.
+            ("rightEdgeZoneRatio", TrackpadThresholds(rightEdgeZoneRatio: 0.9), [
+                step(0, 2400, 900, at: 0),
+                step(1, 2500, 900, at: 0.001),
+                step(0, 2360, 900, at: 0.05),
+                step(1, 2460, 900, at: 0.051),
+                step(0, 2320, 900, at: 0.10),
+                step(1, 2420, 900, at: 0.101),
+                step(0, 2280, 900, at: 0.15),
+                step(1, 2380, 900, at: 0.151),
+                step(0, 2240, 900, at: 0.20),
+                step(1, 2340, 900, at: 0.201),
+                step(0, 2200, 900, at: 0.25),
+                step(1, 2300, 900, at: 0.251),
+            ], .macBookReference),
+            // 120 counts of leftward travel from the right edge opens
+            // Notification Center only when the edge travel threshold is lowered
+            // below it; the shipped 150 keeps it a scroll.
+            ("edgeSwipeDistance", TrackpadThresholds(edgeSwipeDistance: 100), [
+                step(0, 2500, 900, at: 0),
+                step(1, 2600, 900, at: 0.001),
+                step(0, 2460, 900, at: 0.05),
+                step(1, 2560, 900, at: 0.051),
+                step(0, 2420, 900, at: 0.10),
+                step(1, 2520, 900, at: 0.101),
+                step(0, 2380, 900, at: 0.15),
+                step(1, 2480, 900, at: 0.151),
+            ], .macBookReference),
+            // 100 counts per 20 ms (5000 units/s) is a space-switching flick at
+            // the shipped 1500 speed limit and stays a scroll above 12000.
+            ("spaceSwitchFlickSpeed", TrackpadThresholds(spaceSwitchFlickSpeed: 12000), [
+                step(0, 1000, 900, at: 0),
+                step(1, 1300, 900, at: 0.001),
+                step(0, 1100, 900, at: 0.02),
+                step(1, 1400, 900, at: 0.021),
+                step(0, 1200, 900, at: 0.04),
+                step(1, 1500, 900, at: 0.041),
+                step(0, 1300, 900, at: 0.06),
+                step(1, 1600, 900, at: 0.061),
+            ], .macBookReference),
         ]
 
-        XCTAssertEqual(cases.count, 10)
-        for (name, injected, steps) in cases {
-            let injectedActions = run(steps, thresholds: injected)
-            let defaultActions = run(steps, thresholds: defaults)
+        XCTAssertEqual(cases.count, 13)
+        for (name, injected, steps, mapping) in cases {
+            let injectedActions = run(steps, thresholds: injected, mapping: mapping)
+            let defaultActions = run(steps, thresholds: defaults, mapping: mapping)
             XCTAssertNotEqual(
                 injectedActions,
                 defaultActions,
@@ -1342,5 +1407,8 @@ final class TrackpadGestureMappingTests: XCTestCase {
         XCTAssertEqual(thresholds.swipeDistance, 200)
         XCTAssertEqual(thresholds.magnificationEpsilon, 0.0001)
         XCTAssertEqual(thresholds.rightClickZoneRatio, 0.72)
+        XCTAssertEqual(thresholds.rightEdgeZoneRatio, 0.85)
+        XCTAssertEqual(thresholds.edgeSwipeDistance, 150)
+        XCTAssertEqual(thresholds.spaceSwitchFlickSpeed, 1500)
     }
 }

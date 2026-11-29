@@ -264,6 +264,83 @@ private final class Probe {
     }
 }
 
+/// `--gesture-fields`: the repeatable replacement for the ad-hoc check that
+/// retired rotation (field 115 round-trips as `0.0` on this macOS, see the
+/// `postRotate` comment in EventPoster). Two parts:
+///
+/// 1. Round-trip: set a value into each candidate private field and read it
+///    back. A field that loses its value is inert the same way 115 is — that
+///    alone retires a feature, and it needs no accessibility permission.
+/// 2. Posting: one smart-zoom event (type 33) and four swipe events (type 32,
+///    direction field 116 = 0…3) with two seconds between each. A human watches
+///    Safari / 预览 / 照片 react: which value runs the page *back* identifies
+///    the direction encoding; if nothing reacts at all, the fields are inert
+///    and the smart-zoom / page-swipe gates stay off.
+///
+/// Record the verdict next to the field-115 note in EventPoster and in the
+/// README before flipping any default gate.
+private func runGestureFieldCheck() {
+    print("== gesture field round-trip (no permission needed) ==")
+    let integerFields: [(name: String, id: Int)] = [
+        ("type(55)", 55),
+        ("subtype(110)", 110),
+        ("swipeDirection(116)", 116),
+        ("phase(132)", 132),
+    ]
+    for field in integerFields {
+        guard let eventField = CGEventField(rawValue: UInt32(field.id)) else {
+            print("\(field.name): invalid field id")
+            continue
+        }
+        let event = CGEvent(source: nil)
+        event?.setIntegerValueField(eventField, value: 42)
+        let readBack = event?.getIntegerValueField(eventField) ?? -1
+        let verdict = readBack == 42 ? "PASS" : "FAIL (inert, like field 115)"
+        print("\(field.name): set 42 -> read \(readBack) \(verdict)")
+    }
+    for (name, id) in [("magnification(113)", 113), ("rotation(115)", 115)] {
+        guard let eventField = CGEventField(rawValue: UInt32(id)) else {
+            print("\(name): invalid field id")
+            continue
+        }
+        let event = CGEvent(source: nil)
+        event?.setDoubleValueField(eventField, value: 1.5)
+        let readBack = event?.getDoubleValueField(eventField) ?? -1
+        let verdict = abs(readBack - 1.5) < 0.0001 ? "PASS" : "FAIL (inert)"
+        print("\(name): set 1.5 -> read \(readBack) \(verdict)")
+    }
+
+    print("== synthetic gesture events ==")
+    guard CGPreflightPostEventAccess() else {
+        print("No CG post access; run with --request-permissions first, then re-run --gesture-fields.")
+        return
+    }
+    print("Focus Safari, 预览 or 照片 now. Watch for smart zoom and page back/forward.")
+    let location = CGEvent(source: nil)?.location ?? CGPoint(x: 500, y: 400)
+    func post(type: Int64, direction: Int64?, label: String) {
+        guard let event = CGEvent(source: nil),
+              let typeField = CGEventField(rawValue: 55),
+              let subtypeField = CGEventField(rawValue: 110) else { return }
+        event.location = location
+        event.setIntegerValueField(typeField, value: type)
+        event.setIntegerValueField(subtypeField, value: 8)
+        if let direction, let directionField = CGEventField(rawValue: 116) {
+            event.setIntegerValueField(directionField, value: direction)
+        }
+        event.post(tap: .cghidEventTap)
+        print("posted \(label)")
+    }
+    post(type: 33, direction: nil, label: "smartMagnify type=33 subtype=8")
+    sleep(2)
+    // The 0…3 order is the candidate encoding; which value scrolls *back*
+    // identifies left/right. Nothing reacting at all means inert.
+    for value in 0...3 {
+        post(type: 32, direction: Int64(value), label: "swipe type=32 subtype=8 direction=\(value)")
+        sleep(2)
+    }
+    print("Done. No reaction anywhere => fields inert; keep smartZoomEnabled/syntheticSwipeEnabled off and note the verdict in the README.")
+}
+
 setbuf(stdout, nil)
 let arguments = CommandLine.arguments
 if let logPath = arguments.first(where: { $0.hasPrefix("--log=") })?.dropFirst("--log=".count) {
@@ -283,6 +360,10 @@ if arguments.contains("--permissions") || arguments.contains("--request-permissi
         print("Requesting CG post access: \(CGRequestPostEventAccess())")
     }
     if !arguments.contains("--capture") { exit(EXIT_SUCCESS) }
+}
+if arguments.contains("--gesture-fields") {
+    runGestureFieldCheck()
+    exit(EXIT_SUCCESS)
 }
 let showRaw = arguments.contains("--raw")
 let duration = arguments.first(where: { $0.hasPrefix("--duration=") })

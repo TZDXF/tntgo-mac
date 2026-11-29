@@ -21,7 +21,7 @@ DRIVER_SOURCE_HASH="$(shasum -a 256     Audio/TNTGoBlackHole/BlackHole.c     Aud
 # accepted by the Core Audio host, while replacing it also replaces the flags.
 xcrun clang \
     -bundle -fPIC -O2 -Wall -Wno-format-extra-args \
-    -mmacosx-version-min=13.0 \
+    -mmacosx-version-min=27.0 \
     -arch arm64 -arch x86_64 \
     -DDEBUG=0 -include Audio/TNTGoBlackHole/Config.h \
     -ISources/TNTGoRingC/include \

@@ -6,11 +6,23 @@ import TNTCore
 struct VirtualKeyboardPage: View {
     @ObservedObject var model: AppModel
 
+    /// The diagnostics sheet is driven straight from the model report; setting
+    /// `nil` (closing the sheet) clears the report on the model.
+    private var diagnosticsReport: Binding<DiagnosticsReport?> {
+        Binding(
+            get: { model.imeCandidateDiagnostics.map(DiagnosticsReport.init) },
+            set: { newValue in
+                if newValue == nil { model.clearIMECandidateDiagnostics() }
+            }
+        )
+    }
+
     var body: some View {
         Group {
             SettingsCard("虚拟键盘") {
                 SettingsRows.settingsToggle(
                     "显示虚拟键盘",
+                    detail: "iPhone 26 键布局（字母 / 123 / #+=），支持长按变体字符",
                     isOn: $model.virtualKeyboardVisible
                 )
                 Divider()
@@ -57,6 +69,64 @@ struct VirtualKeyboardPage: View {
                     .foregroundStyle(.secondary)
                     .lineSpacing(2)
             }
+
+            SettingsCard("候选字栏") {
+                HStack(alignment: .center, spacing: 16) {
+                    SettingsRows.settingsLabel(
+                        "候选窗诊断",
+                        detail: "检查能否读取输入法候选窗"
+                    )
+                    Spacer()
+                    Button("诊断", systemImage: "stethoscope") {
+                        model.runIMECandidateDiagnostics()
+                    }
+                    .disabled(model.isRunningIMECandidateDiagnostics)
+                }
+                if model.isRunningIMECandidateDiagnostics {
+                    Text("正在扫描输入法窗口…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text("运行时请保持候选窗显示；报告不会保存。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .sheet(item: diagnosticsReport) { report in
+                DiagnosticsSheet(text: report.text)
+            }
         }
+    }
+}
+
+private struct DiagnosticsReport: Identifiable {
+    let text: String
+    var id: String { text }
+}
+
+private struct DiagnosticsSheet: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("输入法候选窗诊断")
+                    .font(.headline)
+                Spacer()
+                Button("复制", systemImage: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                Button("关闭") { dismiss() }
+            }
+            ScrollView {
+                Text(text)
+                    .font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(16)
+        .frame(width: 560, height: 420)
     }
 }

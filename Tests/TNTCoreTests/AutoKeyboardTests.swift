@@ -100,8 +100,9 @@ final class AutoKeyboardTests: XCTestCase {
     }
 
     func testFullSizeKeyboardOnTheDeviceScreenWouldCoverTheField() {
-        // The regression this round fixes: the unshrunk 700×350 panel cannot sit
-        // above or below a centred 760×180 field on a 720 pt tall screen.
+        // The regression this round fixes: the panel must never cover a centred
+        // 760×180 field on a 720 pt tall screen. The 4-row keyboard is short
+        // enough to sit below the field at full size on the device.
         let field = centredField(height: 180)
         let placement = AutoKeyboardPlacement.solve(
             fieldFrame: field,
@@ -114,7 +115,6 @@ final class AutoKeyboardTests: XCTestCase {
         )
         XCTAssertFalse(placement.overlapsField)
         XCTAssertTrue(tntGoDisplay.contains(placement.frame))
-        XCTAssertTrue(placement.isShrunk, "it must have been shrunk to fit")
         XCTAssertEqual(
             placement.frame.width / placement.frame.height,
             VirtualKeyboardLayout.aspectRatio,

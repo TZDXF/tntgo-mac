@@ -1,9 +1,9 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.4
 import PackageDescription
 
 let package = Package(
     name: "TNTGoMac",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v27)],
     products: [
         .library(name: "TNTCore", targets: ["TNTCore"]),
         .executable(name: "tntgo-probe", targets: ["tntgo-probe"]),
@@ -27,7 +27,10 @@ let package = Package(
         .executableTarget(
             name: "tntgo-probe",
             dependencies: ["TNTCore"],
-            linkerSettings: [.linkedFramework("IOKit")]
+            linkerSettings: [
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("IOKit"),
+            ]
         ),
         .executableTarget(
             name: "TNTGo",
@@ -46,5 +49,8 @@ let package = Package(
         .testTarget(name: "TNTCoreTests", dependencies: ["TNTCore"]),
         // Exercises the shared ring the HAL plug-in and the app both use.
         .testTarget(name: "TNTGoRingTests", dependencies: ["TNTGoRingC"]),
-    ]
+    ],
+    // Tools 6.4 defaults to the Swift 6 language mode; the AppKit-heavy
+    // codebase predates strict concurrency and stays on v5 for now.
+    swiftLanguageModes: [.v5]
 )

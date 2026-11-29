@@ -183,6 +183,11 @@ public struct VirtualKeyboardState: Equatable, Sendable {
     /// shared — but the screen should only light up the key the user actually
     /// tapped, with a weaker hint on the mirror key.
     public private(set) var lastArmedModifierSide: VirtualModifierSide?
+    /// Last ⇧ tap with a known timestamp, for the double-tap caps-lock gesture.
+    private var lastShiftTapAt: TimeInterval?
+
+    /// Two ⇧ taps inside this window lock caps, like the iPhone keyboard.
+    public static let capsLockInterval: TimeInterval = 0.35
 
     public init() {}
 
@@ -216,6 +221,13 @@ public struct VirtualKeyboardState: Equatable, Sendable {
     /// Returns the stroke to type, if the key types anything at all. Keys that
     /// only change state return `nil`.
     public mutating func press(_ key: VirtualKey) -> VirtualKeyStroke? {
+        press(key, at: nil)
+    }
+
+    /// Same as `press(_:)`, but with a tap timestamp so ⇧ can lock caps on a
+    /// quick double tap. `nil` keeps the plain toggle behaviour (used by tests
+    /// and any caller without real timing).
+    public mutating func press(_ key: VirtualKey, at timestamp: TimeInterval?) -> VirtualKeyStroke? {
         switch key {
         case .mode(let next):
             if next != mode {
@@ -225,7 +237,7 @@ public struct VirtualKeyboardState: Equatable, Sendable {
             }
             return nil
         case .shift, .rightShift:
-            isShifted.toggle()
+            handleShiftTap(at: timestamp)
             return nil
         case .capsLock:
             isCapsLocked.toggle()
@@ -278,6 +290,27 @@ public struct VirtualKeyboardState: Equatable, Sendable {
         case .letter(let character):
             return characterKey(character, applyCapsLock: true)
         }
+    }
+
+    /// iPhone ⇧ semantics: one tap arms a one-shot shift, a quick second tap
+    /// locks caps, and a tap while caps is locked turns caps off again.
+    private mutating func handleShiftTap(at timestamp: TimeInterval?) {
+        if let timestamp {
+            if let last = lastShiftTapAt, timestamp >= last,
+               timestamp - last <= Self.capsLockInterval {
+                isCapsLocked = true
+                isShifted = false
+                lastShiftTapAt = nil
+                return
+            }
+            lastShiftTapAt = timestamp
+        }
+        if isCapsLocked {
+            isCapsLocked = false
+            isShifted = false
+            return
+        }
+        isShifted.toggle()
     }
 
     /// One printable key. With `⇧` armed it types the US-ANSI shifted
@@ -375,19 +408,24 @@ public enum VirtualKey: Hashable, Sendable {
 /// coordinates (y down - the same axis AppKit gives a flipped view), so drawing
 /// and hit testing share one definition.
 ///
-/// Rows use the standard Mac ANSI order and proportions against one 15-unit
-/// grid. A shared unit width keeps common keys stable across pages; variable
-/// inter-key gaps make every row finish at the same right edge.
+/// The grid follows the iPhone 26-key layout: four rows, ten equal keys across
+/// the top, the home row centered with symmetric margins, ⇧/⌫ mirrored around
+/// the bottom letters, and a bottom row that keeps the Mac modifiers (`⌃ ⌥ ⌘`)
+/// the TNT go screen still needs for shortcuts. The top strip doubles as the
+/// input-method candidate bar while composing and as the drag handle otherwise.
 public struct VirtualKeyboardLayout: Equatable, Sendable {
     /// A phone-sized panel: compact enough not to cover the working area, while
-    /// the five rows remain large enough for direct touch input.
-    public static let defaultSize = CGSize(width: 520, height: 260)
+    /// the four rows remain large enough for direct touch input.
+    public static let defaultSize = CGSize(width: 520, height: 240)
     public static let minimumHeight: CGFloat = 180
-    public static let handleHeight: CGFloat = 18
+    /// The top strip: candidate chips while composing, drag handle otherwise.
+    public static let candidateBarHeight: CGFloat = 34
+    /// Drag/resize math names the strip `handleHeight`.
+    public static var handleHeight: CGFloat { candidateBarHeight }
     public static let resizeGrip: CGFloat = 8
     public static let padding: CGFloat = 6
-    /// Standard US-ANSI keyboard row budget, including the wider editing keys.
-    public static let maximumUnits: CGFloat = 15
+    /// The letter row is the widest: 10 equal keys.
+    public static let maximumUnits: CGFloat = 10
     static let keyGap: CGFloat = 3
 
     public static var aspectRatio: CGFloat {
@@ -422,16 +460,16 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
             x: bounds.minX,
             y: bounds.minY,
             width: bounds.width,
-            height: min(Self.handleHeight, bounds.height * 0.2)
+            height: min(Self.candidateBarHeight, bounds.height * 0.2)
         )
     }
 
     /// Mouse/touch button that hides the keyboard. It lives inside the top
-    /// handle, but is excluded from `dragHandleRect` so clicking it never starts
+    /// strip, but is excluded from `dragHandleRect` so clicking it never starts
     /// a move. The existing menu/settings toggle can show the keyboard again.
     public var hideButtonRect: CGRect {
         let handle = handleRect
-        let height = max(0, handle.height - 4)
+        let height = max(0, handle.height - 6)
         let width = min(26, handle.width)
         return CGRect(
             x: handle.maxX - width - 4,
@@ -443,6 +481,7 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
 
     /// Part of the top strip that moves the keyboard. The hide button gets its
     /// own hit target so both controls remain unambiguous to a mouse pointer.
+    /// Candidate chips are hit-tested before this rect, so they never drag.
     public var dragHandleRect: CGRect {
         let handle = handleRect
         let hideButton = hideButtonRect
@@ -465,11 +504,43 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
         CGRect(x: bounds.minX, y: bounds.maxY - Self.resizeGrip, width: bounds.width, height: Self.resizeGrip)
     }
 
+    /// Candidate chips across the top bar while an input method is composing.
+    /// Chip `index` maps to digit key `index + 1` through the number bridge.
+    public func candidateChips(for candidates: [String]) -> [(index: Int, frame: CGRect)] {
+        let bar = handleRect
+        let count = min(candidates.count, 9)
+        guard count > 0, bar.width > 0, bar.height > 8 else { return [] }
+        let left = bar.minX + Self.padding
+        let right = hideButtonRect.minX - Self.padding
+        let available = right - left
+        guard available > 0 else { return [] }
+        let spacing: CGFloat = 4
+        let width = (available - spacing * CGFloat(count - 1)) / CGFloat(count)
+        return (0..<count).map { index in
+            let frame = CGRect(
+                x: left + CGFloat(index) * (width + spacing),
+                y: bar.minY + 4,
+                width: width,
+                height: bar.height - 8
+            )
+            return (index, frame)
+        }
+    }
+
+    public func candidateChip(at point: CGPoint, candidates: [String]) -> Int? {
+        guard !candidates.isEmpty else { return nil }
+        return candidateChips(for: candidates)
+            .first { $0.frame.contains(point) }?.index
+    }
+
     public var keys: [(key: VirtualKey, frame: CGRect)] {
         switch mode {
-        case .letters: return layoutRows(Self.letterRows, widths: Self.letterRowWidths)
-        case .numeric: return layoutRows(Self.numericRows, widths: Self.numericRowWidths)
-        case .symbols: return layoutRows(Self.symbolRows, widths: Self.symbolRowWidths)
+        case .letters:
+            return layoutRows(Self.letterRows, widths: Self.letterRowWidths, centeredRows: Self.letterCenteredRows)
+        case .numeric:
+            return layoutRows(Self.numericRows, widths: Self.numericRowWidths, centeredRows: Self.numericCenteredRows)
+        case .symbols:
+            return layoutRows(Self.symbolRows, widths: Self.symbolRowWidths, centeredRows: Self.symbolCenteredRows)
         }
     }
 
@@ -538,94 +609,85 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
         return armed == side
     }
 
-    // MARK: - Mac ANSI key tables
+    // MARK: - iPhone-style key tables
 
-    public enum SharedKeyWidth {
-        public static let tab: CGFloat = 1.5
-        public static let capsLock: CGFloat = 1.75
-        public static let shift: CGFloat = 2.25
-        public static let rightShift: CGFloat = 2.75
-        public static let delete: CGFloat = 2
-        public static let returnKey: CGFloat = 2.25
-    }
-
-    /// Mac modifier order on the left, followed by layout switching and the
-    /// input-source button on the right. Right Command/Option are omitted to
-    /// leave a larger space bar and reduce the bottom-row clutter.
-    static func bottomRow(modeKeys: [VirtualKey]) -> [VirtualKey] {
+    /// Bottom row shared by every page: Mac modifiers on the left (TNT go is
+    /// still a Mac screen, so shortcuts stay reachable), the mode key, a wide
+    /// space, the input-source switch and Return on the right.
+    static func iPhoneBottomRow(modeKeys: [VirtualKey]) -> [VirtualKey] {
         [
             .modifier(.control, .left),
             .modifier(.option, .left),
             .modifier(.command, .left),
-            .space,
-        ] + modeKeys + [.inputSource]
+        ] + modeKeys + [.space, .inputSource, .returnKey]
     }
 
-    static let bottomRowWidths: [CGFloat] = [1.25, 1.25, 1.5, 7.5, 1, 1, 1.5]
+    static let bottomRowWidths: [CGFloat] = [0.8, 0.8, 0.8, 1.1, 3.6, 1.0, 1.7]
 
-    /// Full US-ANSI rows rather than left-aligned fragments: ` and \ are
-    /// present, and Tab, Caps Lock, both Shift keys, Delete and Return use the
-    /// same proportions as their physical Mac counterparts.
     static let letterRows: [[VirtualKey]] = [
-        [.symbol("`")] + (1...10).map { .digit($0 % 10) } + [.symbol("-"), .symbol("="), .delete],
-        [.tab] + Array("qwertyuiop").map { .letter($0) } + [.symbol("["), .symbol("]"), .symbol("\\")],
-        [.capsLock] + Array("asdfghjkl").map { .letter($0) } + [.symbol(";"), .symbol("'"), .returnKey],
-        [.shift] + Array("zxcvbnm").map { .letter($0) } + [.symbol(","), .symbol("."), .symbol("/"), .rightShift],
-        bottomRow(modeKeys: [.mode(.numeric), .mode(.symbols)]),
+        Array("qwertyuiop").map { .letter($0) },
+        Array("asdfghjkl").map { .letter($0) },
+        [.shift] + Array("zxcvbnm").map { .letter($0) } + [.delete],
+        iPhoneBottomRow(modeKeys: [.mode(.numeric)]),
     ]
 
     static let letterRowWidths: [[CGFloat]] = [
-        Array(repeating: 1, count: 13) + [SharedKeyWidth.delete],
-        [SharedKeyWidth.tab] + Array(repeating: 1, count: 12) + [1.5],
-        [SharedKeyWidth.capsLock] + Array(repeating: 1, count: 11) + [SharedKeyWidth.returnKey],
-        [SharedKeyWidth.shift] + Array(repeating: 1, count: 10) + [SharedKeyWidth.rightShift],
+        Array(repeating: 1, count: 10),
+        Array(repeating: 1, count: 9),
+        [1.35] + Array(repeating: 1, count: 7) + [1.35],
         bottomRowWidths,
     ]
 
-    /// Numeric page: digits first, then their US-ANSI shift layer and the
-    /// remaining punctuation. Every row occupies the same 15-unit grid.
+    /// The 9-key home row is centered with symmetric margins, like the phone.
+    static let letterCenteredRows: Set<Int> = [1]
+
+    /// Numeric page: digits on top, then the punctuation iPhone puts on its
+    /// "123" layer, a centered small row for the densest marks plus ⌫ (the
+    /// phone hides it here, but numeric editing on a Mac needs it).
     static let numericRows: [[VirtualKey]] = [
-        (1...10).map { .digit($0 % 10) } + [.delete],
-        ["!", "@", "#", "$", "%", "^", "&", "*", "(", ")"].map { .symbol($0) },
-        ["-", "=", "[", "]", "\\", ";", "'", ",", ".", "?"].map { .symbol($0) },
-        ["+", "_", "{", "}", "|", ":", "\"", "<", ">", "/"].map { .symbol($0) } + [.returnKey],
-        bottomRow(modeKeys: [.mode(.letters), .mode(.symbols)]),
+        (1...10).map { .digit($0 % 10) },
+        ["-", "/", ":", ";", "(", ")", "$", "&", "@", "\""].map { .symbol($0) },
+        [".", ",", "?", "!", "'"].map { .symbol($0) } + [.delete],
+        iPhoneBottomRow(modeKeys: [.mode(.symbols)]),
     ]
 
     static let numericRowWidths: [[CGFloat]] = [
-        Array(repeating: 1.3, count: 10) + [SharedKeyWidth.delete],
-        Array(repeating: 1.5, count: 10),
-        Array(repeating: 1.5, count: 10),
-        Array(repeating: 1.275, count: 10) + [SharedKeyWidth.returnKey],
+        Array(repeating: 1, count: 10),
+        Array(repeating: 1, count: 10),
+        Array(repeating: 1, count: 6),
         bottomRowWidths,
     ]
 
-    /// Extra characters available through macOS Option combinations, kept on
-    /// their own page so the letter and numeric pages remain uncluttered.
+    static let numericCenteredRows: Set<Int> = [2]
+
+    /// Symbols page (the "#+=" layer): the Mac shift pairs first, then
+    /// currency/typography and a condensed row of extras incl. arrows and ⌫.
     static let symbolRows: [[VirtualKey]] = [
-        ["€", "£", "¥", "¢", "§", "¶", "•", "ª", "º", "°"].map { .symbol($0) } + [.delete],
-        ["¡", "¿", "±", "×", "÷", "≠", "≤", "≥", "≈", "∞"].map { .symbol($0) },
-        ["←", "→", "↑", "↓", "↖", "↗", "↘", "↙", "⇤", "⇥"].map { .symbol($0) },
-        ["©", "®", "™", "µ", "Ω", "π", "√", "∑", "∆", "…"].map { .symbol($0) } + [.returnKey],
-        bottomRow(modeKeys: [.mode(.letters), .mode(.numeric)]),
+        ["[", "]", "{", "}", "#", "%", "^", "*", "+", "="].map { .symbol($0) },
+        ["\\", "|", "~", "€", "£", "¥", "•", "°", "…"].map { .symbol($0) },
+        ["©", "®", "™", "§", "¶", "≠", "≈", "←", "→"].map { .symbol($0) } + [.delete],
+        iPhoneBottomRow(modeKeys: [.mode(.letters)]),
     ]
 
     static let symbolRowWidths: [[CGFloat]] = [
-        Array(repeating: 1.3, count: 10) + [SharedKeyWidth.delete],
-        Array(repeating: 1.5, count: 10),
-        Array(repeating: 1.5, count: 10),
-        Array(repeating: 1.275, count: 10) + [SharedKeyWidth.returnKey],
+        Array(repeating: 1, count: 10),
+        Array(repeating: 1, count: 9),
+        Array(repeating: 1, count: 10),
         bottomRowWidths,
     ]
 
+    static let symbolCenteredRows: Set<Int> = [1, 2]
+
     // MARK: - Geometry
 
-    /// A single unit width is shared by every page. Per-row gaps absorb the
-    /// difference in key count, so every row fills the grid and ends at exactly
-    /// the same right edge without stretching keys when switching pages.
+    /// A single unit width is shared by every page. Spread rows absorb the
+    /// difference in key count into wider gaps so they end at exactly the same
+    /// right edge; centered rows keep the shared gap and take symmetric side
+    /// margins instead (the phone's indented home row).
     private func layoutRows(
         _ rows: [[VirtualKey]],
-        widths: [[CGFloat]]
+        widths: [[CGFloat]],
+        centeredRows: Set<Int>
     ) -> [(key: VirtualKey, frame: CGRect)] {
         let top = handleRect.maxY + Self.padding
         let bottom = bounds.maxY - Self.resizeGrip - Self.padding
@@ -634,7 +696,7 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
         let rowHeight = max(0, (available - Self.keyGap * (rowCount - 1)) / rowCount)
         let gridLeft = bounds.minX + Self.padding
         let gridWidth = max(0, bounds.width - Self.padding * 2)
-        let unitWidth = Self.unitWidth(fitting: gridWidth)
+        let unit = Self.unitWidth(fitting: gridWidth)
 
         var result: [(key: VirtualKey, frame: CGRect)] = []
         result.reserveCapacity(rows.reduce(0) { $0 + $1.count })
@@ -644,15 +706,25 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
             guard rowWidths.count == row.count, !row.isEmpty else { continue }
             let units = rowWidths.reduce(0, +)
             guard units > 0 else { continue }
-            let rowGap = row.count > 1
-                ? max(Self.keyGap, (gridWidth - units * unitWidth) / CGFloat(row.count - 1))
-                : 0
-            var x = gridLeft
+            let contentWidth = units * unit
             let y = top + CGFloat(rowIndex) * (rowHeight + Self.keyGap)
-            for (index, key) in row.enumerated() {
-                let width = unitWidth * rowWidths[index]
-                result.append((key, CGRect(x: x, y: y, width: width, height: rowHeight)))
-                x += width + rowGap
+            var x = gridLeft
+            if centeredRows.contains(rowIndex) {
+                x += max(0, (gridWidth - contentWidth - Self.keyGap * CGFloat(row.count - 1)) / 2)
+                for (index, key) in row.enumerated() {
+                    let width = unit * rowWidths[index]
+                    result.append((key, CGRect(x: x, y: y, width: width, height: rowHeight)))
+                    x += width + Self.keyGap
+                }
+            } else {
+                let rowGap = row.count > 1
+                    ? max(Self.keyGap, (gridWidth - contentWidth) / CGFloat(row.count - 1))
+                    : 0
+                for (index, key) in row.enumerated() {
+                    let width = unit * rowWidths[index]
+                    result.append((key, CGRect(x: x, y: y, width: width, height: rowHeight)))
+                    x += width + rowGap
+                }
             }
         }
         return result
@@ -693,5 +765,172 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
         }
         guard widths.indices.contains(row) else { return nil }
         return widths[row].reduce(0, +)
+    }
+}
+
+/// Long-press alternates for the iPhone-style keyboard: accented letters and
+/// the symbol variants iOS exposes on its "123" layer. Variants follow the
+/// current shift/caps case.
+public enum VirtualKeyVariants {
+    /// Letter key → accented variants, in iOS display order.
+    public static let letterVariants: [Character: String] = [
+        "a": "àáâäæãåāǎăą",
+        "c": "çćčċ",
+        "d": "ďð",
+        "e": "èéêëēėęěẽ",
+        "g": "ğġ",
+        "h": "ħ",
+        "i": "ìįīíïîıĩǐ",
+        "k": "ķ",
+        "l": "łľļ",
+        "n": "ńñňņ",
+        "o": "õōøœóòöôőǒ",
+        "r": "ř",
+        "s": "ßśšşș",
+        "t": "țťþ",
+        "u": "ūúùüûųůűũǔ",
+        "w": "ŵ",
+        "y": "ÿŷý",
+        "z": "žźż",
+    ]
+
+    /// Symbol/digit key → long-press variants.
+    public static let symbolVariants: [Character: String] = [
+        "0": "º",
+        "-": "–—•",
+        "/": "\\",
+        "$": "₽¥€¢£₩",
+        "&": "§",
+        "\"": "«»„“”",
+        ".": "…",
+        "?": "¿",
+        "!": "¡",
+        "'": "`‘’",
+        "%": "‰",
+        "=": "≈≠",
+    ]
+
+    /// The variants a key offers, `nil` when long-press does nothing on it.
+    public static func variants(for key: VirtualKey) -> [Character]? {
+        switch key {
+        case .letter(let character):
+            return letterVariants[character]?.map { $0 }
+        case .digit(let digit):
+            return symbolVariants[Character(String(digit))]?.map { $0 }
+        case .symbol(let symbol):
+            guard symbol.count == 1, let base = symbol.first else { return nil }
+            return symbolVariants[base]?.map { $0 }
+        default:
+            return nil
+        }
+    }
+
+    /// Matches the case a letter variant should carry. `ß` uppercases to a
+    /// two-letter string in Swift, so it gets the German capital ẞ instead.
+    public static func cased(_ character: Character, uppercase: Bool) -> Character {
+        guard uppercase else { return character }
+        if character == "ß" { return "ẞ" }
+        let upper = String(character).uppercased()
+        return upper.count == 1 ? Character(upper) : character
+    }
+
+    public static func cased(_ characters: [Character], uppercase: Bool) -> [Character] {
+        characters.map { cased($0, uppercase: uppercase) }
+    }
+}
+
+/// Geometry of the long-press popup: a strip above the held key that carries
+/// the base key as its first cell (drawn pressed, like iOS) followed by the
+/// variant chips. Everything is clamped into the panel, so the leftmost and
+/// rightmost keys never overflow; the strip may overlay the candidate bar for
+/// top-row keys, which is fine because it is drawn last and hit-tested first.
+public struct VirtualKeyPopup: Equatable, Sendable {
+    public struct Chip: Equatable, Sendable {
+        public let character: Character
+        public let frame: CGRect
+        public let isBaseKey: Bool
+    }
+
+    /// What releasing a held finger picks.
+    public enum Hit: Equatable, Sendable {
+        case baseKey
+        case variant(Character)
+        case none
+    }
+
+    public let baseCharacter: Character
+    public let stripFrame: CGRect
+    public let chips: [Chip]
+
+    /// Builds the popup for a held key, or `nil` when it has no variants.
+    public static func build(
+        keyFrame: CGRect,
+        baseCharacter: Character,
+        variants: [Character],
+        panelBounds: CGRect
+    ) -> VirtualKeyPopup? {
+        guard !variants.isEmpty, keyFrame.width > 0, keyFrame.height > 0 else { return nil }
+        let spacing: CGFloat = 4
+        let count = variants.count + 1
+        // Long variant lists (a/e/o/u carry ten) must compress their cells to
+        // stay inside the panel instead of overflowing it.
+        let cellWidth = min(
+            keyFrame.width,
+            (panelBounds.width - 4 - spacing * CGFloat(count - 1)) / CGFloat(count)
+        )
+        guard cellWidth > 0 else { return nil }
+        let cellHeight = keyFrame.height
+        let stripWidth = CGFloat(count) * cellWidth + spacing * CGFloat(count - 1)
+        let stripX = max(
+            panelBounds.minX + 2,
+            min(keyFrame.midX - stripWidth / 2, panelBounds.maxX - stripWidth - 2)
+        )
+        let stripY = max(panelBounds.minY + 2, keyFrame.minY - cellHeight - spacing)
+        let stripFrame = CGRect(x: stripX, y: stripY, width: stripWidth, height: cellHeight)
+        var chips = [
+            Chip(
+                character: baseCharacter,
+                frame: CGRect(x: stripX, y: stripY, width: cellWidth, height: cellHeight),
+                isBaseKey: true
+            )
+        ]
+        for (index, character) in variants.enumerated() {
+            chips.append(
+                Chip(
+                    character: character,
+                    frame: CGRect(
+                        x: stripX + CGFloat(index + 1) * (cellWidth + spacing),
+                        y: stripY,
+                        width: cellWidth,
+                        height: cellHeight
+                    ),
+                    isBaseKey: false
+                )
+            )
+        }
+        return VirtualKeyPopup(baseCharacter: baseCharacter, stripFrame: stripFrame, chips: chips)
+    }
+
+    /// Resolves a release point against the popup.
+    public func hit(at point: CGPoint) -> Hit {
+        guard let chip = chips.first(where: { $0.frame.contains(point) }) else { return .none }
+        return chip.isBaseKey ? .baseKey : .variant(chip.character)
+    }
+}
+
+/// Double-tap 空格 types a period, matching the iPhone "句点快捷键". Only the
+/// controller can know whether an input method is composing, so the decision is
+/// a pure function here and composing simply never calls it.
+public enum VirtualSpaceShortcut {
+    public static let interval: TimeInterval = 0.35
+
+    public static func shouldTypePeriod(
+        lastSpaceAt: TimeInterval?,
+        at timestamp: TimeInterval
+    ) -> Bool {
+        guard let last = lastSpaceAt, timestamp >= last, timestamp - last <= interval else {
+            return false
+        }
+        return true
     }
 }

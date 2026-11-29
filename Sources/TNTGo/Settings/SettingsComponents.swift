@@ -130,6 +130,28 @@ enum SettingsRows {
         }
     }
 
+    /// A menu-style choice row for gestures whose action the user can swap
+    /// (values are the raw strings persisted by AppModel).
+    static func pickerRow(
+        _ title: String,
+        detail: String? = nil,
+        options: [(label: String, value: String)],
+        selection: Binding<String>
+    ) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            settingsLabel(title, detail: detail)
+            Spacer(minLength: 16)
+            Picker(title, selection: selection) {
+                ForEach(options, id: \.value) { option in
+                    Text(option.label).tag(option.value)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .accessibilityLabel(title)
+        }
+    }
+
     static func speedRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {

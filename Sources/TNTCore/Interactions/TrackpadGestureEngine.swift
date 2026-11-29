@@ -13,6 +13,14 @@ public enum TrackpadAction: Equatable, Sendable {
     case scroll(InputPoint, GesturePhase)
     case magnify(Double, GesturePhase)
     case system(SystemAction)
+    /// Two-finger double tap on a page or document: the macOS smart-zoom
+    /// toggle. No phase — the native event is a discrete notification. Posting
+    /// depends on a private Quartz field that `TrackpadActionGate` gates.
+    case smartMagnify
+    /// A synthetic NSEvent swipe (page back/forward) from a two-finger
+    /// horizontal flick when the mapping binds the stroke to pages instead of
+    /// spaces. Gated the same way as smart zoom.
+    case pageSwipe(SwipeDirection)
     /// Two-finger rotation, phased like `magnify` so a target app can see the
     /// gesture start and end instead of staying in "rotating" state forever.
     /// Only emitted when the caller opts in; the Quartz field behind it is still
@@ -64,6 +72,27 @@ public struct TrackpadGestureEngine: Sendable {
     private var tapDragCandidate = false
     private var tapCandidateClickCount = 1
     private var tapDragging = false
+    /// Cross-group chain for smart zoom: the previous two-finger tap, consumed
+    /// when the next contact group enters two-finger territory. Mirrors `lastTap`,
+    /// which is why it must survive `resetGesture` (a double tap is two groups).
+    private var lastTwoFingerTap: (point: InputPoint, time: TimeInterval)?
+    private var twoFingerTapCandidate = false
+    /// Latch for the two-finger horizontal flick that switches spaces: one
+    /// switch per contact group, and the rest of that stroke stops scrolling.
+    private var spaceSwitchSent = false
+    /// Recent two-finger centroid deltas for the flick velocity window.
+    private var recentTwoFingerDeltas: [(time: TimeInterval, delta: InputPoint)] = []
+    /// Whether the contact group's **first** report landed in the right-edge
+    /// band, the precondition for the Notification Center edge swipe.
+    private var groupStartedAtRightEdge = false
+    private var edgeSwipeOrigin = InputPoint.zero
+    private var edgeSwipeSent = false
+    /// macOS-style three-finger drag session: button held, pointer follows the
+    /// contact centroid. Ended by count changes, finger lift, button edges.
+    private var threeFingerDragActive = false
+    /// Span (largest pairwise distance) between the four contacts when the
+    /// group first reached four, the baseline for pinch-in/spread-out.
+    private var fourFingerSpanOrigin = 0.0
 
     /// Tunable boundaries. Defaults are the literals this engine shipped with,
     /// so introducing the struct cannot move a gesture boundary; S0's hardware
@@ -153,11 +182,17 @@ public struct TrackpadGestureEngine: Sendable {
 
     /// Full reset. Also closes a running rotation session first, for the same
     /// reason as `updateTwoFingerOptions`: a reset that silently drops the
-    /// `ended` phase leaves the app stuck in "rotating" state.
+    /// `ended` phase leaves the app stuck in "rotating" state. A running
+    /// three-finger drag releases its button for the same reason — a reset that
+    /// drops the up leaves the left button held in WindowServer.
     @discardableResult
     public mutating func reset() -> [TrackpadAction] {
         let options = twoFingerOptions
-        let actions = twoFingerEndActions()
+        var actions = twoFingerEndActions()
+        if threeFingerDragActive {
+            actions.append(.leftUp)
+            threeFingerDragActive = false
+        }
         self = Self(thresholds: thresholds, mapping: mapping)
         twoFingerOptions = options
         return actions
@@ -244,6 +279,7 @@ public struct TrackpadGestureEngine: Sendable {
         let count = contacts.count
         if report.button != physicalButtonDown {
             cancelTapDrag(actions: &actions)
+            endThreeFingerDrag(actions: &actions)
             tapDragCandidate = false
             if report.button {
                 let lowerRight = Double(report.x) > TouchpadReport.maximumX * thresholds.rightClickZoneRatio &&
@@ -261,6 +297,7 @@ public struct TrackpadGestureEngine: Sendable {
             actions.append(contentsOf: twoFingerEndActions())
             if groupActive {
                 actions.append(contentsOf: endContinuousGestures())
+                endThreeFingerDrag(actions: &actions)
                 let duration = now - groupStart
                 if tapDragging {
                     actions.append(.tapDragEnded)
@@ -277,9 +314,28 @@ public struct TrackpadGestureEngine: Sendable {
                         default: actions.append(.leftTripleClick)
                         }
                         lastTap = clickCount >= 3 ? nil : (point, now, clickCount)
-                    case 2 where multiMode == .undecided: actions.append(.rightClick)
-                    case 3 where !swipeSent: actions.append(.system(.spotlight))
-                    case 4 where !swipeSent: actions.append(.system(.notificationCenter))
+                    case 2 where multiMode == .undecided:
+                        // Two-finger tap: a single tap is a secondary click; the
+                        // second tap inside the double-tap window is the macOS
+                        // smart zoom instead. Only the non-smart-zoom taps feed
+                        // the chain, so the tap after a smart zoom stays a
+                        // plain secondary click.
+                        let point = lastCentroid ?? groupCentroid
+                        if twoFingerTapCandidate, mapping.isEnabled(.smartZoom) {
+                            actions.append(.smartMagnify)
+                            twoFingerTapCandidate = false
+                        } else {
+                            actions.append(.rightClick)
+                            lastTwoFingerTap = (point, now)
+                        }
+                    case 3 where !swipeSent:
+                        if let action = systemActionIfEnabled(.threeFingerTap, direction: .up) {
+                            actions.append(.system(action))
+                        }
+                    case 4 where !swipeSent:
+                        if let action = systemActionIfEnabled(.fourFingerTap, direction: .up) {
+                            actions.append(.system(action))
+                        }
                     default: break
                     }
                 }
@@ -300,6 +356,15 @@ public struct TrackpadGestureEngine: Sendable {
             lastCount = 0
             multiMode = .undecided
             suppressTap = physicalButtonDown
+            // The edge swipe needs the group's *first* position: a contact that
+            // did not start in the right-edge band never opens Notification
+            // Center, no matter where it moves afterwards.
+            groupStartedAtRightEdge = Double(report.x) >= TouchpadReport.maximumX * thresholds.rightEdgeZoneRatio
+            edgeSwipeOrigin = center
+            edgeSwipeSent = false
+            spaceSwitchSent = false
+            recentTwoFingerDeltas = []
+            fourFingerSpanOrigin = 0
             if count == 1, let lastTap,
                now - lastTap.time <= thresholds.doubleTapInterval,
                (lastTap.point - center).length <= thresholds.doubleTapDistance {
@@ -338,6 +403,41 @@ public struct TrackpadGestureEngine: Sendable {
                 multiMode = systemSwipeCompleted ? .system : .undecided
                 swipeSent = systemSwipeCompleted
             }
+            // Flick and edge sessions exist only while exactly two fingers are
+            // down; a count change discards both and the velocity window.
+            if count != 2 {
+                spaceSwitchSent = false
+                edgeSwipeSent = false
+                recentTwoFingerDeltas = []
+                // A three-finger interlude must not chain into the next
+                // two-finger tap's smart zoom.
+                lastTwoFingerTap = nil
+                twoFingerTapCandidate = false
+            }
+            // The three-finger drag owns the whole contact group: it commits on
+            // the first movement, so any finger-count change ends it (button
+            // down must not survive into a swipe or a pinch), and with the drag
+            // binding enabled a group that reaches three fingers starts one.
+            if threeFingerDragActive {
+                if count != 3 { endThreeFingerDrag(actions: &actions) }
+            } else if count == 3, mapping.isEnabled(.threeFingerDrag) {
+                threeFingerDragActive = true
+                suppressTap = true
+                actions.append(.leftDown)
+            }
+            if count == 4 {
+                fourFingerSpanOrigin = Self.maximumSpan(Array(contacts.values))
+            }
+            // A second finger inside the smart-zoom window arms the candidate,
+            // exactly like `tapDragCandidate` does for the single-finger chain.
+            if count == 2, let lastTwoFingerTap,
+               now - lastTwoFingerTap.time <= thresholds.doubleTapInterval,
+               (lastTwoFingerTap.point - center).length <= thresholds.doubleTapDistance {
+                twoFingerTapCandidate = true
+            } else if count == 2 {
+                twoFingerTapCandidate = false
+            }
+            if count == 2 { lastTwoFingerTap = nil }
         }
 
         groupTravel = max(groupTravel, (center - groupCentroid).length)
@@ -370,6 +470,32 @@ public struct TrackpadGestureEngine: Sendable {
 
                 switch multiMode {
                 case .scroll:
+                    // A fired edge swipe or space switch owns the rest of the
+                    // stroke: the scroll session was already closed and further
+                    // movement must not resume scrolling.
+                    guard !edgeSwipeSent, !spaceSwitchSent else { break }
+                    // Notification Center edge swipe first: starting inside the
+                    // right-edge band is the stronger signal, and its travel
+                    // threshold is far below flick speed.
+                    if let edge = edgeSwipeAction(center: center) {
+                        actions.append(contentsOf: endContinuousGestures())
+                        actions.append(edge)
+                        edgeSwipeSent = true
+                        suppressTap = true
+                        break
+                    }
+                    // Then the horizontal flick: a short fast burst of centroid
+                    // travel that is clearly horizontal switches spaces (or,
+                    // when the mapping binds it so, posts a page swipe). A slow
+                    // deliberate horizontal drag stays a scroll.
+                    recordTwoFingerDelta(delta, now: now)
+                    if let flick = flickAction(now: now) {
+                        actions.append(contentsOf: endContinuousGestures())
+                        actions.append(flick)
+                        spaceSwitchSent = true
+                        suppressTap = true
+                        break
+                    }
                     let filtered = axisFiltered(delta)
                     if filtered.length > 0 {
                         actions.append(.scroll(filtered, scrollBegan ? .changed : .began))
@@ -391,23 +517,57 @@ public struct TrackpadGestureEngine: Sendable {
                 }
             }
 
-        case 3 where !swipeSent:
-            if let swipeOrigin, let direction = SwipeDirection.from(center - swipeOrigin, threshold: thresholds.swipeDistance) {
-                switch direction {
-                case .up: actions.append(.system(.missionControl))
-                case .down: actions.append(.system(.showDesktop))
-                case .left, .right: actions.append(.system(.switchApplication(direction)))
+        case 3:
+            if threeFingerDragActive {
+                // Drag: the button is already down, the pointer follows the
+                // contact centroid. `lastCentroid` was reset to `center` on the
+                // frame the drag started, so the first frame contributes no jump.
+                if let lastCentroid {
+                    let delta = center - lastCentroid
+                    if delta.length > 0 { actions.append(.relativeMove(delta)) }
                 }
-                swipeSent = true
-                suppressTap = true
+            } else if !swipeSent, let swipeOrigin,
+                      let direction = SwipeDirection.from(center - swipeOrigin, threshold: thresholds.swipeDistance) {
+                let gesture: TrackpadGesture
+                switch direction {
+                case .up: gesture = .threeFingerSwipeUp
+                case .down: gesture = .threeFingerSwipeDown
+                case .left, .right: gesture = .threeFingerSwipeHorizontal
+                }
+                if let action = systemActionIfEnabled(gesture, direction: direction) {
+                    actions.append(.system(action))
+                    swipeSent = true
+                    suppressTap = true
+                }
             }
 
         case 4 where !swipeSent:
-            if let swipeOrigin, let direction = SwipeDirection.from(center - swipeOrigin, threshold: thresholds.swipeDistance),
-               direction == .left || direction == .right {
-                actions.append(.system(.switchDesktop(direction)))
-                swipeSent = true
-                suppressTap = true
+            // Pinch-in / spread-out first: four fingers converging or diverging
+            // barely move the centroid, so the span is the discriminating
+            // signal — same arbitration order as the two-finger pair. Only a
+            // recognized gesture latches the group, so a stroke whose binding is
+            // off can still fall through to the horizontal swipe.
+            let span = Self.maximumSpan(Array(contacts.values))
+            if fourFingerSpanOrigin > 0, abs(span - fourFingerSpanOrigin) > thresholds.pinchDistanceChange {
+                let gesture: TrackpadGesture = span < fourFingerSpanOrigin ? .fourFingerPinch : .fourFingerSpread
+                if let action = systemActionIfEnabled(gesture, direction: .up) {
+                    actions.append(.system(action))
+                    swipeSent = true
+                    suppressTap = true
+                }
+            } else if let swipeOrigin,
+                      let direction = SwipeDirection.from(center - swipeOrigin, threshold: thresholds.swipeDistance) {
+                let gesture: TrackpadGesture
+                switch direction {
+                case .up: gesture = .fourFingerSwipeUp
+                case .down: gesture = .fourFingerSwipeDown
+                case .left, .right: gesture = .fourFingerSwipeHorizontal
+                }
+                if let action = systemActionIfEnabled(gesture, direction: direction) {
+                    actions.append(.system(action))
+                    swipeSent = true
+                    suppressTap = true
+                }
             }
 
         default:
@@ -429,6 +589,92 @@ public struct TrackpadGestureEngine: Sendable {
         case .horizontal: return InputPoint(x: delta.x, y: 0)
         case .vertical: return InputPoint(x: 0, y: delta.y)
         }
+    }
+
+    /// Adds one two-finger centroid delta to the flick velocity window
+    /// (~0.12 s, matching the poster's scroll-velocity window) and prunes it.
+    private mutating func recordTwoFingerDelta(_ delta: InputPoint, now: TimeInterval) {
+        recentTwoFingerDeltas.append((now, delta))
+        recentTwoFingerDeltas.removeAll { now - $0.time > 0.12 }
+        if recentTwoFingerDeltas.count > 12 {
+            recentTwoFingerDeltas.removeFirst(recentTwoFingerDeltas.count - 12)
+        }
+    }
+
+    /// The Notification Center edge swipe, if this stroke qualifies: the group
+    /// must have started inside the right-edge band and the centroid must have
+    /// travelled clearly leftwards past `edgeSwipeDistance`.
+    private func edgeSwipeAction(center: InputPoint) -> TrackpadAction? {
+        guard groupStartedAtRightEdge else { return nil }
+        let travel = center - edgeSwipeOrigin
+        guard travel.x <= -thresholds.edgeSwipeDistance, abs(travel.x) > abs(travel.y) else { return nil }
+        return systemActionIfEnabled(.twoFingerRightEdgeSwipe, direction: .left).map { .system($0) }
+    }
+
+    /// The horizontal flick action, if the velocity window qualifies: a clearly
+    /// horizontal net travel (≥ 4× dominance, the same ratio the axis lock uses)
+    /// at or above `spaceSwitchFlickSpeed`. The mapping decides what the stroke
+    /// produces — space switching by default, a page swipe when so bound.
+    private func flickAction(now: TimeInterval) -> TrackpadAction? {
+        guard let first = recentTwoFingerDeltas.first, recentTwoFingerDeltas.count >= 2 else { return nil }
+        let duration = now - first.time
+        guard duration > 0.02 else { return nil }
+        let net = recentTwoFingerDeltas.reduce(InputPoint.zero) { $0 + $1.delta }
+        guard abs(net.x) > abs(net.y) * 4 else { return nil }
+        guard abs(net.x) / duration >= thresholds.spaceSwitchFlickSpeed else { return nil }
+        guard mapping.isEnabled(.twoFingerHorizontalSwipe) else { return nil }
+        let direction: SwipeDirection = net.x > 0 ? .right : .left
+        switch mapping.binding(for: .twoFingerHorizontalSwipe) {
+        case .system(.switchSpace): return .system(.switchDesktop(direction))
+        case .swipePages: return .pageSwipe(direction)
+        default: return nil
+        }
+    }
+
+    /// The `SystemAction` a gesture's mapping binding produces, if any. The
+    /// gesture must be enabled — a disabled rule keeps its descriptive binding,
+    /// and only `isEnabled` separates "off" from "bound but off". Direction
+    /// placeholders in the preset (`switchSpace(.right)`) are replaced by the
+    /// stroke's real direction.
+    private func systemActionIfEnabled(_ gesture: TrackpadGesture, direction: SwipeDirection) -> SystemAction? {
+        guard mapping.isEnabled(gesture) else { return nil }
+        return Self.systemAction(for: mapping.binding(for: gesture), direction: direction)
+    }
+
+    private static func systemAction(for binding: TrackpadGestureBinding, direction: SwipeDirection) -> SystemAction? {
+        guard case .system(let command) = binding else { return nil }
+        switch command {
+        case .missionControl: return .missionControl
+        case .appExpose: return .appExpose
+        case .showDesktop: return .showDesktop
+        case .switchSpace: return .switchDesktop(direction)
+        case .switchApplication: return .switchApplication(direction)
+        case .launchpad: return .launchpad
+        case .spotlight: return .spotlight
+        case .notificationCenter: return .notificationCenter
+        }
+    }
+
+    /// Largest pairwise distance among the active contacts — the four-finger
+    /// span whose shrink/grow discriminates pinch-in (Launchpad) from spread
+    /// (Show Desktop). Six contacts make 36 pairs, which is nothing.
+    private static func maximumSpan(_ contacts: [Contact]) -> Double {
+        guard contacts.count >= 2 else { return 0 }
+        var maximum = 0.0
+        for a in contacts {
+            for b in contacts {
+                maximum = max(maximum, hypot(a.x - b.x, a.y - b.y))
+            }
+        }
+        return maximum
+    }
+
+    /// Ends a three-finger drag session by releasing the button. Every exit
+    /// path must go through this so the left button never strands down.
+    private mutating func endThreeFingerDrag(actions: inout [TrackpadAction]) {
+        guard threeFingerDragActive else { return }
+        threeFingerDragActive = false
+        actions.append(.leftUp)
     }
 
     private mutating func endContinuousGestures() -> [TrackpadAction] {
@@ -459,6 +705,16 @@ public struct TrackpadGestureEngine: Sendable {
         tapDragCandidate = false
         tapCandidateClickCount = 1
         tapDragging = false
+        twoFingerTapCandidate = false
+        spaceSwitchSent = false
+        recentTwoFingerDeltas = []
+        groupStartedAtRightEdge = false
+        edgeSwipeSent = false
+        threeFingerDragActive = false
+        fourFingerSpanOrigin = 0
+        // `lastTwoFingerTap` deliberately survives: a smart-zoom double tap is
+        // two separate contact groups, exactly like the single-finger `lastTap`
+        // chain it mirrors.
     }
 
     private mutating func cancelTapDrag(actions: inout [TrackpadAction]) {

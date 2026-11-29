@@ -36,12 +36,27 @@ final class VirtualInputController {
 
     private var trackpadEngine = VirtualTrackpadEngine()
     private var keyboardState = VirtualKeyboardState()
+    /// Decides the iPhone-style touch flow (commit on release, slide
+    /// re-targeting, hold-123 temp layer, long-press popups).
+    private var keyTouch = VirtualKeyTouchResolver()
     private var activeTouch: ActiveTouch?
     /// The origin's normal shelf position while a contact temporarily moves it
     /// under the finger. Restored on release without changing the saved layout.
     private var trackpadRestingFrame: CGRect?
     private var deleteRepeatTimer: Timer?
+    private var deleteRepeatArmed = false
     private var trackpadTimer: Timer?
+    /// Input-method candidates mirrored into the keyboard's top bar. Empty
+    /// while nothing is composing; the reader keeps this fresh (see M4 wiring).
+    var candidates: [String] = [] {
+        didSet { keyboardView?.candidates = candidates }
+    }
+    /// Whether the system input method is currently composing. Gates the
+    /// double-space period shortcut so a candidate-committing space never
+    /// becomes a stray punctuation stroke.
+    var isIMEComposing = false
+    /// Last plain 空格 commit, for the double-tap period shortcut.
+    private var lastPlainSpaceAt: TimeInterval?
     /// Window order back to front. Kept in sync with the panels actually shown
     /// so hit testing agrees with what the user sees on top.
     private var zOrder: [VirtualPanelKind] = []
@@ -297,9 +312,19 @@ final class VirtualInputController {
                 activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: .handle)
             } else {
                 activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: .none)
-                if let key = layout?.key(at: local) {
-                    pressKey(key)
+                guard let layout = currentKeyboardLayout() else { return }
+                // Candidate chips shadow the drag strip while composing; a tap
+                // on one posts the matching digit immediately.
+                if let chip = layout.candidateChip(at: local, candidates: candidates) {
+                    selectCandidate(chip)
+                    activeTouch = nil
+                    return
                 }
+                applyKeyActions(keyTouch.touchDown(
+                    key: layout.key(at: local),
+                    layout: layout,
+                    timestamp: ProcessInfo.processInfo.systemUptime
+                ))
             }
         }
     }
@@ -350,8 +375,14 @@ final class VirtualInputController {
                 window.setFrame(resized)
                 keyboardFrameIsAutoPlaced = false
                 onUserMovedPanels(.keyboard)
-            case .resizeLeft, .resizeRight, .move, .leftButton, .rightButton, .none:
+            case .resizeLeft, .resizeRight, .move, .leftButton, .rightButton:
                 break
+            case .none:
+                // Slide re-targeting / popup chip selection while the finger
+                // moves over the key area.
+                if let layout = currentKeyboardLayout() {
+                    applyKeyActions(keyTouch.touchMoved(to: local, layout: layout))
+                }
             }
         }
     }
@@ -375,8 +406,17 @@ final class VirtualInputController {
             emitTrackpadActions(trackpadEngine.end(timestamp: ProcessInfo.processInfo.systemUptime))
             restoreTrackpadOrigin()
         case .keyboard:
-            if let key = keyboardView?.pressedKey {
-                releaseKey(key)
+            // Commit on release (or cancel) through the resolver; the touch-up
+            // actions own the highlight and the delete-repeat state.
+            if let layout = currentKeyboardLayout() {
+                applyKeyActions(keyTouch.touchUp(
+                    at: touch.lastPoint,
+                    layout: layout,
+                    timestamp: ProcessInfo.processInfo.systemUptime
+                ))
+            } else {
+                stopDeleteRepeat()
+                keyboardView?.pressedKey = nil
             }
             persistKeyboardFrame()
         }
@@ -421,22 +461,132 @@ final class VirtualInputController {
 
     // MARK: - Keyboard
 
-    private func pressKey(_ key: VirtualKey) {
-        keyboardView?.pressedKey = key
-        guard let stroke = keyboardState.press(key) else {
-            // State-only key (shift / modifier / mode toggle): nothing to type.
+    /// The state-truth layout the resolver reasons about. It always reflects
+    /// `keyboardState`; the temp-layer preview lives only in the view.
+    private func currentKeyboardLayout() -> VirtualKeyboardLayout? {
+        guard let window = keyboardWindow else { return nil }
+        return VirtualKeyboardLayout(
+            bounds: CGRect(origin: .zero, size: window.frame.size),
+            mode: keyboardState.mode,
+            isShifted: keyboardState.isShifted,
+            isCapsLocked: keyboardState.isCapsLocked,
+            modifiers: keyboardState.modifiers,
+            lastArmedModifierSide: keyboardState.lastArmedModifierSide
+        )
+    }
+
+    private func applyKeyActions(_ actions: [VirtualKeyTouchResolver.Action]) {
+        for action in actions {
+            switch action {
+            case .pressStarted(let key):
+                keyboardView?.pressedKey = key
+                armLongPressTimer()
+            case .pressEnded:
+                disarmLongPressTimer()
+                keyboardView?.pressedKey = nil
+            case .commit(let key, let timestamp):
+                disarmLongPressTimer()
+                commitKey(key, at: timestamp)
+            case .commitAndRevertMode(let key, let timestamp):
+                // The temp layer is display-only — the state machine never left
+                // its mode, so "revert" is the display flip already covered by
+                // the paired `.tempLayer(nil)` action.
+                disarmLongPressTimer()
+                commitKey(key, at: timestamp)
+            case .deleteStarted:
+                disarmLongPressTimer()
+                keyboardView?.pressedKey = .delete
+                if let stroke = keyboardState.press(.delete) {
+                    applyKeyboardState()
+                    onKeyStroke(stroke)
+                    // Repeats carry the flags the first deletion went out with
+                    // (⌘+⌫ keeps deleting with ⌘ held).
+                    if case .key(_, let flags) = stroke {
+                        startDeleteRepeat(flags: flags)
+                    }
+                }
+            case .deleteStopped:
+                disarmLongPressTimer()
+                stopDeleteRepeat()
+            case .tempLayer(let mode):
+                keyboardView?.displayModeOverride = mode
+            case .popupShown(let popup):
+                disarmLongPressTimer()
+                keyboardView?.activePopup = popup
+            case .popupHidden:
+                disarmLongPressTimer()
+                keyboardView?.activePopup = nil
+                keyboardView?.popupHighlighted = nil
+            case .popupHighlighted(let character):
+                keyboardView?.popupHighlighted = character
+            case .commitVariant(let character):
+                disarmLongPressTimer()
+                keyboardView?.pressedKey = nil
+                onKeyStroke(.text(String(character)))
+            }
+        }
+    }
+
+    /// One committed key. State-only keys flash instead of typing; a plain
+    /// second 空格 inside the shortcut window becomes ". " like on the iPhone.
+    private func commitKey(_ key: VirtualKey, at timestamp: TimeInterval) {
+        keyboardView?.pressedKey = nil
+        guard let stroke = keyboardState.press(key, at: timestamp) else {
             applyKeyboardState()
             flashKey(key)
             return
         }
         applyKeyboardState()
+        if case .key(VirtualKeyCode.space, let flags) = stroke {
+            if flags.isEmpty && !isIMEComposing
+                && VirtualSpaceShortcut.shouldTypePeriod(lastSpaceAt: lastPlainSpaceAt, at: timestamp) {
+                lastPlainSpaceAt = nil
+                onKeyStroke(.text(". "))
+                return
+            }
+            if flags.isEmpty { lastPlainSpaceAt = timestamp }
+        } else if case .key = stroke {
+            lastPlainSpaceAt = nil
+        }
         onKeyStroke(stroke)
-        if case .key(VirtualKeyCode.delete, _) = stroke { startDeleteRepeat() }
     }
 
-    private func releaseKey(_ key: VirtualKey) {
-        stopDeleteRepeat()
-        keyboardView?.pressedKey = nil
+    /// Taps candidate chip `index` → posts digit key `index + 1`, which the
+    /// composing input method consumes to commit that candidate — the same
+    /// path a physical keyboard's number selection takes.
+    private func selectCandidate(_ index: Int) {
+        let digit = index + 1
+        guard let code = VirtualKeyCode.forCharacter(Character(String(digit))) else { return }
+        onKeyStroke(.key(code, []))
+    }
+
+    private var longPressTimer: Timer?
+
+    /// Rearmed on every highlight change, so sliding between keys restarts
+    /// the hold clock like iOS does.
+    private func armLongPressTimer() {
+        disarmLongPressTimer()
+        let timer = Timer(
+            timeInterval: VirtualKeyTouchResolver.longPressDuration,
+            repeats: false
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.activeTouch?.panel == .keyboard,
+                      self.activeTouch?.zone == .none
+                else { return }
+                if let layout = self.currentKeyboardLayout() {
+                    self.applyKeyActions(self.keyTouch.longPressFired(layout: layout))
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        longPressTimer = timer
+    }
+
+    private func disarmLongPressTimer() {
+        longPressTimer?.invalidate()
+        longPressTimer = nil
     }
 
     private func applyKeyboardState() {
@@ -457,16 +607,31 @@ final class VirtualInputController {
         }
     }
 
-    private func startDeleteRepeat() {
+    /// iOS-style ⌫ hold: a short pause after the first deletion, then a steady
+    /// repeat until the finger leaves the key or lifts (`deleteStopped`).
+    private func startDeleteRepeat(flags: VirtualModifiers) {
         stopDeleteRepeat()
-        let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.onKeyStroke(.key(VirtualKeyCode.delete, [])) }
+        deleteRepeatArmed = true
+        let delay = Timer(timeInterval: 0.4, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.deleteRepeatArmed else { return }
+                self.onKeyStroke(.key(VirtualKeyCode.delete, flags))
+                let repeatTimer = Timer(timeInterval: 0.12, repeats: true) { _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.deleteRepeatArmed else { return }
+                        self.onKeyStroke(.key(VirtualKeyCode.delete, flags))
+                    }
+                }
+                RunLoop.main.add(repeatTimer, forMode: .common)
+                self.deleteRepeatTimer = repeatTimer
+            }
         }
-        deleteRepeatTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(delay, forMode: .common)
+        deleteRepeatTimer = delay
     }
 
     private func stopDeleteRepeat() {
+        deleteRepeatArmed = false
         deleteRepeatTimer?.invalidate()
         deleteRepeatTimer = nil
     }
@@ -510,6 +675,7 @@ final class VirtualInputController {
         view.onHide = { [weak self] in self?.onKeyboardHideRequest() }
         view.onDrag = { [weak self] delta in self?.moveKeyboard(by: delta) }
         view.onDragEnd = { [weak self] in self?.persistKeyboardFrame() }
+        view.onSelectCandidate = { [weak self] index in self?.selectCandidate(index) }
         let window = VirtualPanelWindow(kind: .keyboard, frame: frame, contentView: view)
         keyboardView = view
         keyboardWindow = window
@@ -583,9 +749,9 @@ final class VirtualInputController {
     }
 
     private enum Keys {
-        // Ignore frames from earlier layouts once so the wider default takes
-        // effect on existing installs. New manual resizes continue to persist.
-        static let currentKeyboardFrameVersion = 3
+        // Ignore frames from earlier layouts once so the iPhone-grid default
+        // takes effect on existing installs. New manual resizes keep persisting.
+        static let currentKeyboardFrameVersion = 4
         static let keyboardFrameVersion = "virtualKeyboardFrameVersion"
         static let trackpadVisible = "virtualTrackpadVisible"
         static let keyboardVisible = "virtualKeyboardVisible"
