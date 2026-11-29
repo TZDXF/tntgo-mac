@@ -48,7 +48,7 @@ struct GeneralPage: View {
             }
 
             SettingsCard("关于触屏支持") {
-                Text("默认兼容模式将触屏操作转换为鼠标、滚轮和系统手势。macOS 27 的实验原生模式通过内嵌 DriverKit 扩展向支持的应用提供真正的直接触控。")
+                Text("兼容模式将触屏操作转换为鼠标、滚轮和系统手势。macOS 27 及更高版本可通过内嵌 DriverKit 扩展，向支持的应用提供真正的原生直接触控。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineSpacing(3)

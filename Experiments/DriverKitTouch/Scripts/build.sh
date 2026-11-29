@@ -18,9 +18,13 @@ DEXT="$REPO/dist/DriverKitTouch/TNT Touch Validation.app/Contents/Library/System
 APP="$REPO/dist/DriverKitTouch/TNT Touch Validation.app"
 
 if [[ -z "${DISPLAY_UUID:-}" ]]; then
-    # The touchscreen must be associated with the TNT go panel itself, never the
-    # main display, or WindowServer delivers direct touches to the wrong screen.
-    DISPLAY_UUID=$(xcrun swift "$ROOT/Scripts/display-uuid.swift" | tee /dev/stderr | awk -F '\t' '$4 == "0" { print $2; found=1; exit } END { if (!found) exit 1 }')
+    # The touchscreen must be associated with the TNT go panel itself. It can be
+    # either the main or a secondary display, so non-main is only a fallback.
+    DISPLAY_UUID=$(xcrun swift "$ROOT/Scripts/display-uuid.swift" | tee /dev/stderr | awk -F '\t' '
+        $5 == "RTK FHD" && !found { uuid=$2; found=1 }
+        $4 == "0" && !fallback { fallback=$2 }
+        END { if (found) print uuid; else if (fallback) print fallback; else exit 1 }
+    ')
 fi
 if [[ ! "$DISPLAY_UUID" =~ '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$' ]]; then
     print -u2 "Invalid or unavailable DISPLAY_UUID: $DISPLAY_UUID"
@@ -46,13 +50,9 @@ COMMON_FLAGS=(
     -I"$DERIVED"
     "-DTNTGO_DISPLAY_UUID=\"$DISPLAY_UUID\""
 )
-# displayUUID currently makes AppKit retain status-item Help Tags at stale
-# pointer locations. Keep the hover-safe input filter as the default; direct
-# touch remains an explicit experiment until that WindowServer issue is fixed.
-HOVER_FILTER_ONLY="${TNTGO_HOVER_FILTER_ONLY:-1}"
-if [[ "${TNTGO_DIRECT_TOUCH:-0}" == "1" ]]; then
-    HOVER_FILTER_ONLY=0
-fi
+# Native direct touch is the normal driver mode. The filter-only build remains
+# available as a compatibility fallback for the macOS Help Tag retention issue.
+HOVER_FILTER_ONLY="${TNTGO_HOVER_FILTER_ONLY:-0}"
 if [[ "$HOVER_FILTER_ONLY" == "1" ]]; then
     COMMON_FLAGS+=(-DTNTGO_HOVER_FILTER_ONLY=1)
 fi
@@ -117,6 +117,6 @@ printf '\nBuilt: %s\n' "$APP"
 if [[ "$HOVER_FILTER_ONLY" == "1" ]]; then
     printf 'Dext mode: hover-safe input filter (no displayUUID)\n'
 else
-    printf 'Dext mode: experimental direct touch\ndisplayUUID: %s\n' "$DISPLAY_UUID"
+    printf 'Dext mode: native direct touch\ndisplayUUID: %s\n' "$DISPLAY_UUID"
 fi
 printf 'Embedded extension: %s\n' "$DEXT"

@@ -6,7 +6,7 @@ struct TouchPage: View {
 
     var body: some View {
         Group {
-            SettingsCard("原生触屏 · 实验") {
+            SettingsCard("原生触屏") {
                 HStack(alignment: .center, spacing: 16) {
                     SettingsRows.deviceIcon("hand.draw", connected: model.nativeTouchActive)
                     SettingsRows.settingsLabel("DriverKit 直接触控", detail: model.nativeTouchDetailText)
@@ -19,7 +19,7 @@ struct TouchPage: View {
                 }
                 Divider()
                 HStack {
-                    Text("需要 macOS 27。本地开发版本需要关闭 SIP 并开启系统扩展开发模式；显示关联使用尚未公开的 displayUUID。")
+                    Text("需要 macOS 27 或更高版本；首次启用时请在系统设置中批准驱动程序扩展。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

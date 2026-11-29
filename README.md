@@ -17,6 +17,7 @@
   TNT Go，音量和静音在虚拟设备层作用于采样数据，再由 App 把回环音频写到
   TNT go 物理 USB 扬声器。原 BlackHole 2ch 会在安装时被替换移除。
 - TNT Go 不创建虚拟输入设备，软件音量不需要麦克风权限；系统麦克风使用物理 USB 输入。
+- macOS 27 及更高版本支持 DriverKit 原生直接触控，向支持的应用交付真正的 `.direct` 触摸。
 - 触屏坐标映射到指定显示器，支持显示器旋转。
 - 平板式触屏：抬起确认轻点/双击、按住右键、智能直接拖拽或页面平移。
 - 手指接触期间隐藏指针，抬手立即恢复；点击、滚动和缩放不发送额外定位事件。
@@ -35,10 +36,10 @@
 
 ### 系统限制
 
-macOS 没有公开的外部多点触屏事件 API。本应用把触屏转换成鼠标、滚轮和手势
-事件，不会让第三方 App 获得 iOS/UIKit 原生触摸。捏合缩放使用隔离的私有
-Quartz/IOHID 事件字段，未来 macOS 更新可能要求调整。三指轻扫通过 System
-Events 发送系统快捷键，首次使用可能额外请求“自动化”权限。
+macOS 没有公开的外部多点触屏事件 API。兼容模式把触屏转换成鼠标、滚轮和手势事件；
+原生模式通过 DriverKit 向支持的应用分发 AppKit `.direct` 触摸。捏合缩放使用隔离的
+私有 Quartz/IOHID 事件字段，未来 macOS 更新可能要求调整。三指轻扫通过 System Events
+发送系统快捷键，首次使用可能额外请求“自动化”权限。
 
 ## 实体键盘 Fn 快捷键
 
@@ -435,13 +436,12 @@ TNT go 的手写笔通过 USB 触屏 HID 上报 4096 级压力和倾角，蓝牙
 接口，在 WindowServer 前过滤报告 `2` 和 `10`，主 App 仍从原始 HID 接口接收并
 转换它们；键盘报告不变。
 
-Dext 13 默认使用不设置 `displayUUID` 的悬停安全过滤模式。实机确认 Dext 12 的
-显示器关联会让菜单栏电池 Help Tag 在鼠标移走后残留于任意位置；纯过滤构建现在会从
-IOKit personality 中删除关联，而不只是跳过运行时的 `SetProperties`。正常悬停提示
-保留，触屏由主 App 的兼容路径处理。`TNTGO_DIRECT_TOUCH=1` 仅用于明确接受该问题的
-原生直接触控实验；关联后 `PointerHoverRepair` 只能把误标的 `otherMouseDragged`
-改写回 `mouseMoved`，不能解决 Help Tag 残留。使用 `TNTGO_NATIVE_TOUCH=1` 构建并启用
-扩展后，应保持主 App 运行以使用触屏、触控板和相对鼠标输入。
+Dext 14 默认设置 `displayUUID`，向支持的应用提供原生直接触控。已知的系统行为是
+显示器关联可能让菜单栏电池 Help Tag 在鼠标移走后残留；`PointerHoverRepair` 只能把
+误标的 `otherMouseDragged` 改写回 `mouseMoved`，不能解决 Help Tag 残留。如需暂时回避
+该问题，可用 `TNTGO_HOVER_FILTER_ONLY=1` 构建纯过滤驱动，此时触屏由主 App 的兼容路径
+处理。使用 `TNTGO_NATIVE_TOUCH=1` 构建并启用扩展后，应保持主 App 运行以使用触屏、
+触控板和相对鼠标输入。
 
 ## 构建与测试
 
@@ -468,19 +468,21 @@ swift test
 
 也可以直接用 Xcode 打开 `Package.swift`。
 
-### 实验原生触屏
+### 原生触屏
 
 macOS 27 可将已验证的 DriverKit 扩展嵌入主 App：
 
 ```zsh
-TNTGO_NATIVE_TOUCH=1 TNTGO_DIRECT_TOUCH=1 Scripts/build-app.sh debug
+TNTGO_NATIVE_TOUCH=1 Scripts/build-app.sh debug
 ```
 
-上述命令显式启用仍存在 Help Tag 残留问题的关联实验；普通稳定构建应省略
-`TNTGO_DIRECT_TOUCH=1`，使用默认的无关联过滤模式。该模式会在“触屏”设置页显示
-原生驱动状态及安装/停用按钮。原生直接触控活动时，
-macOS 直接向 App 分发 `.direct` 触摸，本应用的触屏兼容手势与 CGEvent 输出暂停；
-触控板、电池和音视频功能保持原有路径。
+该命令构建默认启用显示器关联的原生触屏驱动，并在“触屏”设置页显示原生驱动状态及
+安装/停用按钮。旧版纯过滤驱动可以直接从此处更新。原生直接触控活动时，macOS 直接向
+App 分发 `.direct` 触摸，本应用的触屏兼容手势与 CGEvent 输出暂停；触控板、电池和
+音视频功能保持原有路径。
+
+构建时优先关联 TNT go 的 `RTK FHD` 面板；其他面板或多屏环境可通过
+`DISPLAY_UUID="显示器-UUID"` 显式指定，避免把直接触控关联到错误的显示器。
 
 原生触屏开始时隐藏系统指针，全部触点抬起后继续保持隐藏；只有真实鼠标移动、
 系统触控板移动或 TNT go 触控板指针移动才恢复。模式切换、设备断开和退出 App
@@ -511,7 +513,7 @@ macOS 直接向 App 分发 `.direct` 触摸，本应用的触屏兼容手势与 
 
 后台全局隐藏通过 SkyLight 的私有 `SetsCursorInBackground` 连接属性实现，并在
 原生触摸期间限频重新断言，防止系统触控模拟重新显示指针。该实现与 `displayUUID`
-一样属于实验依赖，后续 macOS 更新可能需要调整。
+均依赖系统私有行为，后续 macOS 更新可能需要调整。
 
 无付费开发者账号的本机实验需要临时关闭 SIP、执行
 `sudo systemextensionsctl developer on`，并在系统设置中批准驱动扩展。显示器关联

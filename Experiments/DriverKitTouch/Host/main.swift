@@ -284,7 +284,7 @@ private final class RootViewController: NSViewController {
         log.textView = logView
 
         let mode = canInstall ? "可请求安装 Dext" : "仅基线模式：缺少有效系统扩展签名 entitlement"
-        statusLabel.stringValue = "\(mode)。实验驱动只匹配 USB 31CE:5101、Digitizer 0x0D/0x04。测试前退出 TNT Go 主程序，避免 CGEvent 干扰。日志同时写入 /tmp/tntgo-touch-validation.log。"
+        statusLabel.stringValue = "\(mode)。驱动只匹配 USB 31CE:5101、Digitizer 0x0D/0x04。测试前退出 TNT Go 主程序，避免 CGEvent 干扰。日志同时写入 /tmp/tntgo-touch-validation.log。"
         log.append("Host started. Baseline must be collected before loading the Dext.")
         for screen in NSScreen.screens {
             let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber

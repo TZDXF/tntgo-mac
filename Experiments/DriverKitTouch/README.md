@@ -1,9 +1,8 @@
-# TNT go DriverKit 原生触控验证
+# TNT go DriverKit 原生触控实现与诊断
 
-这是与 `TNT Go.app` 分离的实验，默认不被主程序构建脚本打包；使用
-`TNTGO_NATIVE_TOUCH=1` 时会嵌入主 App。目标是验证 HIDDriverKit 创建的触屏
-Event Service 能否通过 `displayUUID` 与显示器关联，进而让 AppKit 收到真正的
-`NSTouchType.direct`。
+这里保留独立验证 Host、驱动源码和诊断脚本。主 App 使用同一驱动实现原生触屏；使用
+`TNTGO_NATIVE_TOUCH=1` 构建时会嵌入主 App。HIDDriverKit 创建的触屏 Event Service
+通过 `displayUUID` 与显示器关联，让 AppKit 收到真正的 `NSTouchType.direct`。
 
 ## 已确认的基线
 
@@ -29,7 +28,7 @@ Event Service 能否通过 `displayUUID` 与显示器关联，进而让 AppKit �
 可能因缺少 `displayUUID` 而拒绝关联 Digitizer。这是尚未被 Apple 公开文档确认的私有
 行为，本实验只验证，不修改 Feature Flags、WindowServer、SIP 或系统文件。
 
-## 复合接口指针过滤（默认模式）
+## 复合接口指针过滤
 
 macOS 27.2.1 下，TNT go 接入后，Apple 原生 HID Event Driver 可能把其他鼠标的
 普通移动也生成为 `otherMouseDragged`。页面中的位置命中仍可能有效，但依赖完整
@@ -40,12 +39,11 @@ Dext 因此增加 `PrimaryUsagePage=1`、`PrimaryUsage=6` 的复合输入匹配�
 被过滤，键盘报告保持不变。主 App 继续从原始 HID 接口读取并转换这些报告，所以
 启用驱动后应保持主 App 运行，才能使用 TNT go 触控板和相对鼠标输入。
 
-两个接口均由本驱动接管，但**不设置 `displayUUID`**。Dext 12 重新启用关联后，已在
-实机再次复现：鼠标移走后，`NSStatusItem` 的电池 Help Tag 仍停留在旧位置。Dext 13
-恢复无关联过滤，并修正此前 `TNTGO_HOVER_FILTER_ONLY=1` 只跳过 `SetProperties`、
-生成的 IOKit personality 却仍携带 `displayUUID` 的问题。现在纯过滤构建会从产物中
-同时删除 `displayUUID` 和 `DisplayIntegrated`；普通鼠标移动恢复为 `mouseMoved`，
-菜单栏 hover 与提示保留。此默认模式使用主 App 的兼容触屏，不提供原生直接触控。
+两个接口均由本驱动接管。Dext 12 重新启用关联后，已在实机再次复现：鼠标移走后，
+`NSStatusItem` 的电池 Help Tag 仍停留在旧位置。`TNTGO_HOVER_FILTER_ONLY=1` 可构建
+不设置 `displayUUID` 的回退版本，从产物中同时删除 `displayUUID` 和 `DisplayIntegrated`；
+普通鼠标移动恢复为 `mouseMoved`，菜单栏 hover 与提示保留。此回退模式使用主 App 的
+兼容触屏，不提供原生直接触控。Dext 14 起默认构建恢复原生直接触控。
 
 可用以下命令确认两个接口均已由本驱动接管：
 
@@ -60,19 +58,19 @@ systemextensionsctl list | grep dev.tntgo.mac.touchdriver
 
 ## 构建
 
-需要完整 Xcode。默认构建上述无关联的悬停安全过滤模式：
+需要完整 Xcode。默认构建原生直接触控驱动：
 
 ```zsh
 cd Experiments/DriverKitTouch
 TNTGO_LOCAL_DEXT=1 Scripts/build.sh release
 ```
 
-仅在明确接受 Help Tag 残留问题时，才用 `TNTGO_DIRECT_TOUCH=1` 验证原生直接触控。
-该实验模式选择第一块非主屏显示器；多屏环境可显式指定：
+驱动优先选择 TNT go 的 `RTK FHD` 面板，找不到时回退到第一块非主屏显示器；
+其他面板或多屏环境可显式指定：
 
 ```zsh
 cd Experiments/DriverKitTouch
-TNTGO_DIRECT_TOUCH=1 DISPLAY_UUID="显示器-UUID" Scripts/build.sh release
+DISPLAY_UUID="显示器-UUID" Scripts/build.sh release
 ```
 
 产物：
@@ -161,7 +159,7 @@ TNTGO_LOCAL_DEXT=1 Scripts/build.sh debug
   `NSTouch.m:82` 断言；已改为 `location(in:)` / `previousLocation(in:)`，并修复多指
   抬起状态跟踪。修复后未再出现新的手势异常。
 - 结论：**DriverKit + 创建 Event Service 时提供 `displayUUID` 的技术路线已验证可行。**
-  当前仍是依赖私有属性和本机降低安全设置的实验，不是可直接发布的正式方案。
+  该实现已集成为主 App 的原生触屏功能，独立 Host 继续用于回归验证与诊断。
 
 ## 实现范围
 
@@ -171,5 +169,5 @@ TNTGO_LOCAL_DEXT=1 Scripts/build.sh debug
 - Host 使用公开 `OSSystemExtensionManager` 安装/卸载。
 - `DirectTouchRecognizer` 只接收 `.direct`，不发送鼠标或键盘事件。
 
-`CGDisplayCreateUUIDFromDisplayID` 和 `displayUUID` 均不是公开的开发接口；它们只用于
-本实验，不应直接进入主程序发布版本。
+`CGDisplayCreateUUIDFromDisplayID` 和 `displayUUID` 均不是公开的开发接口；主 App 与
+独立验证 Host 共用这一实现，系统升级后应重新验证显示器关联和直接触控。

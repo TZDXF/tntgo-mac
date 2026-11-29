@@ -34,7 +34,6 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
     }
 
     var canRequestActivation: Bool {
-        if case .hoverFilterActive = state { return false }
         if isActive { return true }
         guard #available(macOS 27.0, *), embeddedExtensionURL != nil else { return false }
         return true
@@ -44,7 +43,7 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         switch state {
         case .unavailable: return "不可用"
         case .inactive: return "未启用"
-        case .hoverFilterActive: return "悬停修复已启用"
+        case .hoverFilterActive: return "兼容驱动运行中"
         case .activating: return "正在安装"
         case .awaitingApproval: return "等待批准"
         case .active: return "原生运行中"
@@ -57,15 +56,15 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         case .unavailable(let reason), .failed(let reason):
             return reason
         case .inactive:
-            return "安装后由 macOS 直接处理触屏，兼容模式手势设置暂不生效"
+            return "启用后由 macOS 直接处理触屏，兼容模式手势设置暂不生效"
         case .hoverFilterActive:
-            return "输入过滤已生效；为避免菜单栏 hover 异常，此模式不设置 displayUUID，原生直接触控保持停用"
+            return "当前加载的是输入过滤驱动；安装更新并重新插拔 TNT go 后可启用原生直接触控"
         case .activating:
             return "正在提交 DriverKit 系统扩展请求"
         case .awaitingApproval:
             return "请在系统设置 → 通用 → 登录项与扩展中允许驱动程序扩展"
-        case .active(let uuid):
-            return "WindowServer 已接受原生直接触控\(uuid.map { " · \($0)" } ?? "")"
+        case .active:
+            return "macOS 正在向支持的应用提供原生直接触控"
         }
     }
 
@@ -95,7 +94,7 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
             return
         }
         guard embeddedExtensionURL != nil else {
-            state = .unavailable("当前构建未嵌入实验 Dext；请使用 TNTGO_NATIVE_TOUCH=1 构建")
+            state = .unavailable("当前构建未包含原生触屏驱动")
             return
         }
         if case .failed = state { return }
@@ -112,9 +111,8 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
                 forExtensionWithIdentifier: Self.extensionIdentifier, queue: .main))
             return
         }
-        if case .hoverFilterActive = state { return }
         guard embeddedExtensionURL != nil else {
-            state = .unavailable("当前构建未嵌入实验 Dext；请使用 TNTGO_NATIVE_TOUCH=1 构建")
+            state = .unavailable("当前构建未包含原生触屏驱动")
             return
         }
         state = .activating
