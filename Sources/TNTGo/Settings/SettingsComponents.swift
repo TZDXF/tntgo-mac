@@ -7,6 +7,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case keyboard
     case virtualKeyboard
     case touch
+    case touchOrigin
     case trackpad
     case pencil
     case devices
@@ -20,6 +21,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .keyboard: "键盘"
         case .virtualKeyboard: "虚拟键盘"
         case .touch: "触屏"
+        case .touchOrigin: "触控原点"
         case .trackpad: "触控板"
         case .pencil: "手写笔"
         case .devices: "设备"
@@ -33,6 +35,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .keyboard: "实体键盘"
         case .virtualKeyboard: "悬浮键盘与自动显示"
         case .touch: "触屏模式与手势"
+        case .touchOrigin: "悬浮触控板与指针速度"
         case .trackpad: "指针、滚动与手势"
         case .pencil: "连接、输入与笔键"
         case .devices: "设备状态与音视频"
@@ -46,6 +49,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .keyboard: "keyboard"
         case .virtualKeyboard: "square.keyboard"
         case .touch: "hand.draw"
+        case .touchOrigin: "hand.draw.frame"
         case .trackpad: "computermouse"
         case .pencil: "pencil.tip"
         case .devices: "display"
