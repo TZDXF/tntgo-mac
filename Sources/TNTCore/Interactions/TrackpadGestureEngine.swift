@@ -57,16 +57,91 @@ public struct TrackpadGestureEngine: Sendable {
     private var tapCandidateClickCount = 1
     private var tapDragging = false
 
-    private let doubleTapInterval: TimeInterval = 0.32
-    private let doubleTapDistance: Double = 80
+    /// Tunable boundaries. Defaults are the literals this engine shipped with,
+    /// so introducing the struct cannot move a gesture boundary; S0's hardware
+    /// capture decides whether the pad's real span needs tighter travels.
+    private var thresholds: TrackpadThresholds
+    /// Which gesture is bound to what. The engine only consults the binding of
+    /// one of two three-finger swipes that are mutually exclusive.
+    private var mapping: TrackpadGestureMapping
+    /// Groups per-contact reports into `scanTime` ticks. Kept in lockstep with
+    /// the report stream so later slices can evaluate multi-contact geometry
+    /// per tick; recognition itself still runs per report (unchanged timeline).
+    public private(set) var frames = TrackpadFrameBuilder()
+    /// The most recent tick the builder **closed**, i.e. a complete view of one
+    /// physical frame. Recognition that needs multi-contact geometry reads this
+    /// and never the still-open `frames.currentTick`, because the open tick keeps
+    /// growing while the device reports the rest of the fingers.
+    ///
+    /// `nil` until the first frame is closed. Reset by `reset()`.
+    public private(set) var lastCompletedTick: TrackpadTick?
+    /// The tick this very call closed, or `nil` when the call did not close one.
+    ///
+    /// `lastCompletedTick` above is a **latch**: once a frame closes, the value
+    /// stays until the next one does. A consumer polling that property after
+    /// every report therefore sees the *same* frame again and again — with a
+    /// frozen report stream it re-read one frame eight times in the reviewer's
+    /// reproduction. This event exists so "a frame just closed" and "here is the
+    /// frame that was closed some time ago" cannot be confused.
+    public private(set) var lastClosedTickEvent: TrackpadTick?
+    /// Index of the tick `lastClosedTickEvent` closed, or `nil` when this call
+    /// closed nothing.
+    public private(set) var lastClosedTickEventIndex: UInt64?
+    /// Whether the last report closed a frame, i.e. `lastClosedTickEvent != nil`.
+    public var closedTickThisReport: Bool { lastClosedTickEvent != nil }
 
-    public init() {}
+    public init() {
+        self.init(thresholds: .currentBehavior, mapping: .currentBehavior)
+    }
+
+    public init(
+        thresholds: TrackpadThresholds = .currentBehavior,
+        mapping: TrackpadGestureMapping = .currentBehavior
+    ) {
+        self.thresholds = thresholds
+        self.mapping = mapping
+    }
+
+    /// The mapping this engine was built with. Recognition still emits the
+    /// shipped actions; the slice that wires App Exposé / launchpad reads the
+    /// binding from here instead of hardcoding it a second time.
+    public var gestureMapping: TrackpadGestureMapping { mapping }
+
+    public var gestureThresholds: TrackpadThresholds { thresholds }
+
+    public mutating func updateThresholds(_ thresholds: TrackpadThresholds) {
+        self.thresholds = thresholds
+    }
+
+    /// Swaps the mapping in place. Rebuilding the engine would drop the frame
+    /// counter and the in-flight contact state, so S2/S4 change mappings here.
+    public mutating func updateMapping(_ mapping: TrackpadGestureMapping) {
+        self.mapping = mapping
+    }
 
     public mutating func reset() {
-        self = Self()
+        self = Self(thresholds: thresholds, mapping: mapping)
     }
 
     public mutating func process(report: TouchpadReport, timestamp: TimeInterval) -> [TrackpadAction] {
+        let update = frames.append(report, timestamp: timestamp)
+        // Per-call event first, latch second: the event is cleared on every
+        // report that closes nothing, so a poller cannot replay a stale frame.
+        lastClosedTickEvent = update.completedTick
+        lastClosedTickEventIndex = update.completedTickIndex
+        if let completed = update.completedTick {
+            lastCompletedTick = completed
+        }
+        return process(sample: update.sample)
+    }
+
+    /// Report-level entry point after framing. Deliberately not public: the
+    /// only supported way in is `process(report:timestamp:)`, which also keeps
+    /// `frames` in lockstep. A public sample-only entry would silently leave
+    /// `frames` empty for whoever calls it next.
+    mutating func process(sample: TrackpadContactSample) -> [TrackpadAction] {
+        let report = sample.report
+        let timestamp = sample.timestamp
         let id = report.contactID
         let previous = contacts[id]
         let now = timestamp
@@ -88,7 +163,7 @@ public struct TrackpadGestureEngine: Sendable {
             contacts.removeValue(forKey: id)
         }
 
-        for key in contacts.filter({ now - $0.value.lastTime > 0.08 }).map(\.key) {
+        for key in contacts.filter({ now - $0.value.lastTime > thresholds.contactStaleness }).map(\.key) {
             contacts.removeValue(forKey: key)
         }
 
@@ -97,8 +172,8 @@ public struct TrackpadGestureEngine: Sendable {
             cancelTapDrag(actions: &actions)
             tapDragCandidate = false
             if report.button {
-                let lowerRight = Double(report.x) > TouchpadReport.maximumX * 0.72 &&
-                    Double(report.y) > TouchpadReport.maximumY * 0.72
+                let lowerRight = Double(report.x) > TouchpadReport.maximumX * thresholds.rightClickZoneRatio &&
+                    Double(report.y) > TouchpadReport.maximumY * thresholds.rightClickZoneRatio
                 physicalButtonRight = count >= 2 || lowerRight
                 actions.append(physicalButtonRight ? .rightClick : .leftDown)
             } else if !physicalButtonRight {
@@ -115,8 +190,8 @@ public struct TrackpadGestureEngine: Sendable {
                 if tapDragging {
                     actions.append(.tapDragEnded)
                     lastTap = nil
-                } else if !suppressTap && !physicalButtonDown && duration <= 0.25,
-                   max(groupTravel, contactTravel) < 35 {
+                } else if !suppressTap && !physicalButtonDown && duration <= thresholds.tapMaximumDuration,
+                   max(groupTravel, contactTravel) < thresholds.tapMaximumTravel {
                     switch maximumContacts {
                     case 1:
                         let point = lastCentroid ?? groupCentroid
@@ -151,8 +226,8 @@ public struct TrackpadGestureEngine: Sendable {
             multiMode = .undecided
             suppressTap = physicalButtonDown
             if count == 1, let lastTap,
-               now - lastTap.time <= doubleTapInterval,
-               (lastTap.point - center).length <= doubleTapDistance {
+               now - lastTap.time <= thresholds.doubleTapInterval,
+               (lastTap.point - center).length <= thresholds.doubleTapDistance {
                 tapDragCandidate = true
                 tapCandidateClickCount = min(lastTap.clickCount + 1, 3)
             } else {
@@ -211,9 +286,9 @@ public struct TrackpadGestureEngine: Sendable {
             if lastCount == 2, let lastCentroid {
                 let delta = center - lastCentroid
                 if multiMode == .undecided {
-                    if abs(distance - initialDistance) > 30 {
+                    if abs(distance - initialDistance) > thresholds.pinchDistanceChange {
                         multiMode = .pinch
-                    } else if groupTravel > 12 {
+                    } else if groupTravel > thresholds.scrollTravel {
                         multiMode = .scroll
                     }
                 }
@@ -231,7 +306,7 @@ public struct TrackpadGestureEngine: Sendable {
                         zoomBegan = true
                     }
                     let magnification = (distance - previousDistance) / max(previousDistance, 1)
-                    if abs(magnification) > 0.0001 {
+                    if abs(magnification) > thresholds.magnificationEpsilon {
                         actions.append(.magnify(magnification, .changed))
                     }
                     suppressTap = true
@@ -241,7 +316,7 @@ public struct TrackpadGestureEngine: Sendable {
             }
 
         case 3 where !swipeSent:
-            if let swipeOrigin, let direction = SwipeDirection.from(center - swipeOrigin, threshold: 200) {
+            if let swipeOrigin, let direction = SwipeDirection.from(center - swipeOrigin, threshold: thresholds.swipeDistance) {
                 switch direction {
                 case .up: actions.append(.system(.missionControl))
                 case .down: actions.append(.system(.showDesktop))
@@ -252,7 +327,7 @@ public struct TrackpadGestureEngine: Sendable {
             }
 
         case 4 where !swipeSent:
-            if let swipeOrigin, let direction = SwipeDirection.from(center - swipeOrigin, threshold: 200),
+            if let swipeOrigin, let direction = SwipeDirection.from(center - swipeOrigin, threshold: thresholds.swipeDistance),
                direction == .left || direction == .right {
                 actions.append(.system(.switchDesktop(direction)))
                 swipeSent = true

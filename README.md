@@ -549,6 +549,54 @@ Developer ID。若安装后只有“虚拟设备未加载”，可用
 `ContactCount` 写成 0，因此手势引擎按触点 ID 和存活时间维护集合，不依赖该字段
 统计手指数。
 
+触控板一个报文只带一个触点，同一 `scanTime` 的若干报文才是同一帧。手势引擎内部
+用 `TrackpadFrameBuilder`（`Sources/TNTCore/Interactions/TrackpadFrame.swift`）把
+它们按 `scanTime` 归帧，识别本身仍逐报文进行，时序与之前完全一致；分帧只给后续
+多指几何（两指间距、两指夹角、质心）提供稳定输入。
+
+`ScanTime` 的 Unit/Unit Exponent 被厂商写成了非法值，因此**扫描周期无法从描述符
+推断**，分帧不能依赖固定帧周期。两条退化路径都有明确行为：`scanTime` 停滞时
+`TrackpadFrameBuilder.Limits`（默认 64 个样本或 50 ms）会强制关闭该帧，并把仍按下
+的触点带进新帧，避免帧无限增长；`scanTime` 每个报文都变时无法归帧，每条报文各自
+成单触点帧，此时两指几何为空——S2 不能假设它一定可用。
+
+两指夹角按 contact ID 的最小/最大序计算，而不是按报文到达顺序，否则同一对手指只因
+设备在一个帧内换上报顺序就会让角度翻转 180°。
+
+被 `Limits` 强制关闭的那一帧标记为 `isPartial`：慢速上报的正常多指帧也可能被时长上限
+截断，而残帧照样能给出两指间距/夹角，所以消费几何的一方必须要求 `isComplete` 且
+`contactCount` 等于手势所需触点数。
+
+`isComplete` 同时要求「这一帧已被设备关闭」：`frames.currentTick` 是仍在填充的开帧，
+它可能只是一帧的前几条报文（三/四指帧中途看起来就像两指帧），因此 `currentTick`
+的 `isComplete` 恒为 `false`，且不提供 `firstTwoContactDistance` / `firstTwoContactAngle`。
+引擎把关闭的帧交给 `TrackpadGestureEngine.lastCompletedTick`，识别逻辑只从这里取几何；
+诊断工具用 `captureEndSnapshot()` 在采集结束时补一个闭合视图。
+
+另有两处坑要显式处理：过继会让同一批报文同时出现在相邻两帧的 `samples` 里（设备只发了
+一次），按帧求位移/行程时要用 `activeContacts` 而不是遍历 `samples`；`Limits` 拆帧产生的
+两个 tick 共享同一个 `scanTime`，`TrackpadTick.isContinuationOf(_:)` 就是用来判「同一个
+物理接触的下半段」，避免一次手势触发两次。它的判据是三条同时成立：**同一个 `scanTime`**、
+**上一帧确实是被 `Limits` 截断的（`isPartial` 且不是又一次过继的半帧）**、**本帧的序号紧接
+上一帧且间隔不超过 `defaultContinuationGap`（50 ms，可注入）**。只比 `scanTime` 会在
+`scanTime` 停滞时把整段帧都判成"同一接触的下半段"（实测 19 帧里有 18 帧被误判），从而静默
+抑制旋转。
+
+`TrackpadFrameBuilder.diagnosticCaptureEndSnapshot()` 给采集结束时的汇总用：对**只报了部分
+触点**的帧也会返回 `isComplete == true`，名字里的 `diagnostic` 就是提醒它不能当可识别帧。
+需要可信帧的一方读真正的关闭事件（`TrackpadFrameUpdate.completedTick`，见下）。
+
+`TrackpadGestureEngine.lastCompletedTick` 是**闩锁**（关一帧后一直留着），
+`lastClosedTickEvent` / `lastClosedTickEventIndex` / `closedTickThisReport` 才是**事件**：
+只在关闭帧的那一次 `process(report:)` 调用里非 nil。逐报文轮询必须用后者，否则同一帧会被
+重复消费（实测连读 8 次）。`reset()` 两者都会清空。
+
+手势的“哪个手势对应哪个动作、默认开还是关”集中在
+`TrackpadGestureMapping`（`Sources/TNTCore/Interactions/TrackpadGestureMapping.swift`），
+阈值集中在 `TrackpadThresholds`。两者默认值就是当前行为，`currentBehavior` 与
+`macBookReference` 两套预设都有单元测试；引擎可用 `updateThresholds(_:)` 调整阈值，
+`reset()` 不会丢掉配置。
+
 ## 诊断
 
 ```zsh
@@ -559,6 +607,32 @@ open -n "dist/TNT Go Probe.app" --args \
 
 触控板接口需要输入监控权限，触屏接口通常可独立读取。可使用任意长文档手动
 检查点击、滚动方向和坐标映射。
+
+多指取证时，每帧超过一个触点会额外打印一行 `TICK`（帧号取被关闭那一帧自己的序号，
+残帧带 `partial=1`），包含该帧触点数和前两指的间距；`scanTime` 连续 32 条报文没有推进
+会打一行 `PADSTALL`。结束时每个接口输出一行 `PADSTATS`，给出报文数、帧数、最大同时
+触点数、被 `Limits` 强制关闭的帧数、出现过的 contact ID、X/Y 的实际范围，以及
+`tipSwitch` × `confidence`（Touch Valid `0x47`）的四象限分布、`id=0 & tip=0` 空槽
+报文条数（按 `confidence` 拆成 `emptySlotConf0` / `emptySlotConf1`）和最长的
+`scanTime` 停滞长度。最后几项用于确认空槽位型；在确认之前帧层不会按 `confidence` 过滤。
+
+`PAD` 行的 `tip`/`confidence`/`button` 打印成 `0/1`（不是 Swift 的 `true`/`false`），
+因为外部分析脚本 `s0-analyze.py` 的正则要求单数字；这条契约由
+`TrackpadProbeLogTests` 钉住。
+
+`TICK` 行的 `contacts` 与 `ids` 取同一套集合：该帧**曾经**落下的 contact id（`peakContactIDs`）。
+所以不会出现 `contacts=4 ids=[1,2,3]` 这种自相矛盾的行，也不会因为尾部空槽覆盖真实
+手指 0 而少报。
+
+判读口径：**判断能否同时落 4 指以 `PADSTATS maxContacts` 为准**（报文级口径，空槽补在
+报文尾部也不会低报），`maxContactsInTick` 只是帧级参考；`rollovers` / `partial=1`
+表示该帧被强制截断，几何不可信。若日志里出现 `PADSTALL`（同一 `scanTime` 连续 32 条
+未推进），说明扫描计数器停住了，此时 `maxContacts` 可能偏高（同一 `scanTime` 里
+「一只抬起、另一只落下」会被算成两只），这时请以 `PAD` 行手工核对，或换一段采集。
+
+`PADSTALL` **一次停滞只打一行**（越过阈值那一刻），之后不再重复打。所以日志里只有一行
+`PADSTALL` 并不代表只停滞了 32 条报文——真正的停滞长度看 `PADSTATS maxStallRun`。
+`emptySlot*` 只统计 `id == 0` 的空槽/抬起报文，其他 id 的抬起只进四象限。
 
 ## 代码结构
 
