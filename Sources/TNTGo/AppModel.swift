@@ -26,9 +26,9 @@ final class AppModel: ObservableObject {
     /// Software-volume route: the system default output can be the app's own
     /// virtual device, whose PCM is played to the physical TNT go speaker.
     let virtualAudio = VirtualAudioRouter()
-    /// Synchronous stream for the drawing board. Unlike `@Published`, this does
-    /// not coalesce adjacent pen reports before SwiftUI renders the next frame.
-    let penSamples = PassthroughSubject<PenInputSample, Never>()
+    /// Live digitizer-pen status for the settings page, isolated so pen
+    /// reports never re-render the rest of the settings window.
+    let penStatus = PenStatusModel()
 
     @Published var touchEnabled: Bool {
         didSet {
@@ -54,7 +54,7 @@ final class AppModel: ObservableObject {
             defaults.set(penEnabled, forKey: "penEnabled")
             if !penEnabled {
                 penInProgress = false
-                penBarrelClickSent = false
+                penStatus.barrelClickSent = false
                 poster.releaseAll()
             }
         }
@@ -205,13 +205,6 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var touchConnected = false
     @Published private(set) var touchActive = false
-    @Published private(set) var penActive = false
-    @Published private(set) var penBarrelClickSent = false
-    @Published private(set) var penInRange = false
-    @Published private(set) var penPressure: UInt16 = 0
-    @Published private(set) var penTiltX: Int8 = 0
-    @Published private(set) var penTiltY: Int8 = 0
-    @Published private(set) var penSample: PenInputSample?
     @Published private(set) var trackpadConnected = false
     @Published private(set) var trackpadActive = false
     @Published private(set) var keyboardShortcutsActive = false
@@ -270,13 +263,6 @@ final class AppModel: ObservableObject {
     private var touchSuppressedUntilRelease = false
     private var penInProgress = false
     private var penSampleID: UInt64 = 0
-    // Pen reports arrive at digitizer rate (60–133 Hz). The @Published status
-    // feeds below only drive the settings detail page; writing every report
-    // would re-render the whole window at report rate while the pen hovers.
-    // Status is flushed at ~20 Hz and immediately on transitions; the
-    // `penSamples` subscription (drawing board) still receives every sample.
-    private static let penStatusInterval: TimeInterval = 0.05
-    private var lastPenStatusFlush: TimeInterval = 0
     private var refreshTimer: Timer?
 
     var batteryPercentage: Int? { batteryStatus?.percentage }
@@ -597,12 +583,7 @@ final class AppModel: ObservableObject {
         touchUsesNativePointerVisibility = false
         touchSuppressedUntilRelease = false
         penInProgress = false
-        penBarrelClickSent = false
-        penActive = false
-        penInRange = false
-        penPressure = 0
-        penTiltX = 0
-        penTiltY = 0
+        penStatus.reset()
         poster.releaseAll()
     }
 
@@ -686,13 +667,13 @@ final class AppModel: ObservableObject {
         }
         if penInProgress {
             penInProgress = false
-            penActive = false
+            penStatus.endContact()
             let cursor = CGEvent(source: nil)?.location ?? .zero
             poster.penEnded(at: InputPoint(x: Double(cursor.x), y: Double(cursor.y)))
         }
-        if penBarrelClickSent {
-            penBarrelClickSent = false
-            penActive = false
+        if penStatus.barrelClickSent {
+            penStatus.barrelClickSent = false
+            penStatus.endContact()
             poster.touchEnded()
         }
         poster.externalPointerActivity()
@@ -923,29 +904,17 @@ final class AppModel: ObservableObject {
         guard penEnabled, let point = mapper.point(x: pen.x, y: pen.y) else { return }
 
         let wasInProgress = penInProgress
-        let now = ProcessInfo.processInfo.systemUptime
-        let penStatusTransition = pen.inRange != penInRange || pen.isContact != penActive
-        let flushPenStatus = penStatusTransition
-            || now - lastPenStatusFlush >= Self.penStatusInterval
-        if flushPenStatus { lastPenStatusFlush = now }
-        if flushPenStatus {
-            penInRange = pen.inRange
-            penPressure = pen.pressure
-            penTiltX = pen.tiltX
-            penTiltY = pen.tiltY
-        }
         let tiltX = pen.normalizedTiltX
         let tiltY = pen.normalizedTiltY
 
         if pen.isContact {
-            if flushPenStatus { penActive = true }
-            if pen.barrelSwitch || penBarrelClickSent {
+            if pen.barrelSwitch || penStatus.barrelClickSent {
                 if penInProgress {
                     penInProgress = false
                     poster.penEnded(at: point)
                 }
-                if !penBarrelClickSent {
-                    penBarrelClickSent = true
+                if !penStatus.barrelClickSent {
+                    penStatus.barrelClickSent = true
                     poster.touchBeganOrContinued()
                     poster.penBarrelClick(at: point)
                 }
@@ -970,13 +939,12 @@ final class AppModel: ObservableObject {
                 )
             }
         } else {
-            if flushPenStatus { penActive = false }
             if penInProgress {
                 penInProgress = false
                 poster.penEnded(at: point)
             }
-            if penBarrelClickSent {
-                penBarrelClickSent = false
+            if penStatus.barrelClickSent {
+                penStatus.barrelClickSent = false
                 poster.touchEnded()
             }
             if pen.inRange {
@@ -998,13 +966,10 @@ final class AppModel: ObservableObject {
             x: pen.x,
             y: pen.y,
             phase: pen.isContact
-                ? (penBarrelClickSent ? .hover : .drawing)
+                ? (penStatus.barrelClickSent ? .hover : .drawing)
                 : (wasInProgress ? .ended : .hover)
         )
-        // The drawing board subscribes to every sample; the settings page's
-        // @Published mirror follows the throttle.
-        penSamples.send(sample)
-        if flushPenStatus { penSample = sample }
+        penStatus.update(pen: pen, sample: sample)
     }
 
     private func handlePencilButtonGesture(_ event: PencilButtonGestureEvent) {

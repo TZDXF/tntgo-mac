@@ -1,13 +1,15 @@
 import SwiftUI
 import TNTCore
 
-/// The pencil page observes the Bluetooth session directly (`pencil`), so
-/// pairing confirmations, PIN prompts and the candidate list appear the moment
-/// they change instead of waiting for the settings poll. The digitizer status
-/// (`model.pen*`) still lives on `AppModel` and is throttled there.
+/// The pencil page observes the Bluetooth session (`pencil`) and the pen's
+/// live digitizer status (`pen`) directly, so pairing confirmations, PIN
+/// prompts, the candidate list and pressure/tilt readouts appear the moment
+/// they change instead of waiting for the settings poll. `AppModel` remains
+/// only for the settings bindings (`penEnabled`, pen-key actions).
 struct PencilPage: View {
     @ObservedObject var model: AppModel
     @ObservedObject var pencil: PencilBluetoothModel
+    @ObservedObject var pen: PenStatusModel
     @State private var pencilPIN = ""
 
     var body: some View {
@@ -111,32 +113,32 @@ struct PencilPage: View {
 
             SettingsCard("手写笔输入") {
                 HStack {
-                    SettingsRows.deviceIcon("pencil.tip", connected: model.penInRange)
+                    SettingsRows.deviceIcon("pencil.tip", connected: pen.inRange)
                     SettingsRows.settingsLabel(
-                        model.penActive
-                            ? (model.penBarrelClickSent ? "笔身按钮右键" : "正在书写")
-                            : (model.penInRange ? "笔已靠近屏幕" : "等待笔输入"),
+                        pen.active
+                            ? (pen.barrelClickSent ? "笔身按钮右键" : "正在书写")
+                            : (pen.inRange ? "笔已靠近屏幕" : "等待笔输入"),
                         detail: model.penEnabled ? "Report 45 · 2160×1440 数字化仪" : "已在触屏页停用手写笔"
                     )
                     Spacer()
                     StatusBadge(
-                        model.penActive ? (model.penBarrelClickSent ? "右键" : "落笔") : (model.penInRange ? "悬停" : "待机"),
-                        color: model.penActive ? (model.penBarrelClickSent ? .orange : .green) : (model.penInRange ? .orange : .secondary),
-                        systemImage: model.penActive ? "checkmark.circle.fill" : "circle"
+                        pen.active ? (pen.barrelClickSent ? "右键" : "落笔") : (pen.inRange ? "悬停" : "待机"),
+                        color: pen.active ? (pen.barrelClickSent ? .orange : .green) : (pen.inRange ? .orange : .secondary),
+                        systemImage: pen.active ? "checkmark.circle.fill" : "circle"
                     )
                 }
                 Divider()
                 HStack {
                     SettingsRows.settingsLabel("笔尖压力", detail: "12 位原始压力，0–4095")
                     Spacer()
-                    Text("\(model.penPressure) / 4095")
+                    Text("\(pen.pressure) / 4095")
                         .monospacedDigit()
                 }
                 Divider()
                 HStack {
                     SettingsRows.settingsLabel("倾角 X / Y", detail: "8 位有符号倾角，单位度")
                     Spacer()
-                    Text("\(model.penTiltX)° / \(model.penTiltY)°")
+                    Text("\(pen.tiltX)° / \(pen.tiltY)°")
                         .monospacedDigit()
                 }
                 Divider()
@@ -154,11 +156,11 @@ struct PencilPage: View {
 
             SettingsCard("手写笔画板") {
                 PencilDrawingBoard(
-                    samples: model.penSamples,
-                    sample: model.penSample,
-                    pressure: model.penPressure,
-                    isActive: model.penActive && !model.penBarrelClickSent,
-                    isInRange: model.penInRange
+                    samples: pen.samples,
+                    sample: pen.sample,
+                    pressure: pen.pressure,
+                    isActive: pen.active && !pen.barrelClickSent,
+                    isInRange: pen.inRange
                 )
             }
 

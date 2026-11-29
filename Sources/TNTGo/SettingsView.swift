@@ -138,7 +138,7 @@ struct SettingsView: View {
         case .trackpad:
             TrackpadPage(model: model)
         case .pencil:
-            PencilPage(model: model, pencil: model.pencil)
+            PencilPage(model: model, pencil: model.pencil, pen: model.penStatus)
         case .devices:
             DevicesPage(
                 model: model,
