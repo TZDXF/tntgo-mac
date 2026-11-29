@@ -60,7 +60,9 @@ struct SettingsView: View {
                         .frame(width: 7, height: 7)
                     Text(deviceConnected ? "TNT go 已连接" : "TNT go 未连接")
                         .font(.caption.weight(.medium))
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 8)
                     if model.batteryConnected {
                         Label(
                             model.batteryPercentage.map { "\($0)%" } ?? "读取中",
@@ -68,6 +70,7 @@ struct SettingsView: View {
                         )
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
+                        .fixedSize()
                         .accessibilityLabel("TNT go 电量")
                     }
                 }
