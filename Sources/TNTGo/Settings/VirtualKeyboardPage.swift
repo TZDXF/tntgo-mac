@@ -80,7 +80,7 @@ struct VirtualKeyboardPage: View {
                 HStack(alignment: .center, spacing: 16) {
                     SettingsRows.settingsLabel(
                         "候选窗诊断",
-                        detail: "检查能否读取输入法候选窗"
+                        detail: "点击后 3 秒自动采样，期间请到文本框组词"
                     )
                     Spacer()
                     Button("诊断", systemImage: "stethoscope") {
@@ -88,7 +88,11 @@ struct VirtualKeyboardPage: View {
                     }
                     .disabled(model.isRunningIMECandidateDiagnostics)
                 }
-                if model.isRunningIMECandidateDiagnostics {
+                if let countdown = model.imeCandidateDiagnosticsCountdown {
+                    Text("\(countdown) 秒后扫描——请立刻到文本框组词，保持候选窗显示")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                } else if model.isRunningIMECandidateDiagnostics {
                     Text("正在扫描输入法窗口…")
                         .font(.caption)
                         .foregroundStyle(.secondary)

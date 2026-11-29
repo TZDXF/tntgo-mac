@@ -266,6 +266,9 @@ final class AppModel: ObservableObject {
     /// 输入法候选窗的一次性诊断报告，只存在于内存，供设置页展示核对。
     @Published private(set) var imeCandidateDiagnostics: String?
     @Published private(set) var isRunningIMECandidateDiagnostics = false
+    /// 诊断倒计时（秒）。点击按钮本身会结束组词，所以延迟 3 秒再扫描，
+    /// 给用户切到文本框组词、保持候选窗显示的时间。
+    @Published private(set) var imeCandidateDiagnosticsCountdown: Int?
 
     /// 把系统输入法的候选词镜像到键盘顶栏。默认关闭：AX 读取系统候选窗的
     /// 可读性要先经「候选窗诊断」验证。
@@ -605,14 +608,23 @@ final class AppModel: ObservableObject {
         resetTouch()
     }
 
-    /// 扫描输入法候选窗的可读性。只在内存中保留一份报告，供核对 AX 读取方案。
+    /// 扫描输入法候选窗的可读性。点击按钮会结束组词，所以倒计时 3 秒后
+    /// 才真正采样；只在内存中保留一份报告。
     func runIMECandidateDiagnostics() {
         guard !isRunningIMECandidateDiagnostics else { return }
         isRunningIMECandidateDiagnostics = true
         imeCandidateDiagnostics = nil
-        IMECandidateReader.diagnostics { [weak self] report in
-            self?.imeCandidateDiagnostics = report
-            self?.isRunningIMECandidateDiagnostics = false
+        Task { [weak self] in
+            for remaining in (1...3).reversed() {
+                self?.imeCandidateDiagnosticsCountdown = remaining
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            guard let self else { return }
+            self.imeCandidateDiagnosticsCountdown = nil
+            IMECandidateReader.diagnostics { report in
+                self.imeCandidateDiagnostics = report
+                self.isRunningIMECandidateDiagnostics = false
+            }
         }
     }
 

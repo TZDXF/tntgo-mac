@@ -212,21 +212,46 @@ enum IMECandidateReader {
             return "没有辅助功能权限。请在系统设置中授权后重试。"
         }
         var lines: [String] = []
-        lines.append("== 输入法窗口扫描 ==")
 
+        // 组词与否决定候选窗是否存在，先确认输入法进程在运行。
+        lines.append("== 输入法进程清单 ==")
+        let imeApps = NSWorkspace.shared.runningApplications.filter { isInputMethod($0) }
+        if imeApps.isEmpty {
+            lines.append("没有发现运行中的输入法进程——当前输入源可能不是拼音等输入法。")
+        } else {
+            let windowPids = Set(onScreenWindows().map(\.pid))
+            for app in imeApps {
+                let hasWindow = windowPids.contains(app.processIdentifier)
+                lines.append(
+                    "PID \(app.processIdentifier) \(app.localizedName ?? "?") "
+                        + "bundle=\(app.bundleIdentifier ?? "?") "
+                        + "屏上窗口=\(hasWindow ? "有" : "无")"
+                        + (hasWindow ? "" : "（未组词，或候选窗不在窗口列表）")
+                )
+            }
+        }
+        lines.append("")
+
+        // 点击诊断按钮会结束组词，所以扫描由倒计时触发、在候选窗仍显示时
+        // 运行。候选窗一定盖在文本框上方：从聚焦元素周边采样「异进程元素」
+        // 就能找到它，不依赖 CGWindowList 是否收录。
+        lines.append("== 聚焦框周边采样 ==")
+        sampleAroundFocusedElement(into: &lines)
+        lines.append("")
+
+        lines.append("== CG 窗口扫描 ==")
         let windows = onScreenWindows()
         let imeWindows = Dictionary(
             grouping: windows.filter { isInputMethodWindow($0) },
             by: { $0.pid }
         )
         if imeWindows.isEmpty {
-            lines.append("未发现输入法窗口。请先在任意文本框用拼音等输入法开始组词，")
-            lines.append("保持候选窗显示，再点击「候选窗诊断」。")
+            lines.append("窗口列表中没有输入法进程的窗口（很多系统的候选窗不进"
+                + "CGWindowList，以上采样才是关键）。")
             lines.append("")
             lines.append(otherFloatingWindowsSummary(windows))
             return lines.joined(separator: "\n")
         }
-
         let systemWide = AXUIElementCreateSystemWide()
         var sampled = false
         for (pid, entries) in imeWindows.sorted(by: { $0.key < $1.key }) {
@@ -264,6 +289,68 @@ enum IMECandidateReader {
             lines.append("（未对候选窗做 element-at-point 采样：没有匹配到 CG 窗口的 AX 窗口）")
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Samples around the focused text element for elements owned by another
+    /// process — while composing, the candidate window is the topmost overlay
+    /// near the insertion point, so element-at-point hits it even when
+    /// CGWindowList does not carry it.
+    private static func sampleAroundFocusedElement(into lines: inout [String]) {
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, messagingTimeout)
+        var focused: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(
+            systemWide,
+            kAXFocusedUIElementAttribute as CFString,
+            &focused
+        )
+        guard result == .success, let focused,
+              CFGetTypeID(focused) == AXUIElementGetTypeID()
+        else {
+            lines.append("读不到聚焦元素——点击一个文本框（光标在其中闪烁）再运行。")
+            return
+        }
+        let field = focused as! AXUIElement
+        AXUIElementSetMessagingTimeout(field, messagingTimeout)
+        var focusedPid: pid_t = 0
+        AXUIElementGetPid(field, &focusedPid)
+        let role = string(kAXRoleAttribute, of: field) ?? "?"
+        lines.append("聚焦元素 PID=\(focusedPid) role=\(role)")
+
+        // 候选窗出现在插入点附近：沿文本框上下边缘一圈采样。
+        guard var frame = Self.frame(of: field), frame.width > 4, frame.height > 4 else {
+            lines.append("聚焦元素读不到位置，跳过采样。")
+            return
+        }
+        frame = frame.intersection(CGRect(x: -20_000, y: -20_000, width: 40_000, height: 40_000))
+        let steps = max(2, min(5, Int(frame.width / 120) + 2))
+        var points: [CGPoint] = []
+        for index in 0..<steps {
+            let x = frame.minX + (frame.width - 1) * CGFloat(index) / CGFloat(steps - 1)
+            points.append(CGPoint(x: x, y: frame.minY - 14))
+            points.append(CGPoint(x: x, y: frame.minY + 10))
+            points.append(CGPoint(x: x, y: frame.maxY + 14))
+        }
+        var sampledForeign = false
+        for point in points.prefix(18) {
+            var hit: AXUIElement?
+            let hitResult = AXUIElementCopyElementAtPosition(
+                systemWide, Float(point.x), Float(point.y), &hit
+            )
+            guard hitResult == .success, let hit else { continue }
+            var pid: pid_t = 0
+            AXUIElementGetPid(hit, &pid)
+            guard pid != focusedPid else { continue }
+            sampledForeign = true
+            let hitRole = string(kAXRoleAttribute, of: hit) ?? "?"
+            lines.append("异进程元素 @ \(point) PID=\(pid) role=\(hitRole)：")
+            var budget = 24
+            walk(element: hit, depth: 2, into: &lines, budget: &budget)
+        }
+        if !sampledForeign {
+            lines.append("聚焦框周边没有发现其它进程的元素——候选窗显示时请再运行一次；")
+            lines.append("若始终如此，说明候选窗不在辅助功能命中范围内（需换 OCR 路线）。")
+        }
     }
 
     private struct CGWindowEntry {
