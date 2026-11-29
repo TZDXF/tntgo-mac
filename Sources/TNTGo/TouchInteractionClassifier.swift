@@ -13,6 +13,17 @@ struct TouchTargetResolution {
 final class TouchInteractionClassifier {
     private let systemWide = AXUIElementCreateSystemWide()
     private let hitSlop = TouchHitTesting.defaultHitSlop
+    // This classifier runs synchronously on the main-RunLoop HID path. A hung
+    // target app must not stall input, so every AX round-trip is capped at the
+    // same 250 ms budget FocusedTextInputProbe uses, and one timeout puts the
+    // classifier in a short degraded window where new contacts skip AX
+    // entirely instead of paying the budget again across the 1+16 sample
+    // probes and their parent walks.
+    private static let messagingTimeout: Float = 0.25
+    private static let degradationWindow: TimeInterval = 1.0
+    /// `kAXErrorTimeout` (-25210) — the C constant is not exposed to Swift.
+    private static let apiTimeoutRawValue: AXError.RawValue = -25210
+    private var degradedUntil: DispatchTime = .now()
 
     private struct ElementInfo {
         let frame: CGRect?
@@ -21,7 +32,22 @@ final class TouchInteractionClassifier {
         let windowFrame: CGRect?
     }
 
+    init() {
+        AXUIElementSetMessagingTimeout(systemWide, Self.messagingTimeout)
+    }
+
+    /// Returns true on success; a timeout arms the degraded window.
+    private func check(_ result: AXError) -> Bool {
+        if result.rawValue == Self.apiTimeoutRawValue {
+            degradedUntil = DispatchTime.now() + Self.degradationWindow
+        }
+        return result == .success
+    }
+
     func resolveTouchPoint(at point: InputPoint) -> TouchTargetResolution {
+        if DispatchTime.now() < degradedUntil {
+            return TouchTargetResolution(point: point, allowsDirectDrag: false)
+        }
         let exact = elementInfo(at: point)
         let exactResolution = resolution(for: exact, originalPoint: point, allowControlHitSlop: false)
         if exact?.allowsDirectDrag == true || exact?.isInteractive == true, let exactResolution {
@@ -78,18 +104,19 @@ final class TouchInteractionClassifier {
 
     private func elementInfo(at point: InputPoint) -> ElementInfo? {
         var hitElement: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(
+        guard check(AXUIElementCopyElementAtPosition(
             systemWide,
             Float(point.x),
             Float(point.y),
             &hitElement
-        ) == .success, let hitElement else { return nil }
+        )), let hitElement else { return nil }
         return elementInfo(hitElement)
     }
 
     private func elementInfo(_ start: AXUIElement) -> ElementInfo? {
         var element = start
         var lastFrame: CGRect?
+        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
         for _ in 0..<12 {
             guard let role = stringAttribute(kAXRoleAttribute, of: element) else { return nil }
             let subrole = stringAttribute(kAXSubroleAttribute, of: element) ?? ""
@@ -110,9 +137,10 @@ final class TouchInteractionClassifier {
             }
 
             var rawParent: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &rawParent) == .success,
+            guard check(AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &rawParent)),
                   let rawParent, CFGetTypeID(rawParent) == AXUIElementGetTypeID() else { return nil }
             element = rawParent as! AXUIElement
+            AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
         }
         return nil
     }
@@ -138,7 +166,7 @@ final class TouchInteractionClassifier {
 
     private func stringAttribute(_ name: String, of element: AXUIElement) -> String? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        guard check(AXUIElementCopyAttributeValue(element, name as CFString, &value)) else { return nil }
         return value as? String
     }
 
@@ -151,7 +179,7 @@ final class TouchInteractionClassifier {
 
     private func valueAttribute(_ name: String, of element: AXUIElement, type: AXValueType) -> Any? {
         var raw: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, name as CFString, &raw) == .success,
+        guard check(AXUIElementCopyAttributeValue(element, name as CFString, &raw)),
               let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
         let value = raw as! AXValue
         switch type {
