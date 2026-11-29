@@ -210,6 +210,15 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 触摸时在指尖位置显示圆点提示。兼容模式与原生直接触控都生效；悬浮
+    /// 面板触控自带反馈，不显示。默认关闭。
+    @Published var touchHintEnabled: Bool {
+        didSet {
+            defaults.set(touchHintEnabled, forKey: "touchHintEnabled")
+            if !touchHintEnabled { touchHint.hideAll() }
+        }
+    }
+
     @Published var virtualTrackpadVisible: Bool {
         didSet {
             guard virtualTrackpadVisible != oldValue else { return }
@@ -290,6 +299,7 @@ final class AppModel: ObservableObject {
     private let hoverRepair = PointerHoverRepair()
     private let mapper = DisplayMapper()
     private let touchClassifier = TouchInteractionClassifier()
+    private let touchHint = TouchHintOverlay()
     private let virtual = VirtualInputController()
     private let autoKeyboard = AutoKeyboardCoordinator()
     /// True while the auto-show path is driving `virtualKeyboardVisible`, so the
@@ -395,6 +405,7 @@ final class AppModel: ObservableObject {
         touchReverseScroll = defaults.bool(forKey: "touchReverseScroll")
         selectedDisplayID = CGDirectDisplayID(defaults.integer(forKey: "selectedDisplayID"))
         touchDragMode = defaults.integer(forKey: "touchDragMode")
+        touchHintEnabled = defaults.object(forKey: "touchHintEnabled") as? Bool ?? false
         // The panels are driven by the touchscreen only, so they stay hidden
         // while touch processing is disabled.
         let touchOn = defaults.object(forKey: "touchEnabled") as? Bool ?? true
@@ -683,6 +694,21 @@ final class AppModel: ObservableObject {
         if touchActive && trackpadActive { lastError = nil }
     }
 
+    /// The hint marks the physical finger, so it tracks the raw mapped points —
+    /// not the touch-resolution offset the compat pipeline adds to land clicks
+    /// exactly on target. Only the two direct-touch pipelines show it: panel
+    /// contacts have their own feedback, and a suppressed touch drives nothing,
+    /// so any other decision hides the hint instead of stranding it on screen.
+    private func updateTouchHint(decision: TouchRouting.Decision, contacts: [TouchRouting.Contact]) {
+        guard touchHintEnabled else { return }
+        switch decision {
+        case .native, .pipeline:
+            touchHint.update(contacts: contacts.map { (id: $0.id, point: $0.point.cgPoint) })
+        case .ignored, .panelBegin, .panelContinue, .panelRelease, .suppressed, .suppressedRelease:
+            touchHint.hideAll()
+        }
+    }
+
     private func resetTouch() {
         // Both owners are released, in this order: end the panel contact first
         // (it posts its own release), then hand the pointer back to the system
@@ -702,6 +728,7 @@ final class AppModel: ObservableObject {
         touchSuppressedUntilRelease = false
         penInProgress = false
         penStatus.reset()
+        touchHint.hideAll()
         poster.releaseAll()
     }
 
@@ -870,6 +897,7 @@ final class AppModel: ObservableObject {
                 case .panel(let id, let panel): virtualTouch = (id, panel)
                 }
                 touchSuppressedUntilRelease = routed.state.suppressedUntilRelease
+                updateTouchHint(decision: routed.decision, contacts: rawContacts)
 
                 switch routed.decision {
                 case .ignored:

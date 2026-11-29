@@ -70,6 +70,14 @@ struct TouchPage: View {
             }
             .disabled(model.nativeTouchActive)
 
+            SettingsCard("触摸提示") {
+                SettingsRows.settingsToggle(
+                    "显示触摸提示",
+                    detail: "触摸时在指尖位置显示圆点；兼容模式与原生直接触控都生效，适合演示与录屏",
+                    isOn: $model.touchHintEnabled
+                )
+            }
+
             SettingsCard("触屏手势") {
                 SettingsRows.gestureRow("单指轻点", detail: "点击或选择", systemImage: "hand.tap")
                 Divider()
