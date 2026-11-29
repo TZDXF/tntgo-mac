@@ -5,6 +5,7 @@ import TNTCore
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general
     case keyboard
+    case virtualKeyboard
     case touch
     case trackpad
     case pencil
@@ -17,6 +18,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         switch self {
         case .general: "通用"
         case .keyboard: "键盘"
+        case .virtualKeyboard: "虚拟键盘"
         case .touch: "触屏"
         case .trackpad: "触控板"
         case .pencil: "手写笔"
@@ -28,7 +30,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .general: "管理启动、输入手势与悬浮触控原点"
-        case .keyboard: "设置实体键盘快捷键与虚拟键盘"
+        case .keyboard: "设置 TNT go 实体键盘快捷键与语音键"
+        case .virtualKeyboard: "管理悬浮虚拟键盘的显示与自动弹出"
         case .touch: "配置显示器、单指操作与滚动"
         case .trackpad: "调整点击方式、速度与滚动"
         case .pencil: "连接 Smartisan Pencil 并检查蓝牙报文"
@@ -41,6 +44,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         switch self {
         case .general: "gearshape"
         case .keyboard: "keyboard"
+        case .virtualKeyboard: "square.keyboard"
         case .touch: "hand.draw"
         case .trackpad: "computermouse"
         case .pencil: "pencil.tip"

@@ -133,6 +133,8 @@ struct SettingsView: View {
             GeneralPage(model: model)
         case .keyboard:
             KeyboardPage(model: model)
+        case .virtualKeyboard:
+            VirtualKeyboardPage(model: model)
         case .touch:
             TouchPage(model: model)
         case .trackpad:
