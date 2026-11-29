@@ -26,6 +26,15 @@ final class MediaDeviceModel: NSObject, ObservableObject {
     private var microphoneDevice: AVCaptureDevice?
     private var wantsCamera = false
     private var wantsMicrophone = false
+    // Permission prompts complete long after they were requested. Bumped on
+    // every stop/toggle/device change, the token lets a stale completion fall
+    // through instead of restarting capture on a panel the user already
+    // closed (the camera light staying on).
+    private var captureGeneration = 0
+
+    private func invalidatePendingAccessRequests() {
+        captureGeneration += 1
+    }
 
     override init() {
         super.init()
@@ -91,11 +100,13 @@ final class MediaDeviceModel: NSObject, ObservableObject {
 
         var reconfigure = false
         if oldCameraID != cameraDevice?.uniqueID {
+            invalidatePendingAccessRequests()
             wantsCamera = false
             cameraRunning = false
             reconfigure = true
         }
         if oldMicrophoneID != microphoneDevice?.uniqueID {
+            invalidatePendingAccessRequests()
             wantsMicrophone = false
             microphoneRunning = false
             microphoneLevel = 0
@@ -106,6 +117,7 @@ final class MediaDeviceModel: NSObject, ObservableObject {
 
     func toggleCamera() {
         if wantsCamera {
+            invalidatePendingAccessRequests()
             wantsCamera = false
             cameraRunning = false
             lastError = nil
@@ -117,8 +129,10 @@ final class MediaDeviceModel: NSObject, ObservableObject {
             lastError = "未找到 TNT go 摄像头。请检查 USB-C 视频线连接。"
             return
         }
+        invalidatePendingAccessRequests()
+        let generation = captureGeneration
         requestAccess(for: .video) { [weak self] granted in
-            guard let self else { return }
+            guard let self, self.captureGeneration == generation else { return }
             self.cameraPermissionGranted = granted
             guard granted else {
                 self.lastError = "没有摄像头权限。请允许 TNT go 使用摄像头后重试。"
@@ -132,6 +146,7 @@ final class MediaDeviceModel: NSObject, ObservableObject {
 
     func toggleMicrophone() {
         if wantsMicrophone {
+            invalidatePendingAccessRequests()
             wantsMicrophone = false
             microphoneRunning = false
             microphoneLevel = 0
@@ -144,8 +159,10 @@ final class MediaDeviceModel: NSObject, ObservableObject {
             lastError = "未找到 TNT go 麦克风。请检查 USB-C 视频线连接。"
             return
         }
+        invalidatePendingAccessRequests()
+        let generation = captureGeneration
         requestAccess(for: .audio) { [weak self] granted in
-            guard let self else { return }
+            guard let self, self.captureGeneration == generation else { return }
             self.microphonePermissionGranted = granted
             guard granted else {
                 self.lastError = "没有麦克风权限。请允许 TNT go 使用麦克风后重试。"
@@ -158,6 +175,7 @@ final class MediaDeviceModel: NSObject, ObservableObject {
     }
 
     func stopCapture() {
+        invalidatePendingAccessRequests()
         wantsCamera = false
         wantsMicrophone = false
         cameraRunning = false
@@ -167,6 +185,7 @@ final class MediaDeviceModel: NSObject, ObservableObject {
     }
 
     func shutdown() {
+        invalidatePendingAccessRequests()
         wantsCamera = false
         wantsMicrophone = false
         pipeline.shutdown()
@@ -235,6 +254,7 @@ final class MediaDeviceModel: NSObject, ObservableObject {
         ) { [weak self] notification in
             Task { @MainActor in
                 guard let self else { return }
+                self.invalidatePendingAccessRequests()
                 let error = notification.userInfo?[AVCaptureSessionErrorKey] as? NSError
                 self.wantsCamera = false
                 self.wantsMicrophone = false
