@@ -6,12 +6,42 @@
 #include <HIDDriverKit/HIDDriverKit.h>
 
 #include "TNTGoTouchDriver.h"
+#include "TNTGoTouchDriverUserClient.h"
 
 #ifndef TNTGO_DISPLAY_UUID
 #error "TNTGO_DISPLAY_UUID must be supplied by the build script"
 #endif
 
 #define Log(fmt, ...) os_log(OS_LOG_DEFAULT, "TNTGoTouch: " fmt, ##__VA_ARGS__)
+
+// Shared ring that carries the composite interface's pointer reports to the
+// main app. The app side mirrors these constants in
+// Sources/TNTGo/NativePadReportChannel.swift — keep both in lockstep.
+constexpr uint32_t kPadRingMagic = 0x52504731;  // '1GPR'
+constexpr uint32_t kPadRingHeaderSize = 24;
+constexpr uint32_t kPadRingEntries = 2048;      // power of two
+constexpr uint32_t kPadRingEntrySize = 32;
+constexpr uint32_t kPadRingSizeBytes = kPadRingHeaderSize + kPadRingEntries * kPadRingEntrySize;
+constexpr uint32_t kPadReportMaxPayload = 16;
+
+struct PadReportRingHeader {
+    uint32_t magic;
+    uint32_t entryCapacity;
+    uint32_t entrySize;
+    volatile uint32_t head;  // producer: entries written, monotonic
+    volatile uint32_t tail;  // consumer: entries read, monotonic
+    uint32_t reserved0;
+};
+
+struct PadReportEntry {
+    uint32_t reportID;
+    uint32_t length;
+    uint64_t timestamp;
+    uint8_t data[kPadReportMaxPayload];
+};
+
+static_assert(sizeof(PadReportRingHeader) == kPadRingHeaderSize, "ring header layout");
+static_assert(sizeof(PadReportEntry) == kPadRingEntrySize, "ring entry layout");
 
 struct TNTGoTouchDriver_IVars {
     uint64_t eventCount;
@@ -26,7 +56,80 @@ struct TNTGoTouchDriver_IVars {
     uint32_t lastForwardedCount;
     uint64_t lastForwardedTimestamp;
     bool forwardedContactActive;
+    // Shared ring for the main app's touchpad input (composite instance only).
+    IOBufferMemoryDescriptor * reportRing;
+    PadReportRingHeader * reportRingHeader;
+    PadReportEntry * reportRingEntries;
+    uint32_t reportRingCapacity;
 };
+
+struct TNTGoTouchDriverUserClient_IVars {
+    TNTGoTouchDriver * driver;
+    IOMemoryDescriptor * clientMemory;
+};
+
+bool TNTGoTouchDriverUserClient::init()
+{
+    if (!super::init()) {
+        return false;
+    }
+    ivars = IONewZero(TNTGoTouchDriverUserClient_IVars, 1);
+    if (ivars == nullptr) {
+        super::free();
+        return false;
+    }
+    return true;
+}
+
+void TNTGoTouchDriverUserClient::free()
+{
+    OSSafeReleaseNULL(ivars->clientMemory);
+    OSSafeReleaseNULL(ivars->driver);
+    IOSafeDeleteNULL(ivars, TNTGoTouchDriverUserClient_IVars, 1);
+    super::free();
+}
+
+kern_return_t TNTGoTouchDriverUserClient::Start_Impl(IOService * provider)
+{
+    kern_return_t result = Start(provider, SUPERDISPATCH);
+    if (result != kIOReturnSuccess) {
+        Log("Pad user client Start failed: 0x%08x", result);
+        return result;
+    }
+    ivars->driver = OSRequiredCast(TNTGoTouchDriver, provider);
+    ivars->driver->retain();
+    Log("Pad user client connected");
+    return kIOReturnSuccess;
+}
+
+kern_return_t TNTGoTouchDriverUserClient::Stop_Impl(IOService * provider)
+{
+    Log("Pad user client disconnected");
+    OSSafeReleaseNULL(ivars->driver);
+    return Stop(provider, SUPERDISPATCH);
+}
+
+kern_return_t TNTGoTouchDriverUserClient::CopyClientMemoryForType_Impl(
+    uint64_t type,
+    uint64_t * options,
+    IOMemoryDescriptor ** memory)
+{
+    if (type != 0 || ivars == nullptr || ivars->driver == nullptr) {
+        return kIOReturnUnsupported;
+    }
+    if (ivars->clientMemory == nullptr) {
+        kern_return_t result = ivars->driver->CopyPadReportRing(&ivars->clientMemory);
+        if (result != kIOReturnSuccess || ivars->clientMemory == nullptr) {
+            return result;
+        }
+    }
+    if (options != nullptr) {
+        *options = kIOUserClientMemoryReadOnly;
+    }
+    ivars->clientMemory->retain();
+    *memory = ivars->clientMemory;
+    return kIOReturnSuccess;
+}
 
 bool TNTGoTouchDriver::init()
 {
@@ -44,6 +147,7 @@ bool TNTGoTouchDriver::init()
 
 void TNTGoTouchDriver::free()
 {
+    OSSafeReleaseNULL(ivars->reportRing);
     IOSafeDeleteNULL(ivars, TNTGoTouchDriver_IVars, 1);
     super::free();
 }
@@ -71,6 +175,34 @@ kern_return_t TNTGoTouchDriver::Start_Impl(IOService *provider)
             Log("RegisterService for composite input failed: 0x%08x", result);
             Stop(provider);
             return result;
+        }
+        // The app cannot open this interface while this driver holds it, so the
+        // filtered pointer reports must reach it through the shared ring below.
+        result = IOBufferMemoryDescriptor::Create(
+            kIOMemoryDirectionInOut, kPadRingSizeBytes, 0, &ivars->reportRing);
+        if (result != kIOReturnSuccess) {
+            Log("Pad report ring allocation failed: 0x%08x", result);
+        } else {
+            IOAddressSegment range = {};
+            result = ivars->reportRing->GetAddressRange(&range);
+            if (result == kIOReturnSuccess && range.length >= kPadRingSizeBytes) {
+                memset(reinterpret_cast<void *>(range.address), 0, kPadRingSizeBytes);
+                auto * header = reinterpret_cast<PadReportRingHeader *>(range.address);
+                header->magic = kPadRingMagic;
+                header->entryCapacity = kPadRingEntries;
+                header->entrySize = kPadRingEntrySize;
+                header->head = 0;
+                header->tail = 0;
+                ivars->reportRingHeader = header;
+                ivars->reportRingEntries =
+                    reinterpret_cast<PadReportEntry *>(range.address + kPadRingHeaderSize);
+                ivars->reportRingCapacity = kPadRingEntries;
+                Log("Pad report ring ready: %u entries", kPadRingEntries);
+            } else {
+                Log("Pad report ring address range failed: 0x%08x", result);
+                OSSafeReleaseNULL(ivars->reportRing);
+                result = kIOReturnError;
+            }
         }
         Log("Composite input pointer reports will be handled by the main app");
         return kIOReturnSuccess;
@@ -158,6 +290,13 @@ kern_return_t TNTGoTouchDriver::Stop_Impl(IOService *provider)
     // working. Pair the session with an explicit all-fingers-up frame before the
     // driver goes away. Contacts are released at their last known position so the
     // interrupted drag is not completed against a bogus origin.
+    if (ivars != nullptr && ivars->reportRing != nullptr) {
+        OSSafeReleaseNULL(ivars->reportRing);
+        ivars->reportRingHeader = nullptr;
+        ivars->reportRingEntries = nullptr;
+        ivars->reportRingCapacity = 0;
+    }
+
     if (ivars != nullptr && ivars->forwardedContactActive && ivars->lastForwardedCount > 0) {
         IOHIDDigitizerTouchData release[10];
         memcpy(release, ivars->lastForwardedTouch, sizeof(release));
@@ -239,6 +378,25 @@ void TNTGoTouchDriver::handleReport(
         if (count < 4 || count % 120 == 0) {
             Log("Filter composite pointer report=%u length=%u", reportID, reportLength);
         }
+        // The app cannot open this interface while this driver holds it, so the
+        // filtered raw reports are its touchpad input: forward them verbatim.
+        if (ivars->reportRingHeader != nullptr && report != nullptr && reportLength <= kPadReportMaxPayload) {
+            auto * header = ivars->reportRingHeader;
+            uint32_t head = __atomic_load_n(&header->head, __ATOMIC_RELAXED);
+            uint32_t tail = __atomic_load_n(&header->tail, __ATOMIC_ACQUIRE);
+            if (head - tail >= ivars->reportRingCapacity) {
+                if (count < 16 || count % 120 == 0) {
+                    Log("Pad report ring full, dropped report=%u", reportID);
+                }
+            } else {
+                PadReportEntry * entry = &ivars->reportRingEntries[head % ivars->reportRingCapacity];
+                entry->reportID = reportID;
+                entry->length = reportLength;
+                entry->timestamp = timestamp;
+                memcpy(entry->data, report, reportLength);
+                __atomic_store_n(&header->head, head + 1, __ATOMIC_RELEASE);
+            }
+        }
         return;
     }
 
@@ -288,4 +446,34 @@ void TNTGoTouchDriver::handleReport(
     }
 
     super::handleReport(timestamp, report, reportLength, type, reportID);
+}
+
+kern_return_t TNTGoTouchDriver::CopyPadReportRing(IOMemoryDescriptor ** memory)
+{
+    if (ivars == nullptr || ivars->reportRing == nullptr || memory == nullptr) {
+        return kIOReturnNotReady;
+    }
+    ivars->reportRing->retain();
+    *memory = ivars->reportRing;
+    return kIOReturnSuccess;
+}
+
+kern_return_t TNTGoTouchDriver::NewUserClient_Impl(uint32_t type, IOUserClient ** userClient)
+{
+    if (type != 0) {
+        return kIOReturnUnsupported;
+    }
+    if (ivars == nullptr || ivars->reportRing == nullptr) {
+        return kIOReturnNotReady;
+    }
+    TNTGoTouchDriverUserClient * client = OSTypeAlloc(TNTGoTouchDriverUserClient);
+    if (client == nullptr) {
+        return kIOReturnNoMemory;
+    }
+    if (!client->init()) {
+        client->release();
+        return kIOReturnNoMemory;
+    }
+    *userClient = client;
+    return kIOReturnSuccess;
 }

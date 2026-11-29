@@ -134,5 +134,6 @@ uint64_t tntgo_ring_producer_session_stamp(void);
  * Pulled in here so a single `import TNTGoRingC` gives Swift both halves of the
  * route, matching how Scripts/build-blackhole.sh compiles the producer. */
 #include "TNTGoAudioOutput.h"
+#include "TNTGoPadRing.h"
 
 #endif /* TNTGO_RING_C_H */

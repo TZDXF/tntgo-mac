@@ -317,6 +317,9 @@ final class AppModel: ObservableObject {
     private var trackpadEngine = TrackpadGestureEngine()
     /// Throttle for the multi-finger frame diagnostics below.
     private var lastMultiFingerLogAt: TimeInterval = 0
+    /// 触控 dext 独占复合接口期间的触控板报文通道：dext 把 report 2/10 从系统
+    /// 路径过滤掉并转发到共享环，本 App 通过它的用户客户端取回后走原有管线。
+    private let padChannel = NativePadReportChannel()
     private var keyboardTranslator = TNTGoKeyboardTranslator()
     private var touchDragDecision: Bool?
     private var touchOffset = InputPoint.zero
@@ -510,7 +513,26 @@ final class AppModel: ObservableObject {
         }
         hid.onKeyboardReset = { [weak self] in self?.resetKeyboard() }
         hid.onChange = { [weak self] in self?.refreshDeviceState() }
-        hid.onError = { [weak self] error in self?.lastError = error }
+        hid.onError = { [weak self] error in
+            guard let self else { return }
+            // dext 独占复合接口时 HIDController 的触控板打开必然失败，报文已由
+            // padChannel 供给，这个错误对用户没有意义，不再置顶显示。
+            if !(self.padChannel.isConnected && error.contains("触控板")) {
+                self.lastError = error
+            }
+        }
+        padChannel.onReports = { [weak self] reports in
+            DispatchQueue.main.async {
+                self?.consumeNativePadReports(reports)
+            }
+        }
+        padChannel.onStateChange = { [weak self] connected in
+            DispatchQueue.main.async {
+                guard let self, connected, self.lastError?.contains("触控板") == true else { return }
+                self.lastError = nil
+            }
+        }
+        padChannel.start()
         nativeTouchState = nativeDriver.state
         nativeTouchActive = nativeDriver.isActive
         updateTouchScreenCapture()
@@ -553,6 +575,7 @@ final class AppModel: ObservableObject {
         virtualAudio.shutdown()
         autoKeyboard.stop()
         resetKeyboard()
+        padChannel.stop()
         hid.stop()
         pointerActivityMonitor.stop()
         hoverRepair.stop()
@@ -787,6 +810,17 @@ final class AppModel: ObservableObject {
         guard let virtualTouch else { return }
         self.virtualTouch = nil
         virtual.endTouch(id: virtualTouch.id)
+    }
+
+    /// dext 用户客户端转发来的触控板/相对鼠标原始报文，走与 HIDController 完全
+    /// 相同的处理管线。
+    private func consumeNativePadReports(_ reports: [(UInt32, [UInt8])]) {
+        for (reportID, bytes) in reports {
+            bytes.withUnsafeBufferPointer { buffer in
+                guard let base = buffer.baseAddress else { return }
+                handleReport(kind: .touchpad, reportID: reportID, report: base, length: bytes.count)
+            }
+        }
     }
 
     private func logMultiFingerTickIfDue(_ tick: TrackpadTick) {

@@ -40,6 +40,13 @@ mkdir -p "$DERIVED" "$BUILD/Objects" "$DEXT" "$APP/Contents/MacOS" "$APP/Content
     --deployment-target 22.4 -- \
     -isysroot "$SDK" -x c++ -std=gnu++20 -D__IIG=1
 
+"$IIG" \
+    --def "$ROOT/Driver/TNTGoTouchDriverUserClient.iig" \
+    --header "$DERIVED/TNTGoTouchDriverUserClient.h" \
+    --impl "$DERIVED/TNTGoTouchDriverUserClient.iig.cpp" \
+    --deployment-target 22.4 -- \
+    -isysroot "$SDK" -x c++ -std=gnu++20 -D__IIG=1
+
 COMMON_FLAGS=(
     -target "$ARCH-apple-driverkit22.4"
     -isysroot "$SDK"
@@ -63,11 +70,13 @@ else
 fi
 
 "$CLANG" "${COMMON_FLAGS[@]}" -c "$DERIVED/TNTGoTouchDriver.iig.cpp" -o "$BUILD/Objects/TNTGoTouchDriver.iig.o"
+"$CLANG" "${COMMON_FLAGS[@]}" -c "$DERIVED/TNTGoTouchDriverUserClient.iig.cpp" -o "$BUILD/Objects/TNTGoTouchDriverUserClient.iig.o"
 "$CLANG" "${COMMON_FLAGS[@]}" -c "$ROOT/Driver/TNTGoTouchDriver.cpp" -o "$BUILD/Objects/TNTGoTouchDriver.o"
 "$CLANG" \
     -target "$ARCH-apple-driverkit22.4" -isysroot "$SDK" \
     -Xlinker -dead_strip -rdynamic \
     "$BUILD/Objects/TNTGoTouchDriver.iig.o" "$BUILD/Objects/TNTGoTouchDriver.o" \
+    "$BUILD/Objects/TNTGoTouchDriverUserClient.iig.o" \
     -framework DriverKit -framework HIDDriverKit \
     -o "$DEXT/$DEXT_ID"
 

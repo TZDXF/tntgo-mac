@@ -4,6 +4,24 @@
 `TNTGO_NATIVE_TOUCH=1` 构建时会嵌入主 App。HIDDriverKit 创建的触屏 Event Service
 通过 `displayUUID` 与显示器关联，让 AppKit 收到真正的 `NSTouchType.direct`。
 
+## 触控板报文转发通道
+
+本驱动接管复合接口（键盘 + 触控板 + 相对鼠标）并把触控板 report 2 与相对鼠标
+report 10 从 WindowServer 路径过滤掉——这些报文是主 App 触控板手势管线的唯一
+输入。主 App 无法打开被本驱动独占的接口（`kIOReturnExclusiveAccess`），因此
+驱动提供用户客户端转发通道：
+
+- `TNTGoTouchDriverUserClient`（`IOServiceOpen` type 0）；
+- `IOConnectMapMemory64(type 0)` 映射共享环形缓冲（`PadReportRingHeader` /
+  `PadReportEntry`，见 `TNTGoTouchDriver.cpp`，App 侧镜像在
+  `Sources/TNTGo/NativePadReportChannel.swift`）；
+- 驱动在 `handleReport` 过滤触控板/鼠标报文时以 SPSC 环原样转发（包含报文 ID、
+  长度、时间戳与原始字节），App 以 8 ms 轮询消费并走原有手势管线。
+
+开发用驱动以 `IOUserClientEntitlements = true` 关闭客户端 entitlement 校验
+（正式分发必须替换为真实 entitlement 字典）。App 侧需要
+`com.apple.developer.driverkit.userclient-access`（`Host.entitlements`）。
+
 ## 已确认的基线
 
 在本机 macOS 27.2.1、TNT go USB `31CE:5101` 上：

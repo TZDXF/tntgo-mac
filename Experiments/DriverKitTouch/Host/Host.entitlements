@@ -3,5 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>com.apple.developer.system-extension.install</key><true/>
+    <key>com.apple.developer.driverkit.userclient-access</key>
+    <array>
+        <string>dev.tntgo.mac.touchdriver</string>
+    </array>
 </dict>
 </plist>
