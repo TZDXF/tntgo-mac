@@ -106,6 +106,18 @@ static struct TNTGoRing * MapSharedMemory(int create)
             return NULL;
         }
     }
+    else
+    {
+        struct stat status;
+        /* Same guard as the file backend: a zero-length object (a third party
+         * can shm_open the same name, or the mapper can race the producer's
+         * ftruncate) would SIGBUS on the first header read after mmap. */
+        if (fstat(fd, &status) != 0 || (size_t)status.st_size < RingSize())
+        {
+            close(fd);
+            return NULL;
+        }
+    }
 
     void * memory = mmap(NULL, RingSize(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
@@ -188,7 +200,13 @@ uint32_t tntgo_ring_write_frames(TNTGoRing * ring,
 {
     if (ring == NULL || source == NULL || frames == 0) { return 0; }
 
-    const uint32_t capacity = ring->capacityFrames;
+    /* The mapping lives in world-writable shared memory (the driver host and
+     * the app run as different users, so 0666 cannot be avoided). Treat the
+     * header as untrusted on every call and drive the arithmetic from the
+     * compile-time capacity: a tampered capacityFrames must never turn the
+     * wrap mask into an out-of-bounds index that SIGBUSes the audio host. */
+    if (!RingIsValid(ring)) { return 0; }
+    const uint32_t capacity = TNTGO_RING_CAPACITY_FRAMES;
     uint64_t write = __atomic_load_n(&ring->writeFrame, __ATOMIC_ACQUIRE);
     uint64_t read = __atomic_load_n(&ring->readFrame, __ATOMIC_ACQUIRE);
     uint64_t used = write - read;
@@ -323,13 +341,15 @@ uint32_t tntgo_ring_read_frames_with_backlog(TNTGoRing * ring,
 
     const size_t frameSamples = TNTGO_RING_CHANNELS;
     const size_t frameBytes = frameSamples * sizeof(float);
-    if (ring == NULL)
+    if (ring == NULL || !RingIsValid(ring))
     {
+        /* Invalid header: output silence instead of trusting a mapping any
+         * local user can rewrite (same hardening as the write path). */
         memset(destination, 0, (size_t)frames * frameBytes);
         return 0;
     }
 
-    const uint32_t capacity = ring->capacityFrames;
+    const uint32_t capacity = TNTGO_RING_CAPACITY_FRAMES;
     uint64_t read = __atomic_load_n(&ring->readFrame, __ATOMIC_ACQUIRE);
     uint64_t write = __atomic_load_n(&ring->writeFrame, __ATOMIC_ACQUIRE);
     uint64_t available = write - read;
