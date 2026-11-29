@@ -75,6 +75,10 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     private var lastDoubleClick: (button: PencilPhysicalButton, timestamp: TimeInterval)?
     private var shouldStayConnected = false
     private var hasReportedNoMatch = false
+    // Exponential backoff for auto-reconnect: 2, 4, 8, 16, then a 30 s cap.
+    // Reset the moment a connection succeeds.
+    private var reconnectAttempts = 0
+    private static let maximumReconnectDelay: TimeInterval = 30
 
     var onButtonGesture: ((PencilButtonGestureEvent) -> Void)?
 
@@ -362,6 +366,19 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         }
     }
 
+    /// A chosen device ends the search: stop both radios and the 20 s scan
+    /// timer, so a later `finishScan` cannot overwrite the connection status
+    /// with "已发现 N 个候选设备" after the pen is already connected.
+    private func endSearch() {
+        scanStopTimer?.invalidate()
+        scanStopTimer = nil
+        isScanning = false
+        wantsBLEScan = false
+        central?.stopScan()
+        inquiry?.stop()
+        inquiry = nil
+    }
+
     private func connectBLE(_ peripheral: CBPeripheral) {
         guard let central, central.state == .poweredOn else {
             lastError = "蓝牙当前不可用：\(centralStateText)"
@@ -379,7 +396,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         connectedTransport = .bluetoothLE
         connectedName = displayName(for: peripheral)
         statusText = "正在连接 \(connectedName ?? Self.peripheralName)…"
-        central.stopScan()
+        endSearch()
         central.connect(peripheral, options: nil)
         appendLog("CoreBluetooth 连接请求已发出：\(connectedName ?? Self.peripheralName)")
     }
@@ -393,8 +410,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         connectedTransport = .bluetoothClassic
         connectedName = device.nameOrAddress ?? Self.peripheralName
         statusText = "正在配对/连接 \(connectedName ?? Self.peripheralName)…"
-        inquiry?.stop()
-        inquiry = nil
+        endSearch()
 
         if device.isPaired() {
             appendLog("设备已配对，直接建立经典蓝牙连接")
@@ -718,13 +734,25 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
 extension PencilBluetoothModel: @preconcurrency CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         appendLog(centralStateText)
-        if central.state == .poweredOn, wantsBLEScan {
-            beginBLEScan()
-        } else if central.state == .poweredOn {
-            restoreAndConnectRememberedPeripheral()
+        if central.state == .poweredOn {
+            if wantsBLEScan {
+                beginBLEScan()
+            } else if let target = bleTarget, !isConnected, !isConnecting {
+                // A radio power cycle kills an in-flight or established link
+                // without a usable callback path (didDisconnect kept the
+                // target because the user asked to stay connected); re-drive
+                // the connect here or the pen would never come back.
+                connectBLE(target)
+            } else {
+                restoreAndConnectRememberedPeripheral()
+            }
         } else {
             reconnectTimer?.invalidate()
             reconnectTimer = nil
+            // A pending connect cannot complete while the radio is off and
+            // its callbacks may never arrive; drop the flag so the next
+            // power-on is not blocked by a stale isConnecting.
+            isConnecting = false
         }
     }
 
@@ -749,6 +777,7 @@ extension PencilBluetoothModel: @preconcurrency CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         reconnectTimer?.invalidate()
         reconnectTimer = nil
+        reconnectAttempts = 0
         isConnecting = false
         isConnected = true
         bleTarget = peripheral
@@ -796,8 +825,12 @@ extension PencilBluetoothModel: @preconcurrency CBCentralManagerDelegate {
         guard shouldStayConnected, bleTarget === peripheral,
               let central, central.state == .poweredOn else { return }
         reconnectTimer?.invalidate()
-        statusText = "等待 \(displayName(for: peripheral)) 唤醒后自动重连…"
-        let timer = Timer(timeInterval: 2, repeats: false) { [weak self] _ in
+        // Back off as repeated attempts fail so a pen that has been factory
+        // reset or unpaired does not pin the radio with an endless 2 s loop.
+        let delay = min(2.0 * pow(2.0, Double(reconnectAttempts)), Self.maximumReconnectDelay)
+        reconnectAttempts += 1
+        statusText = "等待 \(displayName(for: peripheral)) 唤醒后自动重连（\(Int(delay)) 秒）…"
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.shouldStayConnected,
                       self.central?.state == .poweredOn else { return }
