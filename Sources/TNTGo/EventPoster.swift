@@ -374,9 +374,6 @@ final class EventPoster {
             postUnicode(text)
         case .key(let code, let modifiers):
             postVirtualKeyCode(code, modifiers: modifiers)
-        case .inputSourceSwitch:
-            // Handled by AppModel through TIS before it reaches the poster.
-            break
         }
     }
 

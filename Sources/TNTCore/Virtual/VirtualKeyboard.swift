@@ -75,6 +75,9 @@ public struct VirtualKeyCode: Equatable, Hashable, Sendable {
     public static let tab = VirtualKeyCode(48)
     public static let space = VirtualKeyCode(49)
     public static let delete = VirtualKeyCode(51)
+    /// `kVK_CapsLock` — the 中/英 key posts it so the system IME's own
+    /// "caps lock switches Latin/Chinese" setting does the switching.
+    public static let capsLockKey = VirtualKeyCode(57)
 
     /// Character → physical key. Shifted characters map to the same key with
     /// `requiresShift = true`, so `⌘?` and `⌘/` both resolve to key code 44.
@@ -169,11 +172,6 @@ public enum VirtualKeyStroke: Equatable, Sendable {
     /// A physical key press with the given modifier flags. This is the normal
     /// path for printable and editing keys, including IME composition.
     case key(VirtualKeyCode, VirtualModifiers)
-    /// The 中/英 key: switch between the Latin layout and the input method.
-    /// The consumer selects the source via TIS directly — synthesizing ⌃Space
-    /// only moves "previous input source", which is unreliable (apps swallow
-    /// the chord, or the previous source equals the current one).
-    case inputSourceSwitch
 }
 
 /// Shift applies to a single character; Caps Lock, modifiers and the mode are
@@ -260,11 +258,12 @@ public struct VirtualKeyboardState: Equatable, Sendable {
             }
             return nil
         case .inputSource:
-            // 中/英 切换走 TIS 直接选源（见 VirtualKeyStroke.inputSourceSwitch），
-            // 与粘滞修饰键相互独立。
+            // 中/英 键发送真实的 Caps Lock 键码：系统输入法开启「使用大写
+            // 锁定键切换中英文」时即完成拉丁/中文切换（最稳的路径），未开启
+            // 时退化为普通 Caps Lock。与粘滞修饰键相互独立。
             isShifted = false
             modifiers = []
-            return .inputSourceSwitch
+            return .key(.capsLockKey, [])
         case .tab:
             var flags = modifiers
             if isShifted { flags.insert(.shift) }

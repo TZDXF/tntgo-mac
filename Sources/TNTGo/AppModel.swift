@@ -427,15 +427,7 @@ final class AppModel: ObservableObject {
             if self.nativeTouchActive { self.nativePointerVisibility.pointerDeviceUsed() }
             self.poster.postVirtualPointer(action)
         }
-        virtual.onKeyStroke = { [weak self] stroke in
-            guard let self else { return }
-            // 中/英 键：直接通过 TIS 切换输入源（⌃Space 合成不可靠）。
-            if stroke == .inputSourceSwitch {
-                InputSourceToggler.toggle()
-                return
-            }
-            self.poster.postVirtualKey(stroke)
-        }
+        virtual.onKeyStroke = { [weak self] stroke in self?.poster.postVirtualKey(stroke) }
         virtual.onKeyboardHideRequest = { [weak self] in self?.virtualKeyboardVisible = false }
         virtual.placementBounds = { [weak self] in
             guard let self else { return .null }

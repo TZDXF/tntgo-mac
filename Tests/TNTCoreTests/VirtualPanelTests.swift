@@ -1565,22 +1565,22 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(state.press(.returnKey), .key(VirtualKeyCode.returnKey, []))
     }
 
-    func testInputSourceButtonAsksForAnInputSourceSwitch() {
+    func testInputSourceButtonPostsTheCapsLockKey() {
         var state = VirtualKeyboardState()
         _ = state.press(.shift)
         _ = state.press(.modifier(.command, .left))
 
-        // The dedicated button is never combined with a sticky modifier, and
-        // it no longer synthesizes ⌃Space: the consumer switches the source
-        // through TIS directly, which is immune to apps swallowing the chord.
-        XCTAssertEqual(state.press(.inputSource), .inputSourceSwitch)
+        // The dedicated button is never combined with a sticky modifier. It
+        // posts the real Caps Lock keycode so the system IME's "caps lock
+        // switches Latin/Chinese" setting does the switching.
+        XCTAssertEqual(state.press(.inputSource), .key(.capsLockKey, []))
         XCTAssertFalse(state.isShifted)
         XCTAssertTrue(state.modifiers.isEmpty)
 
         // It remains a one-touch action in every keyboard layout.
         for mode in VirtualKeyboardMode.allCases {
             state = VirtualKeyboardState(mode: mode, isShifted: false)
-            XCTAssertEqual(state.press(.inputSource), .inputSourceSwitch, "\(mode)")
+            XCTAssertEqual(state.press(.inputSource), .key(.capsLockKey, []), "\(mode)")
         }
     }
 
