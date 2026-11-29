@@ -1,8 +1,179 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import CoreGraphics
 import CoreText
 import Foundation
+
+/// Mirrors the composing candidates of the active input method into the
+/// virtual keyboard's top bar.
+///
+/// Runs a low-rate poll while the keyboard is visible and an input-method
+/// source is active; when the input method has no candidate window on screen
+/// the snapshot is simply empty, which turns the keyboard's top strip back
+/// into a plain drag handle. The callback fires on the main thread. Candidate
+/// index `i` maps to digit key `i + 1` through the number bridge.
+///
+/// The window-to-candidates parsing follows the AX structure the diagnostics
+/// dump observes; until that run confirms the exact shape, `parseCandidates`
+/// keeps a defensive generic extraction.
+final class IMECandidateMonitor {
+    /// Latest candidate words in display order, delivered on the main thread.
+    @MainActor var onCandidates: ([String]) -> Void = { _ in }
+
+    private let work = DispatchQueue(label: "dev.tntgo.mac.ime-candidates", qos: .utility)
+    @MainActor private var timer: Timer?
+    @MainActor private var lastSourceCheckAt: TimeInterval = 0
+    @MainActor private var isIMEActive = false
+    @MainActor private var generation = 0
+    @MainActor private var lastSnapshot: [String] = []
+    /// Resolved input-method process element; only touched from `work`.
+    private var appElementCache: (pid: pid_t, element: AXUIElement, resolvedAt: TimeInterval)?
+
+    /// Poll cadence. Fast enough to feel live while composing, cheap enough
+    /// to leave running whenever the keyboard is visible.
+    static let pollInterval: TimeInterval = 0.2
+
+    @MainActor
+    func start() {
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.tick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    @MainActor
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        generation += 1
+        deliver([])
+    }
+
+    @MainActor
+    private func tick() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastSourceCheckAt >= 1 {
+            lastSourceCheckAt = now
+            isIMEActive = IMECandidateReader.activeSourceIsIME()
+        }
+        guard isIMEActive, AXIsProcessTrusted() else {
+            deliver([])
+            return
+        }
+        generation += 1
+        let token = generation
+        work.async { [weak self] in
+            let snapshot = self?.poll(now: now) ?? []
+            Task { @MainActor [weak self] in
+                guard let self, token == self.generation else { return }
+                self.deliver(snapshot)
+            }
+        }
+    }
+
+    @MainActor
+    private func deliver(_ snapshot: [String]) {
+        guard snapshot != lastSnapshot else { return }
+        lastSnapshot = snapshot
+        onCandidates(snapshot)
+    }
+
+    // MARK: - Poll (utility queue)
+
+    private func poll(now: TimeInterval) -> [String] {
+        guard let element = appElement(now: now) else { return [] }
+        let windows = IMECandidateReader.attribute(
+            kAXWindowsAttribute, of: element
+        ) as? [AXUIElement] ?? []
+        // The candidate window is the largest overlay the input method shows.
+        let candidate = windows
+            .compactMap { window -> (AXUIElement, CGRect)? in
+                guard let frame = IMECandidateReader.frame(of: window),
+                      frame.width > 24, frame.height > 10
+                else { return nil }
+                return (window, frame)
+            }
+            .max { $0.1.width * $0.1.height < $1.1.width * $1.1.height }?
+            .0
+        guard let window = candidate else { return [] }
+        var strings: [String] = []
+        var budget = 60
+        collectStrings(from: window, depth: 0, into: &strings, budget: &budget)
+        return Self.parseCandidates(from: strings)
+    }
+
+    /// The pid is re-resolved every couple of seconds, so an input-source
+    /// switch or an IME restart self-heals without main-thread signalling.
+    private func appElement(now: TimeInterval) -> AXUIElement? {
+        if let cached = appElementCache, now - cached.resolvedAt < 2 {
+            return cached.element
+        }
+        guard let pid = IMECandidateReader.inputMethodProcess() else {
+            appElementCache = nil
+            return nil
+        }
+        let element = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(element, IMECandidateReader.messagingTimeout)
+        appElementCache = (pid, element, now)
+        return element
+    }
+
+    private func collectStrings(
+        from element: AXUIElement,
+        depth: Int,
+        into strings: inout [String],
+        budget: inout Int
+    ) {
+        guard depth <= 4, budget > 0 else { return }
+        budget -= 1
+        for name in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
+            if let text = IMECandidateReader.attribute(name, of: element) as? String,
+               !text.isEmpty, text.count <= 200 {
+                strings.append(text)
+            }
+        }
+        guard let children = IMECandidateReader.attribute(kAXChildrenAttribute, of: element)
+            as? [AXUIElement]
+        else { return }
+        for child in children {
+            collectStrings(from: child, depth: depth + 1, into: &strings, budget: &budget)
+        }
+    }
+
+    /// Turns the raw strings collected from the candidate window into an
+    /// ordered candidate list. Handles both one-string-per-candidate windows
+    /// and the combined "1你好 2你 3好" style, defensive about noise.
+    static func parseCandidates(from strings: [String]) -> [String] {
+        var result: [String] = []
+        for raw in strings {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            // "1你好 2你 3好" — digit-prefixed items inside one string.
+            let items = text.split(separator: " ")
+            let numbered = items.filter { !$0.isEmpty && $0.first?.isNumber == true }
+            if items.count > 1, numbered.count == items.count {
+                for item in items {
+                    let word = item.drop { $0.isNumber }
+                    let value = word.trimmingCharacters(in: .whitespaces)
+                    if !value.isEmpty { result.append(value) }
+                }
+            } else if text.range(of: #"^\d+\s*\S"#, options: .regularExpression) != nil {
+                // Single combined string without spaces: strip the digits.
+                let stripped = text.replacingOccurrences(
+                    of: #"\d+"#, with: "", options: .regularExpression
+                )
+                if !stripped.isEmpty { result.append(stripped) }
+            } else {
+                result.append(text)
+            }
+            if result.count >= 9 { break }
+        }
+        return Array(result.prefix(9))
+    }
+}
 
 /// Reads the candidate words shown by the active input method so the virtual
 /// keyboard can mirror them in its top bar.
@@ -161,7 +332,42 @@ enum IMECandidateReader {
         return element
     }
 
-    private static func attribute(_ name: String, of element: AXUIElement) -> CFTypeRef? {
+    /// The pid of a running input-method process, for `AXUIElementCreateApplication`.
+    static func inputMethodProcess() -> pid_t? {
+        for app in NSWorkspace.shared.runningApplications where isInputMethod(app) {
+            return app.processIdentifier
+        }
+        return nil
+    }
+
+    static func isInputMethod(_ app: NSRunningApplication) -> Bool {
+        if let bundle = app.bundleIdentifier, bundle.hasPrefix("com.apple.inputmethod.") {
+            return bundle != "com.apple.inputmethod.EmojiPalette"
+                && bundle != "com.apple.inputmethod.CharacterPalette"
+        }
+        let name = app.localizedName ?? ""
+        return ["输入法", "拼音", "Pinyin", "Squirrel", "鼠须管", "Fcitx", "微信输入法"]
+            .contains { name.contains($0) }
+    }
+
+    /// Whether the active text input source is an input method (CJK or a
+    /// third-party IME) rather than plain Latin typing. Latin sources never
+    /// compose, so the poll can skip them entirely.
+    static func activeSourceIsIME() -> Bool {
+        guard let tis = TISCopyCurrentKeyboardInputSource()?.takeUnretainedValue() else {
+            return false
+        }
+        guard let raw = TISGetInputSourceProperty(tis, kTISPropertyInputSourceID) else {
+            return false
+        }
+        let id = unsafeBitCast(raw, to: CFString.self) as String
+        let latin = ["com.apple.inputmethod.English", "com.apple.inputmethod.AlphabetICU",
+                     "com.apple.keylayout."]
+        if latin.contains(where: id.hasPrefix) { return false }
+        return id.contains("inputmethod") || id.contains("SCIM") || id.contains("TCIM")
+    }
+
+    static func attribute(_ name: String, of element: AXUIElement) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else {
             return nil
@@ -169,7 +375,7 @@ enum IMECandidateReader {
         return value
     }
 
-    private static func frame(of element: AXUIElement) -> CGRect? {
+    static func frame(of element: AXUIElement) -> CGRect? {
         guard let origin = point(kAXPositionAttribute, of: element),
               let size = size(kAXSizeAttribute, of: element)
         else { return nil }

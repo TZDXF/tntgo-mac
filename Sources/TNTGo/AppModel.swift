@@ -230,6 +230,7 @@ final class AppModel: ObservableObject {
             if virtualKeyboardVisible {
                 autoKeyboardHideSuppression = false
             }
+            updateIMECandidateMonitor()
         }
     }
 
@@ -266,6 +267,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var imeCandidateDiagnostics: String?
     @Published private(set) var isRunningIMECandidateDiagnostics = false
 
+    /// 把系统输入法的候选词镜像到键盘顶栏。默认关闭：AX 读取系统候选窗的
+    /// 可读性要先经「候选窗诊断」验证。
+    @Published var imeCandidateBarEnabled: Bool {
+        didSet {
+            defaults.set(imeCandidateBarEnabled, forKey: "imeCandidateBarEnabled")
+            updateIMECandidateMonitor()
+        }
+    }
+
     @Published private(set) var touchConnected = false
     @Published private(set) var touchActive = false
     @Published private(set) var trackpadConnected = false
@@ -296,6 +306,7 @@ final class AppModel: ObservableObject {
     private let touchClassifier = TouchInteractionClassifier()
     private let virtual = VirtualInputController()
     private let autoKeyboard = AutoKeyboardCoordinator()
+    private let imeCandidateMonitor = IMECandidateMonitor()
     /// True while the auto-show path is driving `virtualKeyboardVisible`, so the
     /// manual-override bookkeeping does not mistake it for a user action.
     private var isApplyingAutoKeyboard = false
@@ -367,6 +378,7 @@ final class AppModel: ObservableObject {
         autoKeyboardEnabled = storedAutoKeyboard
         autoKeyboardHideOnFocusLoss = storedAutoHide
         autoKeyboardIgnoresExternalKeyboards = storedIgnoreKeyboards
+        imeCandidateBarEnabled = defaults.bool(forKey: "imeCandidateBarEnabled")
         touchEnabled = defaults.object(forKey: "touchEnabled") as? Bool ?? true
         penEnabled = defaults.object(forKey: "penEnabled") as? Bool ?? true
         pencilBarrelClickAction = Self.pencilAction(forKey: "pencilBarrelClickAction", defaults: defaults)
@@ -433,6 +445,11 @@ final class AppModel: ObservableObject {
         }
         virtual.onKeyStroke = { [weak self] stroke in self?.poster.postVirtualKey(stroke) }
         virtual.onKeyboardHideRequest = { [weak self] in self?.virtualKeyboardVisible = false }
+        imeCandidateMonitor.onCandidates = { [weak self] snapshot in
+            guard let self else { return }
+            self.virtual.candidates = snapshot
+            self.virtual.isIMEComposing = !snapshot.isEmpty
+        }
         virtual.placementBounds = { [weak self] in
             guard let self else { return .null }
             return mapper.targetDisplay?.bounds
@@ -530,6 +547,7 @@ final class AppModel: ObservableObject {
         battery.start()
         if touchEnabled { virtual.restoreVisibility() }
         autoKeyboard.applyStoredSettings(touchEnabled: touchEnabled)
+        updateIMECandidateMonitor()
         if PencilBluetoothModel.hasRememberedPeripheral { pencil.start() }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
@@ -543,6 +561,7 @@ final class AppModel: ObservableObject {
         // silence all audio.
         virtualAudio.shutdown()
         autoKeyboard.stop()
+        imeCandidateMonitor.stop()
         resetKeyboard()
         hid.stop()
         pointerActivityMonitor.stop()
@@ -599,6 +618,16 @@ final class AppModel: ObservableObject {
 
     func clearIMECandidateDiagnostics() {
         imeCandidateDiagnostics = nil
+    }
+
+    /// 候选栏只在「开关打开 + 键盘可见」时轮询；其余时间完全停表，不产生
+    /// 任何辅助功能调用。
+    private func updateIMECandidateMonitor() {
+        if imeCandidateBarEnabled && virtualKeyboardVisible {
+            imeCandidateMonitor.start()
+        } else {
+            imeCandidateMonitor.stop()
+        }
     }
 
     func requestInputMonitoring() {

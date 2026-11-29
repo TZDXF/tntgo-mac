@@ -71,6 +71,12 @@ struct VirtualKeyboardPage: View {
             }
 
             SettingsCard("候选字栏") {
+                SettingsRows.settingsToggle(
+                    "显示候选字栏",
+                    detail: "组词时候选词显示在键盘顶栏，点选即上屏",
+                    isOn: $model.imeCandidateBarEnabled
+                )
+                Divider()
                 HStack(alignment: .center, spacing: 16) {
                     SettingsRows.settingsLabel(
                         "候选窗诊断",
