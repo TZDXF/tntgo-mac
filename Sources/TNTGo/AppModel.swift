@@ -270,6 +270,13 @@ final class AppModel: ObservableObject {
     private var touchSuppressedUntilRelease = false
     private var penInProgress = false
     private var penSampleID: UInt64 = 0
+    // Pen reports arrive at digitizer rate (60–133 Hz). The @Published status
+    // feeds below only drive the settings detail page; writing every report
+    // would re-render the whole window at report rate while the pen hovers.
+    // Status is flushed at ~20 Hz and immediately on transitions; the
+    // `penSamples` subscription (drawing board) still receives every sample.
+    private static let penStatusInterval: TimeInterval = 0.05
+    private var lastPenStatusFlush: TimeInterval = 0
     private var refreshTimer: Timer?
 
     var batteryPercentage: Int? { batteryStatus?.percentage }
@@ -490,15 +497,21 @@ final class AppModel: ObservableObject {
         mapper.refresh()
         virtualAudio.refresh()
         if autoKeyboardEnabled { autoKeyboard.refreshStatus() }
-        displays = mapper.displays
+        // Only publish what actually changed: the 2 s poll runs even when the
+        // machine is idle, and unconditional writes to @Published properties
+        // re-render the settings window on every tick.
+        if displays != mapper.displays { displays = mapper.displays }
         let wasEventPostingGranted = eventPostingGranted
-        inputMonitoringGranted = permissions.inputMonitoringGranted
-        eventPostingGranted = permissions.eventPostingGranted
+        let nextInputMonitoring = permissions.inputMonitoringGranted
+        let nextEventPosting = permissions.eventPostingGranted
+        if nextInputMonitoring != inputMonitoringGranted { inputMonitoringGranted = nextInputMonitoring }
+        if nextEventPosting != eventPostingGranted { eventPostingGranted = nextEventPosting }
         if wasEventPostingGranted != eventPostingGranted { resetKeyboard() }
         hid.keyboardEventPostingGranted = eventPostingGranted && keyboardShortcutsEnabled
         if inputMonitoringGranted { pointerActivityMonitor.start() }
         if eventPostingGranted { hoverRepair.start() }
-        loginItemEnabled = SMAppService.mainApp.status == .enabled
+        let nextLoginItem = SMAppService.mainApp.status == .enabled
+        if nextLoginItem != loginItemEnabled { loginItemEnabled = nextLoginItem }
         nativeDriver.refresh()
         media.refresh()
         virtual.clampToVisibleBounds()
@@ -546,13 +559,21 @@ final class AppModel: ObservableObject {
     private func refreshDeviceState() {
         let wasTouchActive = touchActive
         let wasTrackpadActive = trackpadActive
-        touchConnected = nativeTouchActive || hid.isConnected(.touchScreen)
-        touchActive = nativeTouchActive || hid.isActive(.touchScreen)
-        trackpadConnected = hid.isConnected(.touchpad)
-        trackpadActive = hid.isActive(.touchpad)
-        keyboardShortcutsExclusive = hid.keyboardShortcutsActive
-        keyboardShortcutsActive = keyboardShortcutsExclusive
-            || (trackpadActive && keyboardShortcutsEnabled && eventPostingGranted)
+        let nextTouchConnected = nativeTouchActive || hid.isConnected(.touchScreen)
+        let nextTouchActive = nativeTouchActive || hid.isActive(.touchScreen)
+        let nextTrackpadConnected = hid.isConnected(.touchpad)
+        let nextTrackpadActive = hid.isActive(.touchpad)
+        let nextKeyboardExclusive = hid.keyboardShortcutsActive
+        let nextKeyboardActive = nextKeyboardExclusive
+            || (nextTrackpadActive && keyboardShortcutsEnabled && eventPostingGranted)
+        // Value changes only: this runs on the 2 s poll and each untouched
+        // @Published write would invalidate the whole window.
+        if nextTouchConnected != touchConnected { touchConnected = nextTouchConnected }
+        if nextTouchActive != touchActive { touchActive = nextTouchActive }
+        if nextTrackpadConnected != trackpadConnected { trackpadConnected = nextTrackpadConnected }
+        if nextTrackpadActive != trackpadActive { trackpadActive = nextTrackpadActive }
+        if nextKeyboardExclusive != keyboardShortcutsExclusive { keyboardShortcutsExclusive = nextKeyboardExclusive }
+        if nextKeyboardActive != keyboardShortcutsActive { keyboardShortcutsActive = nextKeyboardActive }
         if wasTouchActive && !touchActive { resetTouch() }
         if wasTrackpadActive && !trackpadActive { resetTrackpad() }
         if touchActive && trackpadActive { lastError = nil }
@@ -902,15 +923,22 @@ final class AppModel: ObservableObject {
         guard penEnabled, let point = mapper.point(x: pen.x, y: pen.y) else { return }
 
         let wasInProgress = penInProgress
-        penInRange = pen.inRange
-        penPressure = pen.pressure
-        penTiltX = pen.tiltX
-        penTiltY = pen.tiltY
+        let now = ProcessInfo.processInfo.systemUptime
+        let penStatusTransition = pen.inRange != penInRange || pen.isContact != penActive
+        let flushPenStatus = penStatusTransition
+            || now - lastPenStatusFlush >= Self.penStatusInterval
+        if flushPenStatus { lastPenStatusFlush = now }
+        if flushPenStatus {
+            penInRange = pen.inRange
+            penPressure = pen.pressure
+            penTiltX = pen.tiltX
+            penTiltY = pen.tiltY
+        }
         let tiltX = pen.normalizedTiltX
         let tiltY = pen.normalizedTiltY
 
         if pen.isContact {
-            penActive = true
+            if flushPenStatus { penActive = true }
             if pen.barrelSwitch || penBarrelClickSent {
                 if penInProgress {
                     penInProgress = false
@@ -942,7 +970,7 @@ final class AppModel: ObservableObject {
                 )
             }
         } else {
-            penActive = false
+            if flushPenStatus { penActive = false }
             if penInProgress {
                 penInProgress = false
                 poster.penEnded(at: point)
@@ -973,8 +1001,10 @@ final class AppModel: ObservableObject {
                 ? (penBarrelClickSent ? .hover : .drawing)
                 : (wasInProgress ? .ended : .hover)
         )
-        penSample = sample
+        // The drawing board subscribes to every sample; the settings page's
+        // @Published mirror follows the throttle.
         penSamples.send(sample)
+        if flushPenStatus { penSample = sample }
     }
 
     private func handlePencilButtonGesture(_ event: PencilButtonGestureEvent) {
