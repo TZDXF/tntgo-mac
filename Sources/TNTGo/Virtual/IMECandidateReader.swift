@@ -232,9 +232,36 @@ enum IMECandidateReader {
         }
         lines.append("")
 
+        // 决定性探测：直接枚举输入法进程的 AX 窗口。SCIM 这类候选窗不进
+        // CGWindowList，但 AX 的窗口属性仍然看得到（组词时）。
+        lines.append("== 输入法 AX 窗口 ==")
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, messagingTimeout)
+        for app in imeApps {
+            guard let element = appElement(for: app.processIdentifier) else {
+                lines.append("PID \(app.processIdentifier)：AXUIElementCreateApplication 失败")
+                continue
+            }
+            let axWindows = attribute(kAXWindowsAttribute, of: element) as? [AXUIElement] ?? []
+            if axWindows.isEmpty {
+                lines.append(
+                    "PID \(app.processIdentifier) \(app.localizedName ?? "?")：AX 窗口 0 个"
+                        + "（此刻没有组词）"
+                )
+                continue
+            }
+            for window in axWindows {
+                let frame = Self.frame(of: window).map { " frame=\($0)" } ?? ""
+                lines.append("PID \(app.processIdentifier) 窗口\(frame)：")
+                var budget = 200
+                walk(element: window, depth: 1, into: &lines, budget: &budget)
+            }
+        }
+        lines.append("")
+
         // 点击诊断按钮会结束组词，所以扫描由倒计时触发、在候选窗仍显示时
-        // 运行。候选窗一定盖在文本框上方：从聚焦元素周边采样「异进程元素」
-        // 就能找到它，不依赖 CGWindowList 是否收录。
+        // 运行。采样前悬浮面板已被暂时藏起（见 AppModel），否则自己的键盘
+        // 会挡住文本框周边。
         lines.append("== 聚焦框周边采样 ==")
         sampleAroundFocusedElement(into: &lines)
         lines.append("")
@@ -247,46 +274,20 @@ enum IMECandidateReader {
         )
         if imeWindows.isEmpty {
             lines.append("窗口列表中没有输入法进程的窗口（很多系统的候选窗不进"
-                + "CGWindowList，以上采样才是关键）。")
+                + "CGWindowList，以上两段才是关键）。")
             lines.append("")
             lines.append(otherFloatingWindowsSummary(windows))
             return lines.joined(separator: "\n")
         }
-        let systemWide = AXUIElementCreateSystemWide()
-        var sampled = false
         for (pid, entries) in imeWindows.sorted(by: { $0.key < $1.key }) {
             let app = NSRunningApplication(processIdentifier: pid)
-            let bundle = app?.bundleIdentifier ?? "(无 bundle)"
-            let name = app?.localizedName ?? entries.first?.ownerName ?? "?"
-            lines.append("PID \(pid) \(name) bundle=\(bundle) 窗口数=\(entries.count)")
-            guard let appElement = appElement(for: pid) else {
-                lines.append("  AXUIElementCreateApplication 失败")
-                continue
+            lines.append(
+                "PID \(pid) \(app?.localizedName ?? entries.first?.ownerName ?? "?") "
+                    + "bundle=\(app?.bundleIdentifier ?? "(无 bundle)") 窗口数=\(entries.count)"
+            )
+            for entry in entries {
+                lines.append("  CG 窗口 layer=\(entry.layer) bounds=\(entry.bounds)")
             }
-            let axWindows = attribute(kAXWindowsAttribute, of: appElement) as? [AXUIElement] ?? []
-            for window in axWindows {
-                guard let frame = Self.frame(of: window) else { continue }
-                let matched = entries.contains { entry in
-                    entry.bounds.insetBy(dx: -2, dy: -2).intersects(frame)
-                }
-                lines.append(
-                    "  窗口 frame=\(frame) \(matched ? "(候选窗)" : "")"
-                )
-                var budget = 200
-                walk(element: window, depth: 1, into: &lines, budget: &budget)
-                if matched, !sampled {
-                    sampleElementAtPoint(
-                        systemWide: systemWide,
-                        in: frame,
-                        into: &lines
-                    )
-                    sampled = true
-                }
-            }
-            lines.append("")
-        }
-        if !sampled {
-            lines.append("（未对候选窗做 element-at-point 采样：没有匹配到 CG 窗口的 AX 窗口）")
         }
         return lines.joined(separator: "\n")
     }
@@ -294,7 +295,8 @@ enum IMECandidateReader {
     /// Samples around the focused text element for elements owned by another
     /// process — while composing, the candidate window is the topmost overlay
     /// near the insertion point, so element-at-point hits it even when
-    /// CGWindowList does not carry it.
+    /// CGWindowList does not carry it. The app's own floating panels are
+    /// hidden by AppModel during the run, otherwise they shadow the field.
     private static func sampleAroundFocusedElement(into lines: inout [String]) {
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, messagingTimeout)
@@ -314,6 +316,7 @@ enum IMECandidateReader {
         AXUIElementSetMessagingTimeout(field, messagingTimeout)
         var focusedPid: pid_t = 0
         AXUIElementGetPid(field, &focusedPid)
+        let ownPid = ProcessInfo.processInfo.processIdentifier
         let role = string(kAXRoleAttribute, of: field) ?? "?"
         lines.append("聚焦元素 PID=\(focusedPid) role=\(role)")
 
@@ -323,16 +326,18 @@ enum IMECandidateReader {
             return
         }
         frame = frame.intersection(CGRect(x: -20_000, y: -20_000, width: 40_000, height: 40_000))
-        let steps = max(2, min(5, Int(frame.width / 120) + 2))
+        let steps = max(3, min(6, Int(frame.width / 100) + 2))
         var points: [CGPoint] = []
         for index in 0..<steps {
             let x = frame.minX + (frame.width - 1) * CGFloat(index) / CGFloat(steps - 1)
-            points.append(CGPoint(x: x, y: frame.minY - 14))
-            points.append(CGPoint(x: x, y: frame.minY + 10))
-            points.append(CGPoint(x: x, y: frame.maxY + 14))
+            points.append(CGPoint(x: x, y: frame.minY - 16))
+            points.append(CGPoint(x: x, y: frame.minY - 5))
+            points.append(CGPoint(x: x, y: frame.minY + 8))
+            points.append(CGPoint(x: x, y: frame.maxY + 8))
+            points.append(CGPoint(x: x, y: frame.maxY + 16))
         }
         var sampledForeign = false
-        for point in points.prefix(18) {
+        for point in points.prefix(30) {
             var hit: AXUIElement?
             let hitResult = AXUIElementCopyElementAtPosition(
                 systemWide, Float(point.x), Float(point.y), &hit
@@ -340,7 +345,7 @@ enum IMECandidateReader {
             guard hitResult == .success, let hit else { continue }
             var pid: pid_t = 0
             AXUIElementGetPid(hit, &pid)
-            guard pid != focusedPid else { continue }
+            guard pid != focusedPid, pid != ownPid else { continue }
             sampledForeign = true
             let hitRole = string(kAXRoleAttribute, of: hit) ?? "?"
             lines.append("异进程元素 @ \(point) PID=\(pid) role=\(hitRole)：")

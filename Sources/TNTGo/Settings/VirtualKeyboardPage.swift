@@ -116,6 +116,7 @@ private struct DiagnosticsReport: Identifiable {
 private struct DiagnosticsSheet: View {
     let text: String
     @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -123,10 +124,16 @@ private struct DiagnosticsSheet: View {
                 Text("输入法候选窗诊断")
                     .font(.headline)
                 Spacer()
-                Button("复制", systemImage: "doc.on.doc") {
+                Button(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
+                    copied = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        copied = false
+                    }
                 }
+                .disabled(copied)
                 Button("关闭") { dismiss() }
             }
             ScrollView {

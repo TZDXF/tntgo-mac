@@ -609,7 +609,8 @@ final class AppModel: ObservableObject {
     }
 
     /// 扫描输入法候选窗的可读性。点击按钮会结束组词，所以倒计时 3 秒后
-    /// 才真正采样；只在内存中保留一份报告。
+    /// 才真正采样；采样期间藏起自己的悬浮面板（否则虚拟键盘正好盖在文本框
+    /// 下沿，会把候选窗挡住），完成后恢复。报告只存在内存。
     func runIMECandidateDiagnostics() {
         guard !isRunningIMECandidateDiagnostics else { return }
         isRunningIMECandidateDiagnostics = true
@@ -621,9 +622,16 @@ final class AppModel: ObservableObject {
             }
             guard let self else { return }
             self.imeCandidateDiagnosticsCountdown = nil
-            IMECandidateReader.diagnostics { report in
+            // 藏起悬浮面板。两者都是非激活面板，隐藏不影响聚焦与组词。
+            let keyboardWasVisible = self.virtual.keyboardVisible
+            let trackpadWasVisible = self.virtual.trackpadVisible
+            self.virtual.hideAll()
+            IMECandidateReader.diagnostics { [weak self] report in
+                guard let self else { return }
                 self.imeCandidateDiagnostics = report
                 self.isRunningIMECandidateDiagnostics = false
+                if trackpadWasVisible { self.virtual.setTrackpadVisible(true) }
+                if keyboardWasVisible { self.virtual.setKeyboardVisible(true) }
             }
         }
     }
