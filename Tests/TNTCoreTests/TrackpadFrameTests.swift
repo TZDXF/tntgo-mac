@@ -843,7 +843,7 @@ final class TrackpadGestureMappingTests: XCTestCase {
         }
     }
 
-    /// Every one of the 22 rules is asserted, not a sample: the whole point of
+    /// Every one of the 21 rules is asserted, not a sample: the whole point of
     /// `currentBehavior` is that it reproduces the hardcoded mixer exactly, so a
     /// change to any single rule has to break this test.
     func testCurrentBehaviorPresetMatchesShippedHardcodedMapping() {

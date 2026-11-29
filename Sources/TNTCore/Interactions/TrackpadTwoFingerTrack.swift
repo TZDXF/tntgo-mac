@@ -98,6 +98,14 @@ public struct TrackpadTwoFingerTrack: Sendable {
 
     /// One axis must carry this many times the other's travel to lock.
     public let axisLockRatio: Double
+    /// Once locked, the other axis must beat this **lower** ratio to break the
+    /// lock.
+    ///
+    /// Without hysteresis a stroke that sits right on `axisLockRatio` flips the
+    /// axis every frame: `dx = 6, dy = 1…2` alternates between "6 > 4·1" (lock)
+    /// and "6 < 4·2" (unlock), and the reviewer measured four drop-outs of the
+    /// cross axis in ten frames — a visible diagonal jitter on hardware.
+    public let axisReleaseRatio: Double
     /// Angle the pending rotation has to reach before an event is emitted.
     ///
     /// Apple's trackpads dead-zone rotation at roughly 2–3°; without this a
@@ -105,6 +113,9 @@ public struct TrackpadTwoFingerTrack: Sendable {
     public let rotationDeadZone: Double
 
     private var lastClosedTick: TrackpadTick?
+    /// Arrival time of the last tick handed to `consume`, used for the angular
+    /// rate sanity bound.
+    private var lastTimestamp: TimeInterval?
     private var pair: Pair?
     private var pendingRotation: Double = 0
     private var previousCentroid: InputPoint?
@@ -121,25 +132,60 @@ public struct TrackpadTwoFingerTrack: Sendable {
     /// window forgets the old direction, and a reversal cancels the sums so the
     /// axis goes back to "ambiguous" instead of latching.
     public let axisWindowFrames: Int
-    /// Largest rotation a single frame may contribute.
+    /// Largest rotation a **split** frame may contribute.
     ///
     /// `continuationDepth` caps the carried chain at one, so a stalled `scanTime`
     /// split into three or more pieces makes the third piece look like a new
     /// contact; the reviewer measured 0.291 rad (~17°) of fake rotation across
-    /// such a contact. A frame-to-frame step that large is not a rotation, it is
-    /// a discontinuity, so it rebases instead of being reported.
+    /// such a contact. A split frame's jump that large is not a rotation, it is
+    /// a discontinuity, so it rebases instead of being reported. Normal frames
+    /// are exempt, otherwise a fast rotation would go silent.
     public let maximumRotationPerTick: Double
+    /// Angular-rate sanity bound in radians per second, applied to every frame.
+    ///
+    /// Conditional magnitude clamping alone cannot catch a bogus timestamp, and
+    /// the rate is the honest physical quantity anyway.
+    public let maximumRotationPerSecond: Double
 
     public init(
         axisLockRatio: Double = 4,
+        axisReleaseRatio: Double = TrackpadTwoFingerTrack.defaultAxisReleaseRatio,
         rotationDeadZone: Double = TrackpadTwoFingerTrack.defaultRotationDeadZone,
         axisWindowFrames: Int = TrackpadTwoFingerTrack.defaultAxisWindowFrames,
-        maximumRotationPerTick: Double = TrackpadTwoFingerTrack.defaultMaximumRotationPerTick
+        maximumRotationPerTick: Double = TrackpadTwoFingerTrack.defaultMaximumRotationPerTick,
+        maximumRotationPerSecond: Double = TrackpadTwoFingerTrack.defaultMaximumRotationPerSecond
     ) {
         self.axisLockRatio = axisLockRatio
+        // A release ratio above the lock ratio would make the lock unloseable,
+        // so it is clamped below it rather than trusted.
+        self.axisReleaseRatio = min(axisReleaseRatio, axisLockRatio)
         self.rotationDeadZone = rotationDeadZone
         self.axisWindowFrames = max(1, axisWindowFrames)
         self.maximumRotationPerTick = maximumRotationPerTick
+        self.maximumRotationPerSecond = maximumRotationPerSecond
+    }
+
+    /// Whether one frame-to-frame rotation step may reach the accumulator.
+    ///
+    /// - A **split** frame is bounded by magnitude: its baseline is older than
+    ///   one frame period, so its step can span several frames' worth of turn
+    ///   and a big one is a split artefact (`SPLIT7`: 0.291 rad of fake rotation).
+    /// - **Every** frame is bounded by angular rate, which is the physical
+    ///   quantity and the only bound that can catch a bogus timestamp.
+    ///
+    /// A normal frame is deliberately **not** bounded by magnitude: a fast real
+    /// rotation reports 3.5–10° per frame, and clamping that to 2.9° made the
+    /// whole gesture go silent on hardware.
+    static func isPlausibleStep(
+        _ step: Double,
+        isSplitFrame: Bool,
+        elapsed: TimeInterval,
+        maximumPerTick: Double,
+        maximumPerSecond: Double
+    ) -> Bool {
+        if isSplitFrame, abs(step) > maximumPerTick { return false }
+        if elapsed > 0, abs(step) / elapsed > maximumPerSecond { return false }
+        return true
     }
 
     /// 2°, the lowest value Apple's trackpad behaviour is observed to use.
@@ -150,9 +196,22 @@ public struct TrackpadTwoFingerTrack: Sendable {
     /// direction inside one contact.
     public static let defaultAxisWindowFrames = 6
 
-    /// ≈2.9° per frame. Anything beyond that is a frame splitting artefact, not
-    /// a physical rotation at the pad's report rate.
+    /// ≈3: lock needs 4× dominance, release needs only 3×, so the band between
+    /// them is the hysteresis that stops frame-to-frame axis flicker.
+    public static let defaultAxisReleaseRatio: Double = 3
+
+    /// ≈2.9° per frame. Applied **only** to split frames (`continuationDepth > 0`
+    /// or a `Limits` continuation): their baseline can be several frame periods
+    /// old, so a big jump there is a frame-splitting artefact. A normal frame is
+    /// never clamped by magnitude — a fast real rotation reports far more than
+    /// 3°/frame and must still reach the target app.
     public static let defaultMaximumRotationPerTick: Double = 2.9 * .pi / 180
+
+    /// ≈3400°/s, a sanity bound rather than a physical limit: a deliberate fast
+    /// rotation is around 200–500°/s, so anything an order of magnitude beyond
+    /// that is a timestamp or framing artefact. This is what makes `timestamp`
+    /// a real parameter instead of a dead one.
+    public static let defaultMaximumRotationPerSecond: Double = 60
 
     /// The report-level gate: exactly two distinct contacts were down in this
     /// frame. Three or more fingers are a different gesture entirely.
@@ -161,12 +220,17 @@ public struct TrackpadTwoFingerTrack: Sendable {
     }
 
     public mutating func reset() {
-        let settings = (axisLockRatio, rotationDeadZone, axisWindowFrames, maximumRotationPerTick)
+        let settings = (
+            axisLockRatio, axisReleaseRatio, rotationDeadZone, axisWindowFrames,
+            maximumRotationPerTick, maximumRotationPerSecond
+        )
         self = Self(
             axisLockRatio: settings.0,
-            rotationDeadZone: settings.1,
-            axisWindowFrames: settings.2,
-            maximumRotationPerTick: settings.3
+            axisReleaseRatio: settings.1,
+            rotationDeadZone: settings.2,
+            axisWindowFrames: settings.3,
+            maximumRotationPerTick: settings.4,
+            maximumRotationPerSecond: settings.5
         )
     }
 
@@ -178,7 +242,6 @@ public struct TrackpadTwoFingerTrack: Sendable {
         options: TrackpadTwoFingerOptions,
         timestamp: TimeInterval
     ) -> [TrackpadTwoFingerSignal] {
-        _ = timestamp
         // Recorded before the gates: the tail of a `Limits`-split frame is only
         // detectable by comparing it to its truncated predecessor, and the
         // predecessor itself was rejected here.
@@ -186,11 +249,15 @@ public struct TrackpadTwoFingerTrack: Sendable {
         lastClosedTick = tick
 
         guard tick.isComplete, Self.isTwoFingerFrame(tick),
-              let tickAngle = tick.firstTwoContactAngle else {
+              let tickAngle = tick.peakPairAngle, let ids = tick.peakPairIDs.map({ Set([$0.0, $0.1]) }) else {
             return []
         }
 
-        let ids = tick.activeContactIDs
+        // A tick the builder had to split, or the half that follows one: its
+        // angle baseline can be older than one frame period, so a single frame
+        // may legitimately jump. Those are the only frames that get clamped.
+        let isSplitFrame = tick.continuationDepth > 0 || tick.isContinuationOf(previousClosed)
+        defer { lastTimestamp = timestamp }
         var signals: [TrackpadTwoFingerSignal] = []
 
         if tick.isContinuationOf(previousClosed), pair?.ids == ids {
@@ -221,7 +288,13 @@ public struct TrackpadTwoFingerTrack: Sendable {
             let step: Double? = continuesSamePair
                 ? pair.map { Self.normalized(tickAngle - $0.angle) }
                 : nil
-            if let step, abs(step) <= maximumRotationPerTick {
+            if let step, Self.isPlausibleStep(
+                step,
+                isSplitFrame: isSplitFrame,
+                elapsed: lastTimestamp.map { timestamp - $0 } ?? 0,
+                maximumPerTick: maximumRotationPerTick,
+                maximumPerSecond: maximumRotationPerSecond
+            ) {
                 pendingRotation += step
                 // Accumulate until the dead zone is cleared: one-count jitter
                 // (~0.005 rad) must never reach a target app.
@@ -231,8 +304,9 @@ public struct TrackpadTwoFingerTrack: Sendable {
                     pendingRotation = 0
                 }
             } else {
-                // A step larger than `maximumRotationPerTick` is a frame split,
-                // not a rotation: drop it and rebase on this frame's angle.
+                // A split frame's baseline is older than one frame period and a
+                // too-fast step is a discontinuity, not a rotation: drop it and
+                // rebase on this frame's angle.
                 pendingRotation = 0
             }
         } else {
@@ -278,6 +352,7 @@ public struct TrackpadTwoFingerTrack: Sendable {
         pendingRotation = 0
         recentDeltas.removeAll()
         previousCentroid = nil
+        lastTimestamp = nil
         return signals
     }
 
@@ -297,6 +372,19 @@ public struct TrackpadTwoFingerTrack: Sendable {
             vertical += abs(delta.y)
         }
         guard horizontal > 0 || vertical > 0 else { return nil }
+
+        // Hysteresis: an existing lock survives at the lower release ratio, so a
+        // stroke hovering around `axisLockRatio` cannot flicker. Only once the
+        // current axis has lost that looser test does a full-ratio lock apply.
+        switch axis {
+        case .horizontal where horizontal >= vertical * axisReleaseRatio:
+            return .horizontal
+        case .vertical where vertical >= horizontal * axisReleaseRatio:
+            return .vertical
+        default:
+            break
+        }
+
         if horizontal > vertical * axisLockRatio { return .horizontal }
         if vertical > horizontal * axisLockRatio { return .vertical }
         return nil

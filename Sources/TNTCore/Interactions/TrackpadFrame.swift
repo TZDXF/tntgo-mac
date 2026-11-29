@@ -190,15 +190,63 @@ public struct TrackpadTick: Equatable, Sendable {
         return (points[0], points[1])
     }
 
-    /// Distance between the two contacts still down. Two-finger pinch and
-    /// rotate both need it, and both want an untorn contact pair, which is why
-    /// it is evaluated per tick rather than per report.
+    /// Distance between the two contacts still down **after resolution**. Two-finger
+    /// pinch and rotate need `peakPairDistance` instead: a frame closed with an
+    /// empty-slot report resolves to one contact and loses the pair entirely.
     public var firstTwoContactDistance: Double? {
         // Withheld while the tick is still open: a frame whose remaining
         // fingers have not been reported yet can momentarily look like a valid
         // two-contact pair, and a recognizer must never see that.
         guard isClosed, let pair = canonicalPairPoints else { return nil }
         return (pair.1 - pair.0).length
+    }
+
+    /// Last sample **still touching** for each contact id that was ever down,
+    /// ordered by id.
+    ///
+    /// This is the report-level pair, and it is deliberately *not* the resolved
+    /// set: the device closes a frame with an "empty slot" report
+    /// (`id = 0 & tip = 0`) that overwrites a real finger, so `resolve()` answers
+    /// "one finger" for a frame that really held two. Both ids are still in
+    /// `peakContactIDs`, and each finger's own last `tip == 1` sample is still in
+    /// `samples`, so the pair can be rebuilt without trusting the resolution.
+    /// A gesture recognizer that gates on the report-level count but then takes
+    /// its geometry from the resolved set therefore rejects exactly the frames it
+    /// was meant to accept — that is the "intermittent two-finger feature" bug.
+    private var peakPairPoints: (InputPoint, InputPoint)? {
+        let ids = peakContactIDs
+        guard ids.count == 2 else { return nil }
+        var lastTouching: [UInt8: InputPoint] = [:]
+        // "Later sample wins", but only among the reports that still touched.
+        for sample in samples where sample.tipSwitch { lastTouching[sample.contactID] = sample.point }
+        let ordered = ids.sorted()
+        guard let first = lastTouching[ordered[0]], let second = lastTouching[ordered[1]] else { return nil }
+        return (first, second)
+    }
+
+    /// The two contact ids behind `peakPairPoints`, in id order.
+    public var peakPairIDs: (UInt8, UInt8)? {
+        let ids = peakContactIDs.sorted()
+        guard ids.count == 2, peakPairPoints != nil else { return nil }
+        return (ids[0], ids[1])
+    }
+
+    /// Distance between the two report-level contacts, measured at each
+    /// contact's own last touching sample. Withheld while the tick is still
+    /// open, exactly like `firstTwoContactDistance`.
+    public var peakPairDistance: Double? {
+        guard isClosed, let pair = peakPairPoints else { return nil }
+        return (pair.1 - pair.0).length
+    }
+
+    /// Angle of the report-level two-contact vector, in radians, stable under
+    /// report order (ids, not arrival order).
+    public var peakPairAngle: Double? {
+        guard isClosed, let pair = peakPairPoints else { return nil }
+        let dx = pair.1.x - pair.0.x
+        let dy = pair.1.y - pair.0.y
+        guard dx != 0 || dy != 0 else { return nil }
+        return atan2(dy, dx)
     }
 
     /// Angle of the vector from the lower-id contact to the higher-id contact,

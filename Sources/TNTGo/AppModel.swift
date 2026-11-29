@@ -555,7 +555,11 @@ final class AppModel: ObservableObject {
             rotationEnabled: trackpadRotationEnabled,
             axisLockEnabled: trackpadAxisLockEnabled
         )
-        trackpadEngine.updateTwoFingerOptions(options)
+        // Turning the switches off mid-rotation returns the `ended` phase so the
+        // target app is told the rotation stopped instead of staying stuck.
+        for action in trackpadEngine.updateTwoFingerOptions(options) {
+            poster.post(action)
+        }
         poster.rotationEnabled = trackpadRotationEnabled
     }
 
@@ -672,7 +676,7 @@ final class AppModel: ObservableObject {
     }
 
     private func resetTrackpad() {
-        trackpadEngine.reset()
+        for action in trackpadEngine.reset() { poster.post(action) }
         poster.releaseAll()
     }
 

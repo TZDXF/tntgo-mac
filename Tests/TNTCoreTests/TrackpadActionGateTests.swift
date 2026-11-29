@@ -56,3 +56,54 @@ final class TrackpadActionGateTests: XCTestCase {
         XCTAssertFalse(defaults.postsRotation)
     }
 }
+
+// MARK: - The layer that used to live in `EventPoster`
+
+extension TrackpadActionGateTests {
+    /// Regression this pins: `EventPoster` used to drop `.rotate` when
+    /// `radians == 0`, so a target app saw `began` but never `ended` and stayed
+    /// in "rotating" state. The filter is now a *value-independent* decision in
+    /// `TrackpadActionGate`, and this test is what turns red if anybody puts a
+    /// value check back anywhere along the posting path.
+    func testPostableRotationNeverDependsOnTheValue() {
+        let on = TrackpadActionGate(gesturesEnabled: true, rotationEnabled: true)
+        for radians in [0.0, 0.001, -0.001, 3.0] {
+            for phase in [GesturePhase.began, .changed, .ended] {
+                let action = TrackpadAction.rotate(radians, phase)
+                XCTAssertEqual(on.rotationPosts(for: action), [action],
+                               "value \\(radians) / phase \\(phase) must be postable")
+            }
+        }
+    }
+
+    func testRotationPostsIsEmptyWhileTheSwitchesAreOff() {
+        let off = TrackpadActionGate(gesturesEnabled: true, rotationEnabled: false)
+        XCTAssertEqual(off.rotationPosts(for: .rotate(0, .ended)), [],
+                       "switched off means nothing is posted, not even the end phase")
+        let gesturesOff = TrackpadActionGate(gesturesEnabled: false, rotationEnabled: true)
+        XCTAssertEqual(gesturesOff.rotationPosts(for: .rotate(0.5, .changed)), [])
+    }
+
+    func testRotationPostsIgnoresNonRotationActions() {
+        let on = TrackpadActionGate(gesturesEnabled: true, rotationEnabled: true)
+        XCTAssertEqual(on.rotationPosts(for: .leftClick), [])
+        XCTAssertEqual(on.rotationPosts(for: .scrollAxisLock(.vertical)), [])
+        XCTAssertEqual(on.rotationPosts(for: .system(.missionControl)), [])
+    }
+
+    /// End-to-end over an action stream: whatever the geometry emits, the number
+    /// and order of postable rotate actions is exactly the number of `.rotate`
+    /// actions the recognizer produced. A value filter anywhere would break it.
+    func testEveryEmittedRotatePhaseSurvivesTheGate() {
+        let gate = TrackpadActionGate(gesturesEnabled: true, rotationEnabled: true)
+        let stream: [TrackpadAction] = [
+            .rotate(0, .began),
+            .rotate(0.05, .changed),
+            .rotate(0, .changed),
+            .rotate(-0.05, .changed),
+            .rotate(0, .ended),
+        ]
+        let posted = stream.compactMap { gate.rotationPosts(for: $0) }.flatMap { $0 }
+        XCTAssertEqual(posted, stream, "every phase, including the zero-valued ones")
+    }
+}

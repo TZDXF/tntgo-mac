@@ -259,12 +259,14 @@ final class EventPoster {
         case .magnify(let value, let phase):
             if gesturesEnabled { postMagnify(value: value, phase: phase, location: cursorLocation()) }
         case .rotate(let radians, let phase):
-            // Rotation ships off: field 115 round-trips as 0.0 here, so it is
-            // most likely inert on real hardware. The ended phase is posted even
-            // though its value is 0 — a target app that never sees `ended` stays
-            // in "rotating" state.
-            if actionGate.allows(.rotate(radians, phase)) {
-                postRotate(radians: radians, phase: phase, location: cursorLocation())
+            // What gets posted is decided by `TrackpadActionGate`, which is
+            // covered by tests. Never filter on the value here: the ended phase
+            // carries 0 and dropping it leaves a target app in "rotating" state.
+            // Field 115 round-trips as 0.0 on this macOS anyway, so rotation is
+            // most likely inert on real hardware — which is why it ships off.
+            for post in actionGate.rotationPosts(for: .rotate(radians, phase)) {
+                guard case .rotate(let value, let postPhase) = post else { continue }
+                postRotate(radians: value, phase: postPhase, location: cursorLocation())
             }
         case .scrollAxisLock:
             // The axis is already enforced in the recognizer; nothing to post.

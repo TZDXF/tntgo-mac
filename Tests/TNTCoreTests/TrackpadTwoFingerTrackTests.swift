@@ -60,6 +60,23 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         )
     }
 
+    /// A two-contact pair centred on (900, 500), rotated by `angle` at radius
+    /// `radius`. The pad reports integer counts, so a small angle needs a long
+    /// lever arm to be representable at all (at radius 200 a 3° turn is less
+    /// than one count of `y`).
+    private func pair(
+        angle: Double,
+        radius: Double = 300,
+        centre: (UInt16, UInt16) = (900, 500)
+    ) -> [(UInt8, UInt16, UInt16)] {
+        let dx = cos(angle) * radius
+        let dy = sin(angle) * radius
+        return [
+            (0, UInt16(Double(centre.0) - dx), UInt16(Double(centre.1) - dy)),
+            (1, UInt16(Double(centre.0) + dx), UInt16(Double(centre.1) + dy)),
+        ]
+    }
+
     private let options = TrackpadTwoFingerOptions(rotationEnabled: true, axisLockEnabled: true)
     /// A tiny dead zone so the geometry assertions below can see 0.1 rad steps.
     private let fine = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001)
@@ -100,24 +117,48 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         XCTAssertNil(track.pairing, "no session may start from a three-finger frame")
     }
 
-    /// The gate uses the **report-level** count. An empty-slot report that lands
-    /// after a real finger 0 hides it from `contactCount`, and gating on that
-    /// would drop a genuine two-finger frame, making the feature intermittent.
-    func testGateUsesPeakCountSoAnEmptySlotCannotDropARealTwoFingerFrame() {
+    /// Reviewer's P1-甲: gating on the report-level count is not enough — the
+    /// geometry used to come from the **resolved** set, which the empty-slot
+    /// report empties, so the frame passed the gate and was then dropped anyway.
+    /// This asserts the frame really produces geometry and drives the recognizer.
+    func testEmptySlotFrameStillYieldsGeometryAndIsRecognised() {
         var builder = TrackpadFrameBuilder()
-        var track = TrackpadTwoFingerTrack()
-        _ = builder.append(report(id: 0, x: 100, y: 200, scan: 3), timestamp: 0)
-        _ = builder.append(report(id: 1, x: 400, y: 200, scan: 3), timestamp: 0.001)
-        // Empty slot overwrites finger 0 as the frame closes.
-        _ = builder.append(report(id: 0, x: 0, y: 0, tip: false, confidence: false, scan: 3), timestamp: 0.002)
-        let closed = builder.append(report(id: 0, x: 100, y: 200, scan: 4), timestamp: 0.003).completedTick!
+        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001)
+        let options = TrackpadTwoFingerOptions(rotationEnabled: true)
+        let step = 4 * Double.pi / 180
 
-        XCTAssertEqual(closed.contactCount, 1, "the resolved set lost finger 0")
-        XCTAssertEqual(closed.peakContactCount, 2, "but two fingers really were down")
-        XCTAssertNil(closed.firstTwoContactDistance, "geometry is unavailable for the resolved set")
-        // The frame is still rejected (no usable pair), but it must be rejected
-        // because of geometry, not because the gate saw "one finger".
-        XCTAssertTrue(TrackpadTwoFingerTrack.isTwoFingerFrame(closed))
+        // Frame 1 (scan 20) is clean: a two-finger pair at angle 0.
+        for (id, x, y) in pair(angle: 0) {
+            _ = builder.append(report(id: id, x: x, y: y, scan: 20), timestamp: 0)
+        }
+        // Frame 2 (scan 21) rotates the pair, then closes with an empty-slot
+        // report that overwrites finger 0.
+        for (id, x, y) in pair(angle: step) {
+            _ = builder.append(report(id: id, x: x, y: y, scan: 21), timestamp: 0.016)
+        }
+        _ = builder.append(report(id: 0, x: 0, y: 0, tip: false, confidence: false, scan: 21), timestamp: 0.018)
+        // Frame 3 (scan 22) closes frame 2.
+        let first = builder.append(report(id: 0, x: pair(angle: step)[0].1, y: pair(angle: step)[0].2, scan: 22), timestamp: 0.032).completedTick!
+        let second = builder.append(report(id: 0, x: pair(angle: step)[0].1, y: pair(angle: step)[0].2, scan: 23), timestamp: 0.048).completedTick!
+
+        XCTAssertEqual(first.contactCount, 1, "the resolved set lost finger 0")
+        XCTAssertEqual(first.peakContactCount, 2, "but two fingers really were down")
+        XCTAssertNil(first.firstTwoContactAngle, "the resolved set has no pair at all")
+
+        // The report-level geometry is there, and it is what the recognizer uses.
+        XCTAssertNotNil(first.peakPairAngle, "the report-level pair must still carry geometry")
+        XCTAssertEqual(first.peakPairIDs?.0, 0)
+        XCTAssertEqual(first.peakPairIDs?.1, 1)
+        XCTAssertEqual(first.peakPairDistance ?? -1, 600, accuracy: 1)
+
+        let beganSignals = track.consume(tick: first, options: options, timestamp: 0.032)
+        XCTAssertEqual(beganSignals, [.rotateBegan], "the empty-slot frame still starts the session")
+        XCTAssertEqual(track.pairing, [0, 1], "and its pair is the real two fingers")
+
+        // The next frame repeats the same geometry: the track is alive and keeps
+        // consuming frames that the resolved set cannot describe.
+        XCTAssertEqual(track.consume(tick: second, options: options, timestamp: 0.048), [])
+        XCTAssertEqual(track.pairing, [0, 1])
     }
 
     func testTwoContactGateNeedsExactlyTwoReportLevelContacts() {
@@ -336,6 +377,65 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         XCTAssertEqual(first?.isContinuationOf(nil), false, "no previous tick means not a continuation")
     }
 
+
+    /// P1-乙: turning both switches off mid-rotation used to reset the track
+    /// silently, so the action stream stopped after `began` and a target app
+    /// stayed in "rotating" state forever.
+    func testTurningBothSwitchesOffMidRotationStillEndsTheSession() {
+        var engine = TrackpadGestureEngine()
+        engine.updateTwoFingerOptions(TrackpadTwoFingerOptions(rotationEnabled: true))
+        let step = 8 * Double.pi / 180
+
+        var actions: [TrackpadAction] = []
+        for index in 0..<3 {
+            for (id, x, y) in pair(angle: Double(index) * step) {
+                _ = engine.process(
+                    report: report(id: id, x: x, y: y, scan: UInt16(index * 2)),
+                    timestamp: Double(index) * 0.016
+                )
+            }
+            for (id, x, y) in pair(angle: Double(index) * step) {
+                actions += engine.process(
+                    report: report(id: id, x: x, y: y, scan: UInt16(index * 2 + 1)),
+                    timestamp: Double(index) * 0.016 + 0.001
+                )
+            }
+        }
+        let phasesBefore = actions.compactMap { action -> GesturePhase? in
+            if case .rotate(_, let phase) = action { return phase }
+            return nil
+        }
+        XCTAssertTrue(phasesBefore.contains(.began), "\(actions)")
+
+        // Both switches off, mid-session.
+        let ended = engine.updateTwoFingerOptions(.disabled)
+        let phases = ended.compactMap { action -> GesturePhase? in
+            if case .rotate(_, let phase) = action { return phase }
+            return nil
+        }
+        XCTAssertEqual(phases, [.ended],
+                       "switching off mid-rotation must end the session exactly once: \(ended)")
+        let gate = TrackpadActionGate(gesturesEnabled: true, rotationEnabled: true)
+        let postable: [[TrackpadAction]] = ended.compactMap { gate.rotationPosts(for: $0) }
+        XCTAssertEqual(postable.flatMap { $0 }.count, 1,
+                       "and the ended action must actually reach the poster: \(ended)")
+    }
+
+    /// The full reset path has to close the session for the same reason.
+    func testResetMidRotationStillEndsTheSession() {
+        var engine = TrackpadGestureEngine()
+        engine.updateTwoFingerOptions(TrackpadTwoFingerOptions(rotationEnabled: true))
+        for (id, x, y) in pair(angle: 0) {
+            _ = engine.process(report: report(id: id, x: x, y: y, scan: 1), timestamp: 0)
+        }
+        for (id, x, y) in pair(angle: 0) {
+            _ = engine.process(report: report(id: id, x: x, y: y, scan: 2), timestamp: 0.016)
+        }
+        let ended = engine.reset()
+        XCTAssertEqual(ended, [.rotate(0, .ended)], "\(ended)")
+        XCTAssertEqual(engine.twoFingerTrackingOptions, TrackpadTwoFingerOptions(rotationEnabled: true))
+    }
+
     // MARK: - Axis lock
 
     func testAxisLockEmitsOnlyWhenDecisive() {
@@ -420,6 +520,58 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         XCTAssertTrue(phases.contains(.changed), "no changed phase: \(actions)")
         XCTAssertTrue(phases.contains(.ended), "the ended phase must never be dropped: \(actions)")
         XCTAssertEqual(phases.filter { $0 == .ended }.count, 1, "exactly one session end: \(actions)")
+    }
+
+    /// With every option off the recognizer still consumes frames, so enabling a
+    /// switch at runtime does not start from a stale pair and report a jump that
+    /// never happened. (The old engine had an explicit early-return guard whose
+    /// body was the same call, i.e. dead code; the behavior it claimed to
+    /// protect is pinned here instead.)
+    func testDisabledFramesStillWarmThePairSoRuntimeEnableDoesNotJump() {
+        var engine = TrackpadGestureEngine()
+        let step = 8 * Double.pi / 180
+        var actions: [TrackpadAction] = []
+        for index in 0..<3 {
+            for (id, x, y) in pair(angle: Double(index) * step) {
+                actions += engine.process(
+                    report: report(id: id, x: x, y: y, scan: UInt16(index * 2)),
+                    timestamp: Double(index) * 0.016
+                )
+            }
+            for (id, x, y) in pair(angle: Double(index) * step) {
+                actions += engine.process(
+                    report: report(id: id, x: x, y: y, scan: UInt16(index * 2 + 1)),
+                    timestamp: Double(index) * 0.016 + 0.001
+                )
+            }
+        }
+        XCTAssertFalse(actions.contains { if case .rotate = $0 { return true }; return false },
+                       "nothing may be emitted while the switches are off: \(actions)")
+
+        engine.updateTwoFingerOptions(TrackpadTwoFingerOptions(rotationEnabled: true))
+        defer { engine.updateTwoFingerOptions(.disabled) }
+        var after: [TrackpadAction] = []
+        for index in 3..<5 {
+            for (id, x, y) in pair(angle: Double(index) * step) {
+                after += engine.process(
+                    report: report(id: id, x: x, y: y, scan: UInt16(index * 2)),
+                    timestamp: Double(index) * 0.016
+                )
+            }
+            for (id, x, y) in pair(angle: Double(index) * step) {
+                after += engine.process(
+                    report: report(id: id, x: x, y: y, scan: UInt16(index * 2 + 1)),
+                    timestamp: Double(index) * 0.016 + 0.001
+                )
+            }
+        }
+        let phases = after.compactMap { action -> GesturePhase? in
+            if case .rotate(_, let phase) = action { return phase }
+            return nil
+        }
+        XCTAssertTrue(phases.contains(.began), "\(after)")
+        XCTAssertFalse(phases.contains(.changed),
+                       "the pair baseline was warm, so no rotation may be invented: \(after)")
     }
 
     func testEngineResetKeepsTwoFingerOptions() {
@@ -602,18 +754,89 @@ extension TrackpadTwoFingerTrackTests {
         XCTAssertEqual(track.accumulatedRotation, 0)
     }
 
-    func testPerFrameRotationClampIsInjectable() {
+    /// The per-frame magnitude clamp is **conditional**: only a split frame is
+    /// bounded by magnitude, because only its baseline can be older than one
+    /// frame period. A normal frame with the same injected clamp must go through.
+    func testPerFrameRotationClampAppliesOnlyToSplitFrames() {
         XCTAssertEqual(TrackpadTwoFingerTrack.defaultMaximumRotationPerTick, 2.9 * Double.pi / 180, accuracy: 1e-12)
-        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001, maximumRotationPerTick: 0.001)
         let options = TrackpadTwoFingerOptions(rotationEnabled: true)
-        _ = track.consume(tick: tick(scan: 1, [(0, 100, 200), (1, 400, 200)]), options: options, timestamp: 0)
-        // A 0.1 rad step is far above the injected clamp: it must be dropped.
-        let signals = track.consume(
-            tick: tick(scan: 2, [(0, 100, 200), (1, UInt16(300 + Int(cos(0.1) * 200)), UInt16(200 + Int(sin(0.1) * 200)))]),
+        let step = 8 * Double.pi / 180
+
+        // A normal frame: an injected 0.001 rad clamp must not silence it.
+        var track = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001, maximumRotationPerTick: 0.001)
+        _ = track.consume(tick: tick(scan: 1, pair(angle: 0)), options: options, timestamp: 0)
+        let normal = track.consume(tick: tick(scan: 2, pair(angle: step)), options: options, timestamp: 0.016)
+        XCTAssertTrue(normal.contains { if case .rotateChanged = $0 { return true }; return false },
+                      "a normal frame is never clamped by magnitude: \(normal)")
+
+        // The same step on a split frame is dropped and rebased.
+        var split = TrackpadTwoFingerTrack(rotationDeadZone: 0.0001, maximumRotationPerTick: 0.001)
+        _ = split.consume(
+            tick: makeTick(scan: 10, index: 1, partial: false, from: 0, to: 0.001, contacts: pair(angle: 0)),
             options: options,
-            timestamp: 0.01
+            timestamp: 0.001
         )
-        XCTAssertEqual(signals.filter { if case .rotateChanged = $0 { return true }; return false }, [],
-                       "a step above the clamp is a discontinuity, not a rotation: \(signals)")
+        let splitTick = makeTick(scan: 10, index: 2, partial: false, from: 0.002, to: 0.003,
+                                 contacts: pair(angle: step), depth: 1)
+        XCTAssertEqual(split.consume(tick: splitTick, options: options, timestamp: 0.003), [],
+                       "a split frame's oversized jump is a discontinuity")
+    }
+
+    func testFastRealRotationIsNotSilencedByTheConditionalClamp() {
+        let options = TrackpadTwoFingerOptions(rotationEnabled: true)
+        for degreesPerFrame in [3.0, 3.5, 5.0, 8.0] {
+            var track = TrackpadTwoFingerTrack()
+            var reported = 0.0
+            let steps = 12
+            let step = degreesPerFrame * Double.pi / 180
+            for index in 0..<steps {
+                let signals = track.consume(
+                    tick: tick(scan: UInt16(100 + index), pair(angle: Double(index) * step)),
+                    options: options,
+                    timestamp: Double(index) * 0.0166
+                )
+                for signal in signals {
+                    if case .rotateChanged(let delta) = signal { reported += abs(delta) }
+                }
+            }
+            let expected = Double(steps - 1) * step
+            XCTAssertGreaterThan(reported, expected * 0.85,
+                                 "\(degreesPerFrame)°/frame must not be silenced: reported \(reported) of \(expected)")
+            XCTAssertEqual(track.accumulatedRotation, reported, accuracy: 1e-9)
+        }
+    }
+
+    /// P1-丁: a stroke hovering right at `axisLockRatio` used to flip the axis
+    /// every frame, which flashed the cross axis on and off (measured 4 drop-outs
+    /// in 10 frames). With hysteresis the lock has to survive.
+    func testAxisLockDoesNotFlickerAtTheRatioBoundary() {
+        var track = TrackpadTwoFingerTrack(axisWindowFrames: 2)
+        let options = TrackpadTwoFingerOptions(axisLockEnabled: true)
+        _ = track.consume(tick: tick(scan: 1, [(0, 100, 200), (1, 400, 200)]), options: options, timestamp: 0)
+
+        var flips = 0
+        var previous = track.axis
+        var x: UInt16 = 100
+        var y: UInt16 = 200
+        for index in 0..<10 {
+            // dx = 6 every frame, dy alternating 1/2/1/2 … sits exactly on the 4× boundary.
+            x = UInt16(Int(x) + 6)
+            y = UInt16(Int(y) + (index.isMultiple(of: 2) ? 1 : 2))
+            _ = track.consume(
+                tick: tick(scan: UInt16(2 + index), [(0, x, y), (1, UInt16(Int(x) + 300), y)]),
+                options: options,
+                timestamp: Double(index + 1) * 0.01
+            )
+            if track.axis != previous { flips += 1 }
+            previous = track.axis
+        }
+        XCTAssertEqual(track.axis, .horizontal, "a 6:1…2 stroke is decisively horizontal")
+        XCTAssertLessThanOrEqual(flips, 1, "the axis must not flip frame to frame, saw \(flips)")
+    }
+
+    func testAxisReleaseRatioIsClampedBelowTheLockRatio() {
+        XCTAssertEqual(TrackpadTwoFingerTrack.defaultAxisReleaseRatio, 3)
+        XCTAssertEqual(TrackpadTwoFingerTrack(axisLockRatio: 2, axisReleaseRatio: 5).axisReleaseRatio, 2,
+                       "a release ratio above the lock ratio would make the lock unloseable")
     }
 }

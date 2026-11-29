@@ -20,6 +20,20 @@ public struct TrackpadActionGate: Equatable, Sendable {
     /// Whether the rotate phases reach the event poster.
     public var postsRotation: Bool { gesturesEnabled && rotationEnabled }
 
+    /// The rotation actions to hand to the event poster, out of one incoming
+    /// action.
+    ///
+    /// This exists because `EventPoster` lives in the executable target with no
+    /// test target of its own: the layer that used to drop `radians == 0` sat
+    /// there, so restoring that filter kept all tests green while leaving a
+    /// target app stuck in "rotating" state. The decision now lives here, and
+    /// the poster may only post what this returns — a value-based filter
+    /// reappearing anywhere in this path turns `TrackpadActionGateTests` red.
+    public func rotationPosts(for action: TrackpadAction) -> [TrackpadAction] {
+        guard case .rotate = action else { return [] }
+        return postsRotation ? [action] : []
+    }
+
     /// A `.rotate` action may be posted only when both switches allow it. The
     /// ended phase carries a value of 0 and must **not** be filtered out by
     /// value, or a target app stays in "rotating" state forever.

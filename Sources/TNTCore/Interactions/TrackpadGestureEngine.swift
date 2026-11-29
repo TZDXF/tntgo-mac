@@ -125,11 +125,20 @@ public struct TrackpadGestureEngine: Sendable {
 
     /// Enables the two-finger geometry features. Called from settings; the
     /// defaults keep everything off.
-    public mutating func updateTwoFingerOptions(_ options: TrackpadTwoFingerOptions) {
+    ///
+    /// Turning both switches off mid-contact has to **end** a running rotation
+    /// session, not just forget it: `twoFinger.reset()` clears
+    /// `rotationActive` without emitting anything, which left the target app in
+    /// "rotating" state forever because it had seen `began` but never `ended`.
+    /// The actions are returned so the caller posts them.
+    @discardableResult
+    public mutating func updateTwoFingerOptions(_ options: TrackpadTwoFingerOptions) -> [TrackpadAction] {
         twoFingerOptions = options
-        if !options.rotationEnabled, !options.axisLockEnabled {
-            twoFinger.reset()
-        }
+        guard !options.rotationEnabled, !options.axisLockEnabled else { return [] }
+        var actions = twoFingerEndActions()
+        twoFinger.reset()
+        actions.append(contentsOf: endContinuousGestures())
+        return actions
     }
 
     public mutating func updateThresholds(_ thresholds: TrackpadThresholds) {
@@ -142,10 +151,16 @@ public struct TrackpadGestureEngine: Sendable {
         self.mapping = mapping
     }
 
-    public mutating func reset() {
+    /// Full reset. Also closes a running rotation session first, for the same
+    /// reason as `updateTwoFingerOptions`: a reset that silently drops the
+    /// `ended` phase leaves the app stuck in "rotating" state.
+    @discardableResult
+    public mutating func reset() -> [TrackpadAction] {
         let options = twoFingerOptions
+        let actions = twoFingerEndActions()
         self = Self(thresholds: thresholds, mapping: mapping)
         twoFingerOptions = options
+        return actions
     }
 
     public mutating func process(report: TouchpadReport, timestamp: TimeInterval) -> [TrackpadAction] {
@@ -175,12 +190,12 @@ public struct TrackpadGestureEngine: Sendable {
     /// Turns a closed tick into the S2 signals. Returns nothing while every
     /// option is off, which is what keeps the default behavior identical.
     private mutating func twoFingerActions(for tick: TrackpadTick, timestamp: TimeInterval) -> [TrackpadAction] {
-        guard twoFingerOptions.rotationEnabled || twoFingerOptions.axisLockEnabled else {
-            // Still keep the dedupe/pairing state warm so enabling at runtime
-            // does not start from a stale pair.
-            _ = twoFinger.consume(tick: tick, options: .disabled, timestamp: timestamp)
-            return []
-        }
+        // No early return when every option is off: `twoFingerOptions` *is*
+        // `TrackpadTwoFingerOptions.disabled` at that point, so `consume` already
+        // yields nothing while still keeping the dedupe/pairing baselines warm
+        // (enabling at runtime must not start from a stale pair). The old guard
+        // was a no-op with an identical call inside, so it is gone rather than
+        // pretended to be covered.
         let signals = twoFinger.consume(tick: tick, options: twoFingerOptions, timestamp: timestamp)
         return signals.map(Self.trackpadAction(for:))
     }
