@@ -219,6 +219,36 @@ final class InteractionTests: XCTestCase {
         XCTAssertTrue(actions.contains(.system(.showDesktop)))
     }
 
+    func testTrackpadSystemSwipeDoesNotTurnIntoScrollWhenOneFingerLifts() {
+        var engine = TrackpadGestureEngine()
+        let initial = [
+            (0, InputPoint(x: 100, y: 300)),
+            (1, InputPoint(x: 300, y: 300)),
+            (2, InputPoint(x: 200, y: 300)),
+        ]
+        for (id, point) in initial {
+            _ = engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y)), timestamp: Double(id) * 0.005)
+        }
+        var actions: [TrackpadAction] = []
+        for (id, point) in initial {
+            actions += engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y - 220)), timestamp: 0.05 + Double(id) * 0.005)
+        }
+        XCTAssertTrue(actions.contains(.system(.missionControl)))
+
+        // Mission Control fired; lift one finger and keep moving the remaining
+        // two. The remainder of the same contact group must stay a system
+        // gesture, never become a scroll or pinch.
+        let remaining = [(0, InputPoint(x: a.x, y: 80)), (1, InputPoint(x: b.x, y: 80))]
+        for (id, point) in remaining {
+            actions += engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y + 30)), timestamp: 0.06 + Double(id) * 0.005)
+        }
+        for (id, point) in remaining {
+            actions += engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y + 60)), timestamp: 0.07 + Double(id) * 0.005)
+        }
+        XCTAssertFalse(actions.contains { if case .scroll = $0 { return true }; return false })
+        XCTAssertFalse(actions.contains { if case .magnify = $0 { return true }; return false })
+    }
+
     private func makePad(
         id: UInt8,
         x: UInt16,

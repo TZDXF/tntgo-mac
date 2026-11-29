@@ -107,7 +107,7 @@ public struct VirtualKeyCode: Equatable, Hashable, Sendable {
         "$": VirtualKeyCode(21, requiresShift: true),
         "%": VirtualKeyCode(23, requiresShift: true),
         "^": VirtualKeyCode(22, requiresShift: true),
-        "&": VirtualKeyCode(28, requiresShift: true),
+        "&": VirtualKeyCode(26, requiresShift: true),
         "*": VirtualKeyCode(28, requiresShift: true),
         "(": VirtualKeyCode(25, requiresShift: true),
         ")": VirtualKeyCode(29, requiresShift: true),

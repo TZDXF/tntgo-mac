@@ -170,6 +170,11 @@ public struct TrackpadGestureEngine: Sendable {
                 cancelTapDrag(actions: &actions)
                 tapDragCandidate = false
             }
+            // Once a system swipe fires, lifting fingers must not turn the
+            // remainder of that same contact group into a scroll (mirrors the
+            // TouchGestureEngine rule). Adding fingers back to 3+ still
+            // re-arms a fresh swipe.
+            let systemSwipeCompleted = swipeSent
             groupCentroid = center
             groupTravel = 0
             lastCentroid = center
@@ -180,7 +185,8 @@ public struct TrackpadGestureEngine: Sendable {
                 swipeSent = false
                 multiMode = .system
             } else if multiMode == .system {
-                multiMode = .undecided
+                multiMode = systemSwipeCompleted ? .system : .undecided
+                swipeSent = systemSwipeCompleted
             }
         }
 

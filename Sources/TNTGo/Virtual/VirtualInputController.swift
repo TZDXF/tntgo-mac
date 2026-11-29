@@ -240,10 +240,8 @@ final class VirtualInputController {
                 continue
             }
             var frame = window.frame
-            if frame.maxX > bounds.maxX || frame.minX < bounds.minX || frame.minY < bounds.minY || frame.minY > bounds.maxY {
-                frame.origin.x = min(max(frame.minX, bounds.minX + 16), max(bounds.minX + 16, bounds.maxX - frame.width - 16))
-                frame.origin.y = min(max(frame.minY, bounds.minY + 16), max(bounds.minY + 16, bounds.maxY - 48))
-                window.setFrame(frame)
+            if let clamped = VirtualPanelResize.clampedToVisible(frame: frame, visibleBounds: bounds) {
+                window.setFrame(clamped)
             }
         }
     }

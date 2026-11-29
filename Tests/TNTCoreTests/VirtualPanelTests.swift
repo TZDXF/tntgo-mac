@@ -353,6 +353,59 @@ final class VirtualPanelTests: XCTestCase {
         )
     }
 
+    /// Recovery for a frame saved on a display that has since shrunk or moved.
+    /// The regression that started this: on a secondary display whose bounds
+    /// minX is far from zero, a panel pushed below the screen could never be
+    /// pulled back, and a panel whose bottom edge merely hung off the display
+    /// was never corrected at all.
+    func testStrayPanelIsPulledFullyBackIntoTheDisplay() {
+        let display = CGRect(x: 1440, y: 0, width: 1080, height: 720)
+        let size = CGSize(width: 520, height: 260)
+
+        // Entirely below the display (y beyond maxY).
+        let below = VirtualPanelResize.clampedToVisible(
+            frame: CGRect(origin: CGPoint(x: 1500, y: 1456), size: size),
+            visibleBounds: display
+        )
+        XCTAssertNotNil(below)
+        XCTAssertTrue(display.insetBy(dx: -16, dy: -16).contains(below!), "\(below!) still off-screen")
+        XCTAssertEqual(below!.maxY, display.maxY)
+        XCTAssertEqual(below!.minY, display.maxY - size.height)
+
+        // Only the bottom edge hangs off; the top is still inside.
+        let bottomOut = VirtualPanelResize.clampedToVisible(
+            frame: CGRect(origin: CGPoint(x: 1500, y: 480), size: size),
+            visibleBounds: display
+        )
+        XCTAssertEqual(bottomOut?.maxY, display.maxY, "the bottom row must stay reachable")
+        XCTAssertTrue(display.contains(bottomOut!), "\(bottomOut!) is not fully on-screen")
+
+        // A panel that fits is left untouched (no per-refresh setFrame churn).
+        let inside = CGRect(origin: CGPoint(x: 1500, y: 300), size: size)
+        XCTAssertNil(VirtualPanelResize.clampedToVisible(frame: inside, visibleBounds: display))
+    }
+
+    func testStrayPanelClampsToEdgesOnLeftAndOversizedCases() {
+        let display = CGRect(x: 1440, y: 0, width: 1080, height: 720)
+        let size = CGSize(width: 520, height: 260)
+
+        // Slid past the left edge of the secondary display.
+        let left = VirtualPanelResize.clampedToVisible(
+            frame: CGRect(origin: CGPoint(x: 1300, y: 300), size: size),
+            visibleBounds: display
+        )
+        XCTAssertEqual(left?.minX, display.minX + 16)
+
+        // Taller than the display: pinned to the inset origin so the top (the
+        // drag handle) stays visible; full containment is impossible.
+        let oversized = VirtualPanelResize.clampedToVisible(
+            frame: CGRect(origin: CGPoint(x: 1500, y: -400), size: CGSize(width: 520, height: 900)),
+            visibleBounds: display
+        )
+        XCTAssertEqual(oversized?.minY, 16)
+        XCTAssertEqual(oversized?.minX, 1500, "x already fits and must not move")
+    }
+
     func testKeyboardResizeIsProportionalFromBottom() {
         let frame = CGRect(origin: .zero, size: VirtualKeyboardLayout.defaultSize)
         let resized = VirtualPanelResize.proportionalFromBottom(
@@ -960,6 +1013,32 @@ final class VirtualPanelTests: XCTestCase {
                 shifted.label(for: key),
                 String(character),
                 "\(key) must read \(character) with ⇧"
+            )
+        }
+    }
+
+    func testShiftedCharacterStrokesMatchThePhysicalUsKey() {
+        // Labels only prove what is drawn; the stroke is what reaches apps.
+        // Lock every shifted symbol to the same physical key as its unshifted
+        // base (US ANSI), so a wrong key code like `&` → 8 can never pass.
+        let pairs: [(base: Character, shifted: Character, keyCode: CGKeyCode)] = [
+            ("`", "~", 50), ("1", "!", 18), ("2", "@", 19), ("3", "#", 20),
+            ("4", "$", 21), ("5", "%", 23), ("6", "^", 22), ("7", "&", 26),
+            ("8", "*", 28), ("9", "(", 25), ("0", ")", 29), ("-", "_", 27),
+            ("=", "+", 24), ("[", "{", 33), ("]", "}", 30), ("\\", "|", 42),
+            (";", ":", 41), ("'", "\"", 39), (",", "<", 43), (".", ">", 47),
+            ("/", "?", 44),
+        ]
+        for pair in pairs {
+            XCTAssertEqual(
+                VirtualKeyCode.forCharacter(pair.base),
+                VirtualKeyCode(pair.keyCode),
+                "\(pair.base) must be key \(pair.keyCode) without ⇧"
+            )
+            XCTAssertEqual(
+                VirtualKeyCode.forCharacter(pair.shifted),
+                VirtualKeyCode(pair.keyCode, requiresShift: true),
+                "\(pair.shifted) must be ⇧+key \(pair.keyCode)"
             )
         }
     }
