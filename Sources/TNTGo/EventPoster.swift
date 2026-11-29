@@ -374,6 +374,9 @@ final class EventPoster {
             postUnicode(text)
         case .key(let code, let modifiers):
             postVirtualKeyCode(code, modifiers: modifiers)
+        case .inputSourceSwitch:
+            // Handled by AppModel through TIS before it reaches the poster.
+            break
         }
     }
 
@@ -879,12 +882,18 @@ final class EventPoster {
         }
     }
 
-    /// 启动台没有键盘快捷键，直接打开 Launchpad.app。
+    /// 启动台没有键盘快捷键，直接打开对应的应用。macOS 26 起 Launchpad 被
+    /// 「App 库」（Apps.app，`com.apple.apps.launcher`）取代，旧系统仍保留
+    /// Launchpad，两者按可用性依次尝试。注意：App 库没有"再次捏合关闭"的
+    /// 行为，Esc 或点按空白处关闭。
     private func openLaunchpad() {
-        guard let url = NSWorkspace.shared.urlForApplication(
-            withBundleIdentifier: "com.apple.launchpad.launcher"
-        ) else { return }
-        NSWorkspace.shared.open(url)
+        let identifiers = ["com.apple.launchpad.launcher", "com.apple.apps.launcher"]
+        for identifier in identifiers {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) {
+                NSWorkspace.shared.open(url)
+                return
+            }
+        }
     }
 
     private static func keyboardFlags(from modifiers: UInt8) -> CGEventFlags {

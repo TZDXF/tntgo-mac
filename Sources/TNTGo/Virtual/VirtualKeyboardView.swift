@@ -6,8 +6,6 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
     var onHide: () -> Void = {}
     var onDrag: (CGSize) -> Void = { _ in }
     var onDragEnd: () -> Void = {}
-    /// Mouse path for candidate chips; touch taps are handled by the controller.
-    var onSelectCandidate: (Int) -> Void = { _ in }
 
     var mode: VirtualKeyboardMode = .letters {
         didSet { if mode != oldValue { needsDisplay = true } }
@@ -33,11 +31,6 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
     /// Display-only: `mode` still follows the state machine.
     var displayModeOverride: VirtualKeyboardMode? {
         didSet { if displayModeOverride != oldValue { needsDisplay = true } }
-    }
-    /// Input-method candidates mirrored into the top bar; non-empty turns the
-    /// drag strip into the candidate bar.
-    var candidates: [String] = [] {
-        didSet { if candidates != oldValue { needsDisplay = true } }
     }
     /// The long-press variant popup, drawn above everything.
     var activePopup: VirtualKeyPopup? {
@@ -83,32 +76,7 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
 
     private func drawTopStrip(in layout: VirtualKeyboardLayout) {
         drawHideButton(in: layout.hideButtonRect)
-        guard !candidates.isEmpty else {
-            VirtualPanelDrawing.drawHandle(layout.handleIndicatorRect)
-            return
-        }
-        for chip in layout.candidateChips(for: candidates) {
-            NSColor.virtualButtonFill.setFill()
-            NSBezierPath(
-                roundedRect: chip.frame,
-                xRadius: 7, yRadius: 7
-            ).fill()
-            let textRect = chip.frame.insetBy(dx: 6, dy: 3)
-            VirtualPanelDrawing.drawLabel(
-                candidates[chip.index],
-                in: textRect,
-                size: max(10, min(textRect.height * 0.55, textRect.width / 6)),
-                weight: .medium
-            )
-            // The digit that would commit this candidate through the IME.
-            let badge = CGRect(
-                x: chip.frame.maxX - 13,
-                y: chip.frame.minY + 2,
-                width: 11,
-                height: 11
-            )
-            VirtualPanelDrawing.drawLabel("\(chip.index + 1)", in: badge, size: 8)
-        }
+        VirtualPanelDrawing.drawHandle(layout.handleIndicatorRect)
     }
 
     private func drawKeys(in layout: VirtualKeyboardLayout) {
@@ -183,10 +151,6 @@ final class VirtualKeyboardView: VirtualPanelTouchBlockingView {
         if layout.hideButtonRect.contains(point) {
             mouseInteraction = .hiding
             isHideButtonPressed = true
-        } else if let chip = layout.candidateChip(at: point, candidates: candidates) {
-            // A chip shadows the drag strip while composing; a mouse click on
-            // it selects the candidate instead of moving the keyboard.
-            onSelectCandidate(chip)
         } else if layout.dragHandleRect.contains(point) {
             mouseInteraction = .dragging(lastScreenLocation: NSEvent.mouseLocation)
             NSCursor.closedHand.set()

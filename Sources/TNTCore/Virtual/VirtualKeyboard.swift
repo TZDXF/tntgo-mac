@@ -169,6 +169,11 @@ public enum VirtualKeyStroke: Equatable, Sendable {
     /// A physical key press with the given modifier flags. This is the normal
     /// path for printable and editing keys, including IME composition.
     case key(VirtualKeyCode, VirtualModifiers)
+    /// The 中/英 key: switch between the Latin layout and the input method.
+    /// The consumer selects the source via TIS directly — synthesizing ⌃Space
+    /// only moves "previous input source", which is unreliable (apps swallow
+    /// the chord, or the previous source equals the current one).
+    case inputSourceSwitch
 }
 
 /// Shift applies to a single character; Caps Lock, modifiers and the mode are
@@ -255,11 +260,11 @@ public struct VirtualKeyboardState: Equatable, Sendable {
             }
             return nil
         case .inputSource:
-            // macOS “Select the previous input source”. Keep this independent
-            // of any sticky virtual modifier so the button always means switch.
+            // 中/英 切换走 TIS 直接选源（见 VirtualKeyStroke.inputSourceSwitch），
+            // 与粘滞修饰键相互独立。
             isShifted = false
             modifiers = []
-            return .key(.space, .control)
+            return .inputSourceSwitch
         case .tab:
             var flags = modifiers
             if isShifted { flags.insert(.shift) }
@@ -419,9 +424,9 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
     public static let defaultSize = CGSize(width: 520, height: 240)
     public static let minimumHeight: CGFloat = 180
     /// The top strip: candidate chips while composing, drag handle otherwise.
-    public static let candidateBarHeight: CGFloat = 34
+    public static let topStripHeight: CGFloat = 34
     /// Drag/resize math names the strip `handleHeight`.
-    public static var handleHeight: CGFloat { candidateBarHeight }
+    public static var handleHeight: CGFloat { topStripHeight }
     public static let resizeGrip: CGFloat = 8
     public static let padding: CGFloat = 6
     /// The letter row is the widest: 10 equal keys.
@@ -460,7 +465,7 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
             x: bounds.minX,
             y: bounds.minY,
             width: bounds.width,
-            height: min(Self.candidateBarHeight, bounds.height * 0.2)
+            height: min(Self.topStripHeight, bounds.height * 0.2)
         )
     }
 
@@ -502,35 +507,6 @@ public struct VirtualKeyboardLayout: Equatable, Sendable {
 
     public var bottomGripRect: CGRect {
         CGRect(x: bounds.minX, y: bounds.maxY - Self.resizeGrip, width: bounds.width, height: Self.resizeGrip)
-    }
-
-    /// Candidate chips across the top bar while an input method is composing.
-    /// Chip `index` maps to digit key `index + 1` through the number bridge.
-    public func candidateChips(for candidates: [String]) -> [(index: Int, frame: CGRect)] {
-        let bar = handleRect
-        let count = min(candidates.count, 9)
-        guard count > 0, bar.width > 0, bar.height > 8 else { return [] }
-        let left = bar.minX + Self.padding
-        let right = hideButtonRect.minX - Self.padding
-        let available = right - left
-        guard available > 0 else { return [] }
-        let spacing: CGFloat = 4
-        let width = (available - spacing * CGFloat(count - 1)) / CGFloat(count)
-        return (0..<count).map { index in
-            let frame = CGRect(
-                x: left + CGFloat(index) * (width + spacing),
-                y: bar.minY + 4,
-                width: width,
-                height: bar.height - 8
-            )
-            return (index, frame)
-        }
-    }
-
-    public func candidateChip(at point: CGPoint, candidates: [String]) -> Int? {
-        guard !candidates.isEmpty else { return nil }
-        return candidateChips(for: candidates)
-            .first { $0.frame.contains(point) }?.index
     }
 
     public var keys: [(key: VirtualKey, frame: CGRect)] {
@@ -915,22 +891,5 @@ public struct VirtualKeyPopup: Equatable, Sendable {
     public func hit(at point: CGPoint) -> Hit {
         guard let chip = chips.first(where: { $0.frame.contains(point) }) else { return .none }
         return chip.isBaseKey ? .baseKey : .variant(chip.character)
-    }
-}
-
-/// Double-tap 空格 types a period, matching the iPhone "句点快捷键". Only the
-/// controller can know whether an input method is composing, so the decision is
-/// a pure function here and composing simply never calls it.
-public enum VirtualSpaceShortcut {
-    public static let interval: TimeInterval = 0.35
-
-    public static func shouldTypePeriod(
-        lastSpaceAt: TimeInterval?,
-        at timestamp: TimeInterval
-    ) -> Bool {
-        guard let last = lastSpaceAt, timestamp >= last, timestamp - last <= interval else {
-            return false
-        }
-        return true
     }
 }

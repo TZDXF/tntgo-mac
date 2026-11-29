@@ -1439,28 +1439,6 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(popup.hit(at: midpoint(eFrame)), .none, "the original cell is shadowed by the strip while the popup is up")
     }
 
-    // MARK: - Candidate bar
-
-    func testCandidateChipsFillTheBarLeftOfTheHideButton() {
-        let layout = keyboardLayout(mode: .letters)
-        let candidates = ["你好", "你", "好", "尼", "泥"]
-        let chips = layout.candidateChips(for: candidates)
-        XCTAssertEqual(chips.count, 5)
-        for (index, chip) in chips.enumerated() {
-            XCTAssertEqual(chip.index, index)
-            XCTAssertTrue(layout.handleRect.contains(chip.frame), "chips live in the top strip")
-            XCTAssertFalse(chip.frame.intersects(layout.hideButtonRect))
-        }
-        XCTAssertEqual(
-            layout.candidateChip(at: midpoint(chips[2].frame), candidates: candidates),
-            2
-        )
-        XCTAssertNil(layout.candidateChip(at: midpoint(layout.hideButtonRect), candidates: candidates))
-        XCTAssertNil(layout.candidateChip(at: midpoint(chips[2].frame), candidates: []))
-        // Nine candidates map 1:1 to the digit keys; a tenth never appears.
-        XCTAssertEqual(layout.candidateChips(for: Array(repeating: "词", count: 12)).count, 9)
-    }
-
     // MARK: - iPhone state gestures
 
     func testDoubleTapShiftLocksCaps() {
@@ -1501,13 +1479,6 @@ final class VirtualPanelTests: XCTestCase {
         _ = state.press(.shift)
         XCTAssertFalse(state.isShifted)
         XCTAssertFalse(state.isCapsLocked, "timestamps are required for the caps gesture")
-    }
-
-    func testSpaceShortcutDecisionWindow() {
-        XCTAssertTrue(VirtualSpaceShortcut.shouldTypePeriod(lastSpaceAt: 5, at: 5.3))
-        XCTAssertFalse(VirtualSpaceShortcut.shouldTypePeriod(lastSpaceAt: 5, at: 5.4))
-        XCTAssertFalse(VirtualSpaceShortcut.shouldTypePeriod(lastSpaceAt: nil, at: 5))
-        XCTAssertFalse(VirtualSpaceShortcut.shouldTypePeriod(lastSpaceAt: 6, at: 5), "clock going backwards never triggers")
     }
 
     // MARK: - Keyboard state machine
@@ -1594,25 +1565,22 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(state.press(.returnKey), .key(VirtualKeyCode.returnKey, []))
     }
 
-    func testInputSourceButtonSendsSelectPreviousInputSourceShortcut() {
+    func testInputSourceButtonAsksForAnInputSourceSwitch() {
         var state = VirtualKeyboardState()
         _ = state.press(.shift)
         _ = state.press(.modifier(.command, .left))
 
-        // The dedicated button is never combined with a sticky modifier. It
-        // sends exactly macOS's default “Select the previous input source”.
-        XCTAssertEqual(state.press(.inputSource), .key(.space, .control))
+        // The dedicated button is never combined with a sticky modifier, and
+        // it no longer synthesizes ⌃Space: the consumer switches the source
+        // through TIS directly, which is immune to apps swallowing the chord.
+        XCTAssertEqual(state.press(.inputSource), .inputSourceSwitch)
         XCTAssertFalse(state.isShifted)
         XCTAssertTrue(state.modifiers.isEmpty)
-
-        let events = VirtualKeyChord.events(keyCode: VirtualKeyCode.space.keyCode, modifiers: .control)
-        XCTAssertEqual(events.map(\.keyCode), [VirtualKeyChord.controlKey, 49, 49, VirtualKeyChord.controlKey])
-        XCTAssertEqual(events.map(\.isDown), [true, true, false, false])
 
         // It remains a one-touch action in every keyboard layout.
         for mode in VirtualKeyboardMode.allCases {
             state = VirtualKeyboardState(mode: mode, isShifted: false)
-            XCTAssertEqual(state.press(.inputSource), .key(.space, .control), "\(mode)")
+            XCTAssertEqual(state.press(.inputSource), .inputSourceSwitch, "\(mode)")
         }
     }
 

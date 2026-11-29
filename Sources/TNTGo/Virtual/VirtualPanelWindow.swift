@@ -29,7 +29,9 @@ final class VirtualPanelWindow {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.level = .floating
+        // popUpMenu 级：盖过聚焦搜索等系统浮层与应用模态窗（.floating 会被
+        // Spotlight 整个挡住）。与弹出的菜单同级，后弹者在上，互不遮挡输入。
+        panel.level = .popUpMenu
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.ignoresMouseEvents = false
         panel.hidesOnDeactivate = false

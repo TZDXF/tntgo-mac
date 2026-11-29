@@ -46,17 +46,6 @@ final class VirtualInputController {
     private var deleteRepeatTimer: Timer?
     private var deleteRepeatArmed = false
     private var trackpadTimer: Timer?
-    /// Input-method candidates mirrored into the keyboard's top bar. Empty
-    /// while nothing is composing; the reader keeps this fresh (see M4 wiring).
-    var candidates: [String] = [] {
-        didSet { keyboardView?.candidates = candidates }
-    }
-    /// Whether the system input method is currently composing. Gates the
-    /// double-space period shortcut so a candidate-committing space never
-    /// becomes a stray punctuation stroke.
-    var isIMEComposing = false
-    /// Last plain 空格 commit, for the double-tap period shortcut.
-    private var lastPlainSpaceAt: TimeInterval?
     /// Window order back to front. Kept in sync with the panels actually shown
     /// so hit testing agrees with what the user sees on top.
     private var zOrder: [VirtualPanelKind] = []
@@ -313,13 +302,6 @@ final class VirtualInputController {
             } else {
                 activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: .none)
                 guard let layout = currentKeyboardLayout() else { return }
-                // Candidate chips shadow the drag strip while composing; a tap
-                // on one posts the matching digit immediately.
-                if let chip = layout.candidateChip(at: local, candidates: candidates) {
-                    selectCandidate(chip)
-                    activeTouch = nil
-                    return
-                }
                 applyKeyActions(keyTouch.touchDown(
                     key: layout.key(at: local),
                     layout: layout,
@@ -527,8 +509,7 @@ final class VirtualInputController {
         }
     }
 
-    /// One committed key. State-only keys flash instead of typing; a plain
-    /// second 空格 inside the shortcut window becomes ". " like on the iPhone.
+    /// One committed key. State-only keys flash instead of typing.
     private func commitKey(_ key: VirtualKey, at timestamp: TimeInterval) {
         keyboardView?.pressedKey = nil
         guard let stroke = keyboardState.press(key, at: timestamp) else {
@@ -537,27 +518,7 @@ final class VirtualInputController {
             return
         }
         applyKeyboardState()
-        if case .key(VirtualKeyCode.space, let flags) = stroke {
-            if flags.isEmpty && !isIMEComposing
-                && VirtualSpaceShortcut.shouldTypePeriod(lastSpaceAt: lastPlainSpaceAt, at: timestamp) {
-                lastPlainSpaceAt = nil
-                onKeyStroke(.text(". "))
-                return
-            }
-            if flags.isEmpty { lastPlainSpaceAt = timestamp }
-        } else if case .key = stroke {
-            lastPlainSpaceAt = nil
-        }
         onKeyStroke(stroke)
-    }
-
-    /// Taps candidate chip `index` → posts digit key `index + 1`, which the
-    /// composing input method consumes to commit that candidate — the same
-    /// path a physical keyboard's number selection takes.
-    private func selectCandidate(_ index: Int) {
-        let digit = index + 1
-        guard let code = VirtualKeyCode.forCharacter(Character(String(digit))) else { return }
-        onKeyStroke(.key(code, []))
     }
 
     private var longPressTimer: Timer?
@@ -675,7 +636,6 @@ final class VirtualInputController {
         view.onHide = { [weak self] in self?.onKeyboardHideRequest() }
         view.onDrag = { [weak self] delta in self?.moveKeyboard(by: delta) }
         view.onDragEnd = { [weak self] in self?.persistKeyboardFrame() }
-        view.onSelectCandidate = { [weak self] index in self?.selectCandidate(index) }
         let window = VirtualPanelWindow(kind: .keyboard, frame: frame, contentView: view)
         keyboardView = view
         keyboardWindow = window
