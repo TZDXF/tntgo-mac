@@ -5,6 +5,18 @@ import Foundation
 import IOBluetooth
 import TNTCore
 
+/// The pencil session facade: CoreBluetooth scanning/connection plus the
+/// shared published state both transports feed.
+///
+/// Two components carry the specialized halves:
+/// - `PencilClassicSession` owns every IOBluetooth interaction (inquiry,
+///   pairing, SDP, RFCOMM) and reports high-level events.
+/// - `PencilButtonGestureCoordinator` owns the button state machines shared
+///   by both transports.
+///
+/// `handleClassicEvent(_:)` and the gesture handlers apply the events to the
+/// published state with the exact log strings and ordering the diagnostics
+/// view has always shown.
 @MainActor
 final class PencilBluetoothModel: NSObject, ObservableObject {
     enum Transport: String, Sendable {
@@ -49,7 +61,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     private static let buttonEventUUID = CBUUID(string: "2088")
     private static let buttonReportUUID = CBUUID(string: "2288")
     private static let chargingStatusUUID = CBUUID(string: "2090")
-    private static let serialPortServiceUUID16: BluetoothSDPUUID16 = 0x1101
     private static let rememberedPeripheralKey = "PencilPeripheralUUID"
     private static let chargingHeartbeatTimeout: TimeInterval = 30
 
@@ -58,21 +69,9 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     private var bleTarget: CBPeripheral?
     private var bleCandidates: [UUID: CBPeripheral] = [:]
     private var bleRSSI: [UUID: Int] = [:]
-    private var inquiry: IOBluetoothDeviceInquiry?
-    private var classicCandidates: [String: IOBluetoothDevice] = [:]
-    private var classicTarget: IOBluetoothDevice?
-    private var pair: IOBluetoothDevicePair?
-    private var rfcommChannel: IOBluetoothRFCOMMChannel?
     private var scanStopTimer: Timer?
     private var reconnectTimer: Timer?
     private var chargingStateTimer: Timer?
-    private var singleClickTimers: [PencilPhysicalButton: Timer] = [:]
-    private var buttonTrackers: [PencilPhysicalButton: PencilButtonGestureTracker] = [
-        .barrel: PencilButtonGestureTracker(),
-        .top: PencilButtonGestureTracker(),
-    ]
-    private var topButtonLongPressActive = false
-    private var lastDoubleClick: (button: PencilPhysicalButton, timestamp: TimeInterval)?
     private var shouldStayConnected = false
     private var hasReportedNoMatch = false
     // Exponential backoff for auto-reconnect: 2, 4, 8, 16, then a 30 s cap.
@@ -80,7 +79,17 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     private var reconnectAttempts = 0
     private static let maximumReconnectDelay: TimeInterval = 30
 
+    private let buttons = PencilButtonGestureCoordinator()
+    private let classic = PencilClassicSession()
+
     var onButtonGesture: ((PencilButtonGestureEvent) -> Void)?
+
+    override init() {
+        super.init()
+        buttons.onLog = { [weak self] line in self?.appendLog(line) }
+        buttons.onGesture = { [weak self] event in self?.handleButtonGesture(event) }
+        classic.onEvent = { [weak self] event in self?.handleClassicEvent(event) }
+    }
 
     static var hasRememberedPeripheral: Bool {
         let defaults = UserDefaults.standard
@@ -122,27 +131,16 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         shouldStayConnected = false
         reconnectTimer?.invalidate()
         reconnectTimer = nil
-        resetButtonState()
+        buttons.reset()
         scanStopTimer?.invalidate()
         scanStopTimer = nil
-        inquiry?.stop()
-        inquiry = nil
         wantsBLEScan = false
         central?.stopScan()
         if let peripheral = bleTarget, peripheral.state == .connected {
             central?.cancelPeripheralConnection(peripheral)
         }
         bleTarget = nil
-        if let device = classicTarget, device.isConnected() {
-            device.closeConnection()
-        }
-        classicTarget = nil
-        pair?.stop()
-        pair = nil
-        if let rfcommChannel, rfcommChannel.isOpen() {
-            rfcommChannel.close()
-        }
-        rfcommChannel = nil
+        classic.stop()
         isScanning = false
         isConnecting = false
         isConnected = false
@@ -161,7 +159,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         services.removeAll()
         bleCandidates.removeAll()
         bleRSSI.removeAll()
-        classicCandidates.removeAll()
+        classic.clearCandidates()
         hasReportedNoMatch = false
         wantsBLEScan = true
         isScanning = true
@@ -174,7 +172,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         } else {
             appendLog("等待蓝牙可用后开始 LE 搜索：\(centralStateText)")
         }
-        beginClassicInquiry()
+        classic.beginInquiry()
 
         scanStopTimer?.invalidate()
         let timer = Timer(timeInterval: 20, repeats: false) { [weak self] _ in
@@ -194,7 +192,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
             }
             connectBLE(peripheral)
         case .bluetoothClassic:
-            guard let device = classicCandidates[candidate.id] else {
+            guard let device = classic.candidates[candidate.id] else {
                 lastError = "经典蓝牙设备句柄已失效，请重新搜索。"
                 return
             }
@@ -206,16 +204,12 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         shouldStayConnected = false
         reconnectTimer?.invalidate()
         reconnectTimer = nil
-        resetButtonState()
+        buttons.reset()
         if let peripheral = bleTarget {
             bleTarget = nil
             central?.cancelPeripheralConnection(peripheral)
         }
-        if let device = classicTarget {
-            if let rfcommChannel, rfcommChannel.isOpen() { rfcommChannel.close() }
-            rfcommChannel = nil
-            if device.isConnected() { device.closeConnection() }
-        }
+        classic.disconnect()
         isConnected = false
         isConnecting = false
         connectedTransport = nil
@@ -229,26 +223,21 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     }
 
     func confirmPairing(_ accepted: Bool) {
-        guard let pair else { return }
-        pair.replyUserConfirmation(accepted)
+        guard classic.hasActivePairing else { return }
+        classic.replyUserConfirmation(accepted)
         pairingNumericValue = nil
         pairingNeedsConfirmation = false
         appendLog(accepted ? "已确认蓝牙配对数字" : "已拒绝蓝牙配对数字")
     }
 
     func replyPIN(_ pin: String) {
-        guard let pair else { return }
+        guard classic.hasActivePairing else { return }
         let bytes = Array(pin.utf8.prefix(16))
         guard !bytes.isEmpty else {
             lastError = "PIN 不能为空。"
             return
         }
-        var pinCode = BluetoothPINCode()
-        withUnsafeMutablePointer(to: &pinCode) { pointer in
-            let raw = UnsafeMutableRawPointer(pointer).assumingMemoryBound(to: UInt8.self)
-            for (index, byte) in bytes.enumerated() { raw[index] = byte }
-            pair.replyPINCode(bytes.count, pinCode: pointer)
-        }
+        classic.replyPIN(bytes)
         pairingNeedsPIN = false
         appendLog("已提交配对 PIN")
     }
@@ -322,31 +311,13 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         }
     }
 
-    private func beginClassicInquiry() {
-        inquiry?.stop()
-        guard let inquiry = IOBluetoothDeviceInquiry(delegate: self) else {
-            appendLog("无法创建 Bluetooth Classic inquiry")
-            return
-        }
-        inquiry.inquiryLength = 20
-        inquiry.updateNewDeviceNames = true
-        self.inquiry = inquiry
-        let result = inquiry.start()
-        if result != kIOReturnSuccess {
-            appendLog("Bluetooth Classic 搜索启动失败：0x\(Self.hex(result))")
-        } else {
-            appendLog("Bluetooth Classic inquiry 已启动")
-        }
-    }
-
     private func finishScan() {
         guard isScanning else { return }
         isScanning = false
         wantsBLEScan = false
         scanStopTimer = nil
         central?.stopScan()
-        inquiry?.stop()
-        inquiry = nil
+        classic.stopInquiry()
         if candidates.isEmpty {
             if CBManager.authorization == .denied || central?.state == .unauthorized {
                 statusText = "没有蓝牙权限"
@@ -375,8 +346,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         isScanning = false
         wantsBLEScan = false
         central?.stopScan()
-        inquiry?.stop()
-        inquiry = nil
+        classic.stopInquiry()
     }
 
     private func connectBLE(_ peripheral: CBPeripheral) {
@@ -404,50 +374,13 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     private func connectClassic(_ device: IOBluetoothDevice) {
         reconnectTimer?.invalidate()
         reconnectTimer = nil
-        classicTarget = device
         isConnecting = true
         isConnected = false
         connectedTransport = .bluetoothClassic
         connectedName = device.nameOrAddress ?? Self.peripheralName
         statusText = "正在配对/连接 \(connectedName ?? Self.peripheralName)…"
-        endSearch()
-
-        if device.isPaired() {
-            appendLog("设备已配对，直接建立经典蓝牙连接")
-            openClassicConnection(device)
-        } else if let pair = IOBluetoothDevicePair(device: device) {
-            pair.delegate = self
-            self.pair = pair
-            let result = pair.start()
-            appendLog(result == kIOReturnSuccess
-                ? "已开始经典蓝牙配对"
-                : "经典蓝牙配对启动失败：0x\(Self.hex(result))")
-            if result != kIOReturnSuccess {
-                isConnecting = false
-                lastError = "配对启动失败（0x\(Self.hex(result))）"
-            }
-        } else {
-            isConnecting = false
-            lastError = "无法创建经典蓝牙配对对象。"
-        }
-    }
-
-    private func openClassicConnection(_ device: IOBluetoothDevice) {
-        let result = device.openConnection()
-        if result != kIOReturnSuccess {
-            appendLog("经典蓝牙连接失败：0x\(Self.hex(result))")
-            isConnecting = false
-            lastError = "经典蓝牙连接失败（0x\(Self.hex(result))）"
-            return
-        }
-        isConnecting = false
-        isConnected = true
-        statusText = "已连接 \(device.nameOrAddress ?? Self.peripheralName)"
-        appendLog("经典蓝牙连接已建立")
-        let sdpResult = device.performSDPQuery(self)
-        if sdpResult != kIOReturnSuccess {
-            appendLog("SDP 服务查询失败：0x\(Self.hex(sdpResult))")
-        }
+        classic.stopInquiry()
+        classic.connect(device)
     }
 
     private func refreshCandidates() {
@@ -463,7 +396,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
                 detail: rssi
             ))
         }
-        for (address, device) in classicCandidates {
+        for (address, device) in classic.candidates {
             let name = device.nameOrAddress ?? ""
             guard Self.matches(name: name) else { continue }
             result.append(Candidate(
@@ -519,28 +452,14 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
             data.withUnsafeBytes { raw in
                 guard let base = raw.bindMemory(to: UInt8.self).baseAddress,
                       let event = PencilButtonEvent(bytes: base, count: raw.count) else { return }
-                handleButtonEvent(event)
+                buttons.handleButtonEvent(event)
             }
         } else if uuid == Self.buttonEventUUID {
             appendLog("通知 \(uuid.uuidString)：\(hex)")
             data.withUnsafeBytes { raw in
                 guard let base = raw.bindMemory(to: UInt8.self).baseAddress,
                       let event = PencilAuxiliaryButtonEvent(bytes: base, count: raw.count) else { return }
-                switch event {
-                case .clickConfirmed:
-                    appendLog("顶端按钮单击确认")
-                case .barrelDoubleClick:
-                    handleAuxiliaryDoubleClick(button: .barrel, code: 0x80)
-                case .topDoubleClick:
-                    handleAuxiliaryDoubleClick(button: .top, code: 0x91)
-                case .longPressBegan:
-                    beginTopButtonLongPress()
-                case .longPressEnded:
-                    topButtonLongPressActive = false
-                    appendLog("顶端按钮长按结束")
-                case .other(let code):
-                    appendLog("顶端按钮辅助事件：\(String(format: "%02X", code))")
-                }
+                buttons.handleAuxiliaryEvent(event)
             }
         } else if uuid == Self.chargingStatusUUID {
             appendLog("通知 \(uuid.uuidString)：\(hex)")
@@ -559,86 +478,14 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         }
     }
 
-    private func handleButtonEvent(_ event: PencilButtonEvent) {
-        switch event {
-        case .release:
-            return
-        case .press(let button):
-            if button == .top && topButtonLongPressActive {
-                appendLog("忽略顶端长按期间的重复 2288:03")
-                return
-            }
-            let gestures = buttonTrackers[button]?.handlePress(
-                at: ProcessInfo.processInfo.systemUptime
-            ) ?? []
-            appendLog(button == .barrel ? "识别到笔身按钮" : "识别到顶端按钮")
-            emitButtonGestures(gestures, button: button)
-            scheduleSingleClickExpirationIfNeeded(for: button)
-        }
-    }
-
-    private func scheduleSingleClickExpirationIfNeeded(for button: PencilPhysicalButton) {
-        singleClickTimers[button]?.invalidate()
-        singleClickTimers.removeValue(forKey: button)
-        guard let tracker = buttonTrackers[button], tracker.hasPendingSingleClick else { return }
-        let timer = Timer(timeInterval: tracker.doubleClickInterval, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.singleClickTimers.removeValue(forKey: button)
-                let gestures = self.buttonTrackers[button]?.expirePendingSingleClick(
-                    at: ProcessInfo.processInfo.systemUptime
-                ) ?? []
-                self.emitButtonGestures(gestures, button: button)
-            }
-        }
-        singleClickTimers[button] = timer
-        RunLoop.main.add(timer, forMode: .common)
-    }
-
-    private func beginTopButtonLongPress() {
-        guard !topButtonLongPressActive else { return }
-        topButtonLongPressActive = true
-        singleClickTimers[.top]?.invalidate()
-        singleClickTimers.removeValue(forKey: .top)
-        buttonTrackers[.top]?.reset()
-        appendLog("识别到顶端按钮长按")
-        emitButtonGestures([.longPress], button: .top)
-    }
-
-    private func handleAuxiliaryDoubleClick(button: PencilPhysicalButton, code: UInt8) {
-        let now = ProcessInfo.processInfo.systemUptime
-        if let lastDoubleClick, now - lastDoubleClick.timestamp < 0.75 {
-            appendLog("确认 \(lastDoubleClick.button.rawValue) 双击（2088:\(String(format: "%02X", code))）")
-            return
-        }
-        singleClickTimers[button]?.invalidate()
-        singleClickTimers.removeValue(forKey: button)
-        buttonTrackers[button]?.reset()
-        appendLog("识别到 \(button.rawValue) 双击（2088:\(String(format: "%02X", code))）")
-        emitButtonGestures([.doubleClick], button: button)
-    }
-
-    private func emitButtonGestures(_ gestures: [PencilButtonGesture], button: PencilPhysicalButton) {
-        for gesture in gestures {
-            let event = PencilButtonGestureEvent(button: button, gesture: gesture)
-            buttonEventCount += 1
-            lastButtonEventAt = Date()
-            lastButtonGesture = event
-            if gesture == .doubleClick {
-                lastDoubleClick = (button, ProcessInfo.processInfo.systemUptime)
-            }
-            appendLog("笔键手势：\(button.rawValue).\(gesture.rawValue)")
-            onButtonGesture?(event)
-        }
-    }
-
-    private func resetButtonState() {
-        for timer in singleClickTimers.values { timer.invalidate() }
-        singleClickTimers.removeAll()
-        buttonTrackers[.barrel]?.reset()
-        buttonTrackers[.top]?.reset()
-        topButtonLongPressActive = false
-        lastDoubleClick = nil
+    /// Gesture bookkeeping on the published feed, then the action hook. The
+    /// double-click de-duplication state lives in the coordinator.
+    private func handleButtonGesture(_ event: PencilButtonGestureEvent) {
+        buttonEventCount += 1
+        lastButtonEventAt = Date()
+        lastButtonGesture = event
+        appendLog("笔键手势：\(event.button.rawValue).\(event.gesture.rawValue)")
+        onButtonGesture?(event)
     }
 
     private func beginChargingObservation() {
@@ -696,10 +543,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         print("[Pencil] \(entry)")
     }
 
-    private static func hex(_ value: IOReturn) -> String {
-        String(format: "%08X", UInt32(bitPattern: value))
-    }
-
     private static func characteristicName(_ uuid: CBUUID) -> String {
         switch uuid.uuidString.uppercased() {
         case "2A19": return "Battery Level"
@@ -727,6 +570,100 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         case "1812": return "Human Interface Device"
         case "180A": return "Device Information"
         default: return "Service \(uuid.uuidString)"
+        }
+    }
+
+    /// Applies a `PencilClassicSession` event to the published state. Every
+    /// log string and assignment mirrors the pre-split delegate code, in the
+    /// same order the session emits them.
+    private func handleClassicEvent(_ event: PencilClassicSession.Event) {
+        switch event {
+        case .inquiryUnavailable:
+            appendLog("无法创建 Bluetooth Classic inquiry")
+        case .inquiryStarted:
+            appendLog("Bluetooth Classic inquiry 已启动")
+        case .inquiryStartFailed(let status):
+            appendLog("Bluetooth Classic 搜索启动失败：0x\(PencilClassicSession.hex(status))")
+        case .deviceFound(let name, let address):
+            if !name.isEmpty {
+                appendLog("经典蓝牙发现 \(name) [\(address)]")
+            }
+            refreshCandidates()
+        case .inquiryFinished(let error, let aborted):
+            appendLog("Bluetooth Classic 搜索结束：error=\(PencilClassicSession.hex(error)) aborted=\(aborted)")
+            if error != kIOReturnSuccess, !aborted {
+                appendLog("经典蓝牙搜索错误：0x\(PencilClassicSession.hex(error))")
+            }
+        case .openingPairedDevice:
+            appendLog("设备已配对，直接建立经典蓝牙连接")
+        case .pairingRequestStarted:
+            appendLog("已开始经典蓝牙配对")
+        case .pairingRequestFailed(let status):
+            isConnecting = false
+            appendLog("经典蓝牙配对启动失败：0x\(PencilClassicSession.hex(status))")
+            lastError = "配对启动失败（0x\(PencilClassicSession.hex(status))）"
+        case .pairingUnavailable:
+            isConnecting = false
+            lastError = "无法创建经典蓝牙配对对象。"
+        case .pairingBegan:
+            statusText = "正在配对…"
+            appendLog("经典蓝牙配对开始")
+        case .pairingConnecting:
+            statusText = "正在建立经典蓝牙链路…"
+            appendLog("经典蓝牙正在建立底层连接")
+        case .pairingNeedsConfirmation(let numericValue):
+            pairingNumericValue = numericValue
+            pairingNeedsConfirmation = true
+            statusText = "请在界面对照笔端数字后确认"
+            appendLog("配对需要确认，数字 \(numericValue)")
+        case .pairingNeedsPIN:
+            pairingNeedsPIN = true
+            statusText = "配对需要输入 PIN"
+            appendLog("配对需要 PIN")
+        case .pairingSucceeded:
+            appendLog("经典蓝牙配对完成")
+        case .pairingFailed(let status):
+            isConnecting = false
+            statusText = "配对失败"
+            lastError = "经典蓝牙配对失败（0x\(PencilClassicSession.hex(status))）"
+            appendLog("经典蓝牙配对失败：0x\(PencilClassicSession.hex(status))")
+        case .connectionOpened(let name):
+            isConnecting = false
+            isConnected = true
+            statusText = "已连接 \(name ?? Self.peripheralName)"
+            appendLog("经典蓝牙连接已建立")
+        case .connectionFailed(let status):
+            appendLog("经典蓝牙连接失败：0x\(PencilClassicSession.hex(status))")
+            isConnecting = false
+            lastError = "经典蓝牙连接失败（0x\(PencilClassicSession.hex(status))）"
+        case .sdpQueryKickFailed(let status):
+            appendLog("SDP 服务查询失败：0x\(PencilClassicSession.hex(status))")
+        case .sdpFailed(let status):
+            isConnecting = false
+            appendLog("SDP 查询失败：0x\(PencilClassicSession.hex(status))")
+            lastError = "SDP 服务查询失败（0x\(PencilClassicSession.hex(status))）"
+        case .sdpServicesDiscovered(let lines):
+            isConnecting = false
+            isConnected = true
+            services = lines
+            appendLog("SDP 发现 \(lines.count) 个经典蓝牙服务")
+            for line in lines { appendLog("  服务：\(line)") }
+        case .serialPortWithoutRFCOMM:
+            appendLog("串口服务未提供 RFCOMM channel")
+        case .rfcommRequestOpened(let channelID):
+            appendLog("已请求打开串口 RFCOMM 通道 \(channelID)")
+        case .rfcommRequestFailed(let channelID, let status):
+            appendLog("打开串口 RFCOMM 通道 \(channelID) 失败：0x\(PencilClassicSession.hex(status))")
+        case .rfcommOpened:
+            appendLog("RFCOMM 通道已打开")
+        case .rfcommOpenFailed(let status):
+            appendLog("RFCOMM 打开失败：0x\(PencilClassicSession.hex(status))")
+            lastError = "RFCOMM 打开失败（0x\(PencilClassicSession.hex(status))）"
+        case .rfcommData(let data):
+            let hex = data.map { String(format: "%02X", $0) }.joined(separator: " ")
+            appendLog("RFCOMM 收到 \(data.count) 字节：\(hex)")
+        case .rfcommClosed:
+            appendLog("RFCOMM 通道已关闭")
         }
     }
 }
@@ -813,7 +750,7 @@ extension PencilBluetoothModel: @preconcurrency CBCentralManagerDelegate {
         isConnected = false
         batteryLevel = nil
         resetChargingObservation()
-        resetButtonState()
+        buttons.reset()
         if bleTarget === peripheral, !shouldStayConnected { bleTarget = nil }
         statusText = "连接已断开"
         appendLog("CoreBluetooth 连接断开：\(error?.localizedDescription ?? "无错误")")
@@ -933,143 +870,5 @@ extension PencilBluetoothModel: @preconcurrency CBPeripheralDelegate {
         if properties.contains(.authenticatedSignedWrites) { parts.append("signed-write") }
         if properties.contains(.extendedProperties) { parts.append("extended") }
         return parts.isEmpty ? "none" : parts.joined(separator: ",")
-    }
-}
-
-extension PencilBluetoothModel: @preconcurrency IOBluetoothDeviceInquiryDelegate {
-    func deviceInquiryDeviceFound(_ sender: IOBluetoothDeviceInquiry!, device: IOBluetoothDevice!) {
-        guard let device else { return }
-        let address = device.addressString ?? "unknown"
-        classicCandidates[address] = device
-        let name = device.nameOrAddress ?? ""
-        if !name.isEmpty {
-            appendLog("经典蓝牙发现 \(name) [\(address)]")
-        }
-        refreshCandidates()
-    }
-
-    func deviceInquiryComplete(_ sender: IOBluetoothDeviceInquiry!, error: IOReturn, aborted: Bool) {
-        appendLog("Bluetooth Classic 搜索结束：error=\(Self.hex(error)) aborted=\(aborted)")
-        if error != kIOReturnSuccess, !aborted {
-            appendLog("经典蓝牙搜索错误：0x\(Self.hex(error))")
-        }
-    }
-}
-
-extension PencilBluetoothModel: @preconcurrency IOBluetoothDevicePairDelegate {
-    func devicePairingStarted(_ sender: Any!) {
-        statusText = "正在配对…"
-        appendLog("经典蓝牙配对开始")
-    }
-
-    func devicePairingConnecting(_ sender: Any!) {
-        statusText = "正在建立经典蓝牙链路…"
-        appendLog("经典蓝牙正在建立底层连接")
-    }
-
-    func devicePairingUserConfirmationRequest(_ sender: Any!, numericValue: BluetoothNumericValue) {
-        pairingNumericValue = numericValue
-        pairingNeedsConfirmation = true
-        statusText = "请在界面对照笔端数字后确认"
-        appendLog("配对需要确认，数字 \(numericValue)")
-    }
-
-    func devicePairingPINCodeRequest(_ sender: Any!) {
-        pairingNeedsPIN = true
-        statusText = "配对需要输入 PIN"
-        appendLog("配对需要 PIN")
-    }
-
-    func devicePairingFinished(_ sender: Any!, error: IOReturn) {
-        pair = nil
-        if error == kIOReturnSuccess {
-            appendLog("经典蓝牙配对完成")
-            if let device = classicTarget {
-                openClassicConnection(device)
-            }
-        } else {
-            isConnecting = false
-            statusText = "配对失败"
-            lastError = "经典蓝牙配对失败（0x\(Self.hex(error))）"
-            appendLog("经典蓝牙配对失败：0x\(Self.hex(error))")
-        }
-    }
-}
-
-extension PencilBluetoothModel {
-    @objc(sdpQueryComplete:status:)
-    func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
-        isConnecting = false
-        if status != kIOReturnSuccess {
-            appendLog("SDP 查询失败：0x\(Self.hex(status))")
-            lastError = "SDP 服务查询失败（0x\(Self.hex(status))）"
-            return
-        }
-        isConnected = true
-        let serviceRecords = (device.services as? [IOBluetoothSDPServiceRecord]) ?? []
-        services = serviceRecords.map { record in
-            let name = record.getServiceName() ?? "未命名服务"
-            var rfcommID: BluetoothRFCOMMChannelID = 0
-            var psm: BluetoothL2CAPPSM = 0
-            let hasRFCOMM = record.getRFCOMMChannelID(&rfcommID) == kIOReturnSuccess
-            let hasL2CAP = record.getL2CAPPSM(&psm) == kIOReturnSuccess
-            var detail = name
-            if hasRFCOMM { detail += " · RFCOMM \(rfcommID)" }
-            if hasL2CAP { detail += " · L2CAP PSM \(psm)" }
-            return detail
-        }
-        appendLog("SDP 发现 \(serviceRecords.count) 个经典蓝牙服务")
-        for line in services { appendLog("  服务：\(line)") }
-
-        if let record = serviceRecords.first(where: { $0.matchesUUID16(Self.serialPortServiceUUID16) }) {
-            let device = self.classicTarget
-            guard let device else { return }
-            var channelID: BluetoothRFCOMMChannelID = 0
-            if record.getRFCOMMChannelID(&channelID) == kIOReturnSuccess {
-                openRFCOMM(device: device, channelID: channelID)
-            } else {
-                appendLog("串口服务未提供 RFCOMM channel")
-            }
-        }
-    }
-}
-
-extension PencilBluetoothModel: @preconcurrency IOBluetoothRFCOMMChannelDelegate {
-    func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
-        if error == kIOReturnSuccess {
-            appendLog("RFCOMM 通道已打开")
-        } else {
-            appendLog("RFCOMM 打开失败：0x\(Self.hex(error))")
-            lastError = "RFCOMM 打开失败（0x\(Self.hex(error))）"
-        }
-    }
-
-    func rfcommChannelData(_ rfcommChannel: IOBluetoothRFCOMMChannel!, data dataPointer: UnsafeMutableRawPointer!, length dataLength: Int) {
-        guard dataPointer != nil, dataLength > 0 else { return }
-        let data = Data(bytes: dataPointer, count: dataLength)
-        let hex = data.map { String(format: "%02X", $0) }.joined(separator: " ")
-        appendLog("RFCOMM 收到 \(dataLength) 字节：\(hex)")
-    }
-
-    func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
-        appendLog("RFCOMM 通道已关闭")
-        if self.rfcommChannel === rfcommChannel { self.rfcommChannel = nil }
-    }
-}
-
-private extension PencilBluetoothModel {
-    func openRFCOMM(device: IOBluetoothDevice, channelID: BluetoothRFCOMMChannelID) {
-        var channel: IOBluetoothRFCOMMChannel?
-        let result = device.openRFCOMMChannelSync(
-            &channel,
-            withChannelID: channelID,
-            delegate: self
-        )
-        if result == kIOReturnSuccess, let channel {
-            rfcommChannel = channel
-            appendLog("已请求打开串口 RFCOMM 通道 \(channelID)")
-        } else {
-            appendLog("打开串口 RFCOMM 通道 \(channelID) 失败：0x\(Self.hex(result))")
-        }
     }
 }
