@@ -68,6 +68,13 @@ final class HIDController {
     private var peers: [ObjectIdentifier: Peer] = [:]
     private var retryTimer: Timer?
 
+    /// Contract: the IOKit callbacks above hold `passUnretained(self)`, so the
+    /// controller must be stopped before its memory disappears. `AppModel`
+    /// keeps this object for the whole process lifetime and calls `stop()` from
+    /// `shutdown()`; the deinit is the last-resort guard so an ownership change
+    /// can never leave scheduled callbacks pointing at freed memory.
+    deinit { stop() }
+
     func start() {
         guard manager == nil else { return }
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -110,6 +117,7 @@ final class HIDController {
         peers.removeAll()
         if let manager {
             IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue as CFString)
+            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         }
         manager = nil
     }

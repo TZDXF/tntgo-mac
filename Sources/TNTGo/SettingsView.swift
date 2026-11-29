@@ -889,7 +889,7 @@ struct SettingsView: View {
 
     private var softwareVolumeActionDisabled: Bool {
         let router = model.virtualAudio
-        if router.isRouted { return true }
+        if router.isRouted || router.installInFlight { return true }
         if router.virtualDevicePresent { return !router.canActivate }
         return !router.canInstall
     }
@@ -915,15 +915,9 @@ struct SettingsView: View {
             }
             return
         }
-        VirtualAudioInstaller.install { result in
-            switch result {
-            case .success:
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    model.virtualAudio.refresh()
-                }
-            case .failure(let error):
+        router.install { result in
+            if case .failure(let error) = result {
                 model.lastError = error.localizedDescription
-                model.virtualAudio.refresh()
             }
         }
     }

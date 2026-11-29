@@ -33,6 +33,8 @@ final class VirtualAudioRouter: ObservableObject {
     /// True while an authorized uninstall is running, so the UI can disable the
     /// button instead of queueing a second authorization prompt.
     @Published private(set) var uninstallInFlight = false
+    /// True while an authorized install is running (same anti-double-prompt guard).
+    @Published private(set) var installInFlight = false
 
     private var ring: OpaquePointer?
     private var output: OpaquePointer?
@@ -40,6 +42,8 @@ final class VirtualAudioRouter: ObservableObject {
     private var activePhysicalID: AudioDeviceID?
     private var virtualDeviceID: AudioDeviceID?
     private var lastOutputVolumeWrite: (value: Double, date: Date)?
+    private var pendingVolume: Float?
+    private var volumeFlushWork: DispatchWorkItem?
 
     /// Extra permission-free state for the settings UI: whether the app should
     /// offer to install the driver or to activate the existing one.
@@ -210,6 +214,35 @@ final class VirtualAudioRouter: ObservableObject {
         deactivate()
     }
 
+    /// Copies the bundled driver into the HAL directory with administrator
+    /// authorization. Like `uninstall`, the default output goes back to
+    /// physical hardware *before* the authorized commands run: the install
+    /// restarts `coreaudiod`, so the virtual device briefly disappears — with
+    /// the system still pointed at it, every app would be silent until the
+    /// next refresh notices.
+    func install(completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
+        guard !installInFlight else {
+            completion(.failure(RouterError.installInProgress))
+            return
+        }
+        installInFlight = true
+        deactivate()
+        VirtualAudioInstaller.install { [weak self] result in
+            self?.installInFlight = false
+            switch result {
+            case .success:
+                // coreaudiod restarts; the device appears a moment later.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    self?.refresh()
+                }
+            case .failure(let error):
+                self?.lastError = error.localizedDescription
+                self?.refresh()
+            }
+            completion(result)
+        }
+    }
+
     /// Removes the installed HAL driver after putting the system output back on
     /// physical hardware: an authorized `rm` of the bundle plus a `coreaudiod`
     /// restart, exactly the reverse of `install`. The default output is restored
@@ -244,16 +277,35 @@ final class VirtualAudioRouter: ObservableObject {
 
     /// Writes the software volume into the virtual device, where the HAL
     /// plug-in applies it to sample data before the app forwards anything.
+    /// Writes are time-throttled with a trailing flush, so dragging the slider
+    /// cannot flood the HAL with per-frame writes yet the final position is
+    /// always applied.
     func setVolume(_ value: Double) {
-        guard let virtualDeviceID else { return }
         let scalar = Float(min(max(value, 0), 1))
-        // Throttle: dragging a slider produces far more writes than an audio
-        // device needs, and each one notifies the HAL.
-        if let last = lastOutputVolumeWrite,
-           abs(last.value - Double(scalar)) < 0.001,
-           Date().timeIntervalSince(last.date) < 0.05 {
+        if let last = lastOutputVolumeWrite, Date().timeIntervalSince(last.date) < 0.02 {
+            // Inside the throttle window: defer the write. The trailing flush
+            // makes the last value win even when no further events arrive.
+            pendingVolume = scalar
+            if volumeFlushWork == nil {
+                let work = DispatchWorkItem { [weak self] in self?.flushPendingVolume() }
+                volumeFlushWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02, execute: work)
+            }
             return
         }
+        writeVolume(scalar)
+    }
+
+    private func flushPendingVolume() {
+        volumeFlushWork = nil
+        guard let pending = pendingVolume else { return }
+        pendingVolume = nil
+        writeVolume(pending)
+    }
+
+    private func writeVolume(_ scalar: Float) {
+        guard let virtualDeviceID else { return }
+        pendingVolume = nil
         var address = AudioDeviceLookup.outputAddress(kAudioDevicePropertyVolumeScalar)
         var mutable = scalar
         let status = AudioObjectSetPropertyData(
@@ -392,6 +444,7 @@ enum RouterError: LocalizedError {
     case physicalSpeakerMissing
     case routeUnavailable(String)
     case uninstallInProgress
+    case installInProgress
 
     var errorDescription: String? {
         switch self {
@@ -399,6 +452,7 @@ enum RouterError: LocalizedError {
         case .physicalSpeakerMissing: return "未找到 TNT go USB 扬声器，请检查连接"
         case .routeUnavailable(let detail): return detail
         case .uninstallInProgress: return "正在等待上一次卸载授权"
+        case .installInProgress: return "正在等待上一次安装授权"
         }
     }
 }
