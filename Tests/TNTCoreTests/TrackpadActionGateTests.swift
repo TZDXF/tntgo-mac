@@ -54,6 +54,29 @@ final class TrackpadActionGateTests: XCTestCase {
         XCTAssertTrue(defaults.gesturesEnabled)
         XCTAssertFalse(defaults.rotationEnabled)
         XCTAssertFalse(defaults.postsRotation)
+        // Smart zoom and synthetic page swipes ship behind the same
+        // unverified-private-field gate as rotation.
+        XCTAssertFalse(defaults.smartZoomEnabled)
+        XCTAssertFalse(defaults.syntheticSwipeEnabled)
+    }
+
+    /// Smart zoom (`.smartMagnify`) and page swipes need their own switch **and**
+    /// the global gestures switch, mirroring `postsRotation`.
+    func testSmartZoomAndPageSwipeNeedBothSwitches() {
+        let off = TrackpadActionGate(gesturesEnabled: true, smartZoomEnabled: false, syntheticSwipeEnabled: true)
+        XCTAssertFalse(off.allows(.smartMagnify), "smart zoom ships off until --gesture-fields verifies it")
+        XCTAssertTrue(off.allows(.pageSwipe(.left)))
+
+        let gesturesOff = TrackpadActionGate(gesturesEnabled: false, smartZoomEnabled: true, syntheticSwipeEnabled: true)
+        XCTAssertFalse(gesturesOff.allows(.smartMagnify), "the global gestures switch still applies")
+        XCTAssertFalse(gesturesOff.allows(.pageSwipe(.right)))
+
+        let on = TrackpadActionGate(gesturesEnabled: true, smartZoomEnabled: true, syntheticSwipeEnabled: true)
+        XCTAssertTrue(on.allows(.smartMagnify))
+        XCTAssertTrue(on.allows(.pageSwipe(.left)))
+        XCTAssertTrue(on.allows(.pageSwipe(.right)))
+        XCTAssertTrue(on.allows(.pageSwipe(.up)))
+        XCTAssertTrue(on.allows(.pageSwipe(.down)))
     }
 }
 

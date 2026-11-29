@@ -77,6 +77,11 @@ public struct TrackpadGestureEngine: Sendable {
     /// which is why it must survive `resetGesture` (a double tap is two groups).
     private var lastTwoFingerTap: (point: InputPoint, time: TimeInterval)?
     private var twoFingerTapCandidate = false
+    /// Centroid of the most recent frame that still had **both** fingers down.
+    /// `lastCentroid` is overwritten by the surviving finger when a two-finger
+    /// tap lifts one finger first, which would record a 130-unit-off tap point
+    /// and break the smart-zoom chain; this is the honest last pair position.
+    private var lastTwoFingerCentroid: InputPoint?
     /// Latch for the two-finger horizontal flick that switches spaces: one
     /// switch per contact group, and the rest of that stroke stops scrolling.
     private var spaceSwitchSent = false
@@ -93,6 +98,14 @@ public struct TrackpadGestureEngine: Sendable {
     /// Span (largest pairwise distance) between the four contacts when the
     /// group first reached four, the baseline for pinch-in/spread-out.
     private var fourFingerSpanOrigin = 0.0
+    /// Pending system-gesture arming: the centroid (and, at four fingers, the
+    /// span) captured at the last count change, promoted to `swipeOrigin` /
+    /// `fourFingerSpanOrigin` once the count has been stable for
+    /// `swipeArmDelay`. Fingers land one by one, and arming immediately let a
+    /// three-finger swipe fire mid-placement and latch the whole group before
+    /// a four-finger gesture could ever be recognized.
+    private var swipeArmCandidate: (center: InputPoint, span: Double)?
+    private var lastCountChangeAt: TimeInterval = 0
 
     /// Tunable boundaries. Defaults are the literals this engine shipped with,
     /// so introducing the struct cannot move a gesture boundary; S0's hardware
@@ -320,7 +333,7 @@ public struct TrackpadGestureEngine: Sendable {
                         // smart zoom instead. Only the non-smart-zoom taps feed
                         // the chain, so the tap after a smart zoom stays a
                         // plain secondary click.
-                        let point = lastCentroid ?? groupCentroid
+                        let point = lastTwoFingerCentroid ?? lastCentroid ?? groupCentroid
                         if twoFingerTapCandidate, mapping.isEnabled(.smartZoom) {
                             actions.append(.smartMagnify)
                             twoFingerTapCandidate = false
@@ -328,7 +341,7 @@ public struct TrackpadGestureEngine: Sendable {
                             actions.append(.rightClick)
                             lastTwoFingerTap = (point, now)
                         }
-                    case 3 where !swipeSent:
+                    case 3 where !swipeSent && maximumContacts < 4:
                         if let action = systemActionIfEnabled(.threeFingerTap, direction: .up) {
                             actions.append(.system(action))
                         }
@@ -395,10 +408,17 @@ public struct TrackpadGestureEngine: Sendable {
             lastCentroid = center
             initialDistance = distance
             previousDistance = distance
+            // Every count change disarms the system gestures; the pending
+            // candidate is promoted after the delay below. The candidate keeps
+            // the *unmoved* centroid and span, so the swipe travel and the
+            // pinch baseline are measured from where the fingers settled.
+            swipeArmCandidate = nil
+            lastCountChangeAt = now
             if count >= 3 {
-                swipeOrigin = center
+                swipeOrigin = nil
                 swipeSent = false
                 multiMode = .system
+                swipeArmCandidate = (center: center, span: count == 4 ? Self.maximumSpan(Array(contacts.values)) : 0)
             } else if multiMode == .system {
                 multiMode = systemSwipeCompleted ? .system : .undecided
                 swipeSent = systemSwipeCompleted
@@ -409,24 +429,13 @@ public struct TrackpadGestureEngine: Sendable {
                 spaceSwitchSent = false
                 edgeSwipeSent = false
                 recentTwoFingerDeltas = []
-                // A three-finger interlude must not chain into the next
-                // two-finger tap's smart zoom.
+            }
+            // A three-finger interlude must not chain into the next two-finger
+            // tap's smart zoom — but a single-finger lead-in must keep the chain
+            // alive, because every two-finger contact group starts as one finger.
+            if count >= 3 {
                 lastTwoFingerTap = nil
                 twoFingerTapCandidate = false
-            }
-            // The three-finger drag owns the whole contact group: it commits on
-            // the first movement, so any finger-count change ends it (button
-            // down must not survive into a swipe or a pinch), and with the drag
-            // binding enabled a group that reaches three fingers starts one.
-            if threeFingerDragActive {
-                if count != 3 { endThreeFingerDrag(actions: &actions) }
-            } else if count == 3, mapping.isEnabled(.threeFingerDrag) {
-                threeFingerDragActive = true
-                suppressTap = true
-                actions.append(.leftDown)
-            }
-            if count == 4 {
-                fourFingerSpanOrigin = Self.maximumSpan(Array(contacts.values))
             }
             // A second finger inside the smart-zoom window arms the candidate,
             // exactly like `tapDragCandidate` does for the single-finger chain.
@@ -438,6 +447,25 @@ public struct TrackpadGestureEngine: Sendable {
                 twoFingerTapCandidate = false
             }
             if count == 2 { lastTwoFingerTap = nil }
+        }
+
+        // Arm the system gestures once the finger count has settled, and start
+        // the three-finger drag with them: a drag that armed mid-placement
+        // would press the button transiently while a fourth finger is still
+        // landing, and a swipe fired mid-placement would latch the group and
+        // swallow the four-finger gesture entirely.
+        if count >= 3, let candidate = swipeArmCandidate,
+           now - lastCountChangeAt >= thresholds.swipeArmDelay {
+            swipeOrigin = candidate.center
+            fourFingerSpanOrigin = candidate.span
+            swipeArmCandidate = nil
+        }
+        if threeFingerDragActive {
+            if count != 3 { endThreeFingerDrag(actions: &actions) }
+        } else if count == 3, mapping.isEnabled(.threeFingerDrag), swipeOrigin != nil {
+            threeFingerDragActive = true
+            suppressTap = true
+            actions.append(.leftDown)
         }
 
         groupTravel = max(groupTravel, (center - groupCentroid).length)
@@ -526,8 +554,12 @@ public struct TrackpadGestureEngine: Sendable {
                     let delta = center - lastCentroid
                     if delta.length > 0 { actions.append(.relativeMove(delta)) }
                 }
-            } else if !swipeSent, let swipeOrigin,
+            } else if !swipeSent, maximumContacts < 4, let swipeOrigin,
                       let direction = SwipeDirection.from(center - swipeOrigin, threshold: thresholds.swipeDistance) {
+                // `maximumContacts < 4`: once four contacts were seen in this
+                // group the group belongs to the four-finger gestures — a
+                // three-finger swipe firing here would make every four-finger
+                // operation look like a three-finger one.
                 let gesture: TrackpadGesture
                 switch direction {
                 case .up: gesture = .threeFingerSwipeUp
@@ -548,7 +580,7 @@ public struct TrackpadGestureEngine: Sendable {
             // recognized gesture latches the group, so a stroke whose binding is
             // off can still fall through to the horizontal swipe.
             let span = Self.maximumSpan(Array(contacts.values))
-            if fourFingerSpanOrigin > 0, abs(span - fourFingerSpanOrigin) > thresholds.pinchDistanceChange {
+            if fourFingerSpanOrigin > 0, abs(span - fourFingerSpanOrigin) > thresholds.fourFingerSpanChange {
                 let gesture: TrackpadGesture = span < fourFingerSpanOrigin ? .fourFingerPinch : .fourFingerSpread
                 if let action = systemActionIfEnabled(gesture, direction: .up) {
                     actions.append(.system(action))
@@ -575,6 +607,7 @@ public struct TrackpadGestureEngine: Sendable {
         }
 
         lastCentroid = center
+        if count >= 2 { lastTwoFingerCentroid = center }
         previousDistance = distance
         lastCount = count
         return actions
@@ -605,8 +638,8 @@ public struct TrackpadGestureEngine: Sendable {
     /// must have started inside the right-edge band and the centroid must have
     /// travelled clearly leftwards past `edgeSwipeDistance`.
     private func edgeSwipeAction(center: InputPoint) -> TrackpadAction? {
-        guard groupStartedAtRightEdge else { return nil }
         let travel = center - edgeSwipeOrigin
+        guard groupStartedAtRightEdge else { return nil }
         guard travel.x <= -thresholds.edgeSwipeDistance, abs(travel.x) > abs(travel.y) else { return nil }
         return systemActionIfEnabled(.twoFingerRightEdgeSwipe, direction: .left).map { .system($0) }
     }
@@ -619,7 +652,11 @@ public struct TrackpadGestureEngine: Sendable {
         guard let first = recentTwoFingerDeltas.first, recentTwoFingerDeltas.count >= 2 else { return nil }
         let duration = now - first.time
         guard duration > 0.02 else { return nil }
-        let net = recentTwoFingerDeltas.reduce(InputPoint.zero) { $0 + $1.delta }
+        // Drop the first delta like the poster's scroll-velocity window does:
+        // it belongs to the interval *before* the window's first timestamp, so
+        // counting it divides k movements by k-1 intervals and inflates slow
+        // scrolls past the flick threshold.
+        let net = recentTwoFingerDeltas.dropFirst().reduce(InputPoint.zero) { $0 + $1.delta }
         guard abs(net.x) > abs(net.y) * 4 else { return nil }
         guard abs(net.x) / duration >= thresholds.spaceSwitchFlickSpeed else { return nil }
         guard mapping.isEnabled(.twoFingerHorizontalSwipe) else { return nil }
@@ -706,6 +743,9 @@ public struct TrackpadGestureEngine: Sendable {
         tapCandidateClickCount = 1
         tapDragging = false
         twoFingerTapCandidate = false
+        lastTwoFingerCentroid = nil
+        swipeArmCandidate = nil
+        lastCountChangeAt = 0
         spaceSwitchSent = false
         recentTwoFingerDeltas = []
         groupStartedAtRightEdge = false

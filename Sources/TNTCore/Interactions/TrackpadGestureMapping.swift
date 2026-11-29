@@ -319,6 +319,12 @@ public struct TrackpadThresholds: Equatable, Sendable {
     public var magnificationEpsilon: Double
     /// Right-hand fraction of the pad that turns a physical click into a right click.
     public var rightClickZoneRatio: Double
+    /// Span change (largest pairwise distance) a four-finger group needs before
+    /// it counts as pinch-in/spread-out. Deliberately much larger than the
+    /// two-finger `pinchDistanceChange`: the device reports one contact per
+    /// report, so a swipe produces per-report transient span changes, and a
+    /// two-digit threshold would hijack every four-finger swipe.
+    public var fourFingerSpanChange: Double
     /// A two-finger contact must start inside this right-hand fraction of the pad
     /// to be an edge swipe for Notification Center.
     public var rightEdgeZoneRatio: Double
@@ -330,6 +336,13 @@ public struct TrackpadThresholds: Equatable, Sendable {
     /// horizontal scroll drag stays an order of magnitude below this; a flick is
     /// a short burst. The pad's raw span is 2751 × 1771 units.
     public var spaceSwitchFlickSpeed: Double
+    /// Fingers land one by one, so a contact group's count changes for a few
+    /// hundred milliseconds. System gestures (three/four-finger swipes,
+    /// pinch/spread, three-finger drag) arm only after the count has been
+    /// stable this long — otherwise a three-finger swipe fires mid-placement
+    /// and latches the whole group before a four-finger gesture can ever be
+    /// recognized.
+    public var swipeArmDelay: TimeInterval
 
     public init(
         contactStaleness: TimeInterval = 0.08,
@@ -342,6 +355,8 @@ public struct TrackpadThresholds: Equatable, Sendable {
         swipeDistance: Double = 200,
         magnificationEpsilon: Double = 0.0001,
         rightClickZoneRatio: Double = 0.72,
+        fourFingerSpanChange: Double = 150,
+        swipeArmDelay: TimeInterval = 0.08,
         rightEdgeZoneRatio: Double = 0.85,
         edgeSwipeDistance: Double = 150,
         spaceSwitchFlickSpeed: Double = 1500
@@ -356,6 +371,8 @@ public struct TrackpadThresholds: Equatable, Sendable {
         self.swipeDistance = swipeDistance
         self.magnificationEpsilon = magnificationEpsilon
         self.rightClickZoneRatio = rightClickZoneRatio
+        self.fourFingerSpanChange = fourFingerSpanChange
+        self.swipeArmDelay = swipeArmDelay
         self.rightEdgeZoneRatio = rightEdgeZoneRatio
         self.edgeSwipeDistance = edgeSwipeDistance
         self.spaceSwitchFlickSpeed = spaceSwitchFlickSpeed

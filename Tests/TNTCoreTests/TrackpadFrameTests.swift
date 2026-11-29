@@ -1156,14 +1156,19 @@ final class TrackpadGestureMappingTests: XCTestCase {
         // 150 px of three-finger travel: above an injected 100 px threshold,
         // below the shipped 200 px one.
         func swipe(travel: UInt16) -> [TrackpadAction] {
-            var engine = TrackpadGestureEngine(thresholds: TrackpadThresholds(swipeDistance: Double(travel) / 1.5))
             let base: [(UInt8, UInt16, UInt16)] = [(0, 100, 400), (1, 300, 400), (2, 500, 400)]
+            let steps = multiFingerSteps(
+                base: base,
+                moves: base.map { ($0.0, $0.1, UInt16($0.2 - travel)) }
+            )
             var actions: [TrackpadAction] = []
-            for (id, x, y) in base {
-                actions += engine.process(report: pad(id: id, x: x, y: y, scan: 1), timestamp: Double(id) * 0.001)
-            }
-            for (id, x, y) in base {
-                actions += engine.process(report: pad(id: id, x: x, y: y - travel, scan: 2), timestamp: 0.01 + Double(id) * 0.001)
+            var engine = TrackpadGestureEngine(thresholds: TrackpadThresholds(swipeDistance: Double(travel) / 1.5))
+            for item in steps {
+                actions += engine.process(
+                    report: pad(id: item.id, x: item.x, y: item.y, tip: item.tip,
+                                scan: UInt16(truncatingIfNeeded: Int(item.time * 1000)), button: item.button),
+                    timestamp: item.time
+                )
             }
             return actions
         }
@@ -1173,14 +1178,18 @@ final class TrackpadGestureMappingTests: XCTestCase {
         XCTAssertFalse(swipe(travel: 150).isEmpty)
 
         // Same travel with the shipped 200 px threshold stays silent.
-        var shipped = TrackpadGestureEngine()
-        let base: [(UInt8, UInt16, UInt16)] = [(0, 100, 400), (1, 300, 400), (2, 500, 400)]
+        let shippedSteps = multiFingerSteps(
+            base: [(0, 100, 400), (1, 300, 400), (2, 500, 400)],
+            moves: [(0, 100, 250), (1, 300, 250), (2, 500, 250)]
+        )
         var actions: [TrackpadAction] = []
-        for (id, x, y) in base {
-            actions += shipped.process(report: pad(id: id, x: x, y: y, scan: 1), timestamp: Double(id) * 0.001)
-        }
-        for (id, x, y) in base {
-            actions += shipped.process(report: pad(id: id, x: x, y: y - 150, scan: 2), timestamp: 0.01 + Double(id) * 0.001)
+        var shipped = TrackpadGestureEngine()
+        for item in shippedSteps {
+            actions += shipped.process(
+                report: pad(id: item.id, x: item.x, y: item.y, tip: item.tip,
+                            scan: UInt16(truncatingIfNeeded: Int(item.time * 1000)), button: item.button),
+                timestamp: item.time
+            )
         }
         XCTAssertFalse(actions.contains(.system(.missionControl)),
                        "150 px is below the shipped 200 px threshold")
@@ -1199,6 +1208,32 @@ final class TrackpadGestureMappingTests: XCTestCase {
         at time: TimeInterval
     ) -> PadStep {
         (id: id, x: x, y: y, tip: tip, button: button, time: time)
+    }
+
+    /// Builds a realistic multi-finger stream: fingers land one by one, then
+    /// **every finger reports at ~100 Hz** while the group settles (the real
+    /// device streams held contacts continuously — a silent gap would trip
+    /// `contactStaleness` and drop the fingers), and the move phase starts
+    /// after the arm delay has elapsed.
+    private func multiFingerSteps(
+        base: [(UInt8, UInt16, UInt16)],
+        moves: [(UInt8, UInt16, UInt16)],
+        holdUntil: TimeInterval = 0.09,
+        moveAt: TimeInterval = 0.10
+    ) -> [PadStep] {
+        var steps: [PadStep] = []
+        for (index, finger) in base.enumerated() {
+            steps.append(step(finger.0, finger.1, finger.2, at: Double(index) * 0.001))
+        }
+        var time = 0.01
+        while time < holdUntil {
+            for finger in base { steps.append(step(finger.0, finger.1, finger.2, at: time)) }
+            time += 0.01
+        }
+        for (index, finger) in moves.enumerated() {
+            steps.append(step(finger.0, finger.1, finger.2, at: moveAt + Double(index) * 0.001))
+        }
+        return steps
     }
 
     private func run(
@@ -1315,60 +1350,82 @@ final class TrackpadGestureMappingTests: XCTestCase {
                 step(0, 1500, 1300, tip: false, button: true, at: 0.05),
             ], .currentBehavior),
             // 150 counts of three-finger travel is a swipe only when the distance
-            // required is lowered below it.
-            ("swipeDistance", TrackpadThresholds(swipeDistance: 100), [
-                step(0, 100, 400, at: 0),
-                step(1, 300, 400, at: 0.001),
-                step(2, 500, 400, at: 0.002),
-                step(0, 100, 250, at: 0.03),
-                step(1, 300, 250, at: 0.031),
-                step(2, 500, 250, at: 0.032),
-            ], .currentBehavior),
+            // required is lowered below it. The move starts after the arm delay.
+            ("swipeDistance", TrackpadThresholds(swipeDistance: 100), multiFingerSteps(
+                base: [(0, 100, 400), (1, 300, 400), (2, 500, 400)],
+                moves: [(0, 100, 250), (1, 300, 250), (2, 500, 250)]
+            ), .currentBehavior),
             // A two-finger stroke starting at x=2400 (87% of the span) starts in
             // the right-edge band only when the zone ratio is at its shipped 0.85;
             // the raised 0.9 keeps the same stroke a plain scroll.
             ("rightEdgeZoneRatio", TrackpadThresholds(rightEdgeZoneRatio: 0.9), [
-                step(0, 2400, 900, at: 0),
-                step(1, 2500, 900, at: 0.001),
-                step(0, 2360, 900, at: 0.05),
-                step(1, 2460, 900, at: 0.051),
-                step(0, 2320, 900, at: 0.10),
-                step(1, 2420, 900, at: 0.101),
-                step(0, 2280, 900, at: 0.15),
-                step(1, 2380, 900, at: 0.151),
-                step(0, 2240, 900, at: 0.20),
-                step(1, 2340, 900, at: 0.201),
-                step(0, 2200, 900, at: 0.25),
-                step(1, 2300, 900, at: 0.251),
+                // Vertical pair so the two-finger distance never changes, and a
+                // continuous ~50 Hz cadence (real hardware) so the windowed
+                // velocity stays a slow 1000/s, below the flick threshold: the
+                // edge band is the only discriminator here.
+                step(0, 2400, 800, at: 0),
+                step(1, 2400, 1000, at: 0.001),
+                step(0, 2360, 800, at: 0.02),
+                step(1, 2360, 1000, at: 0.04),
+                step(0, 2320, 800, at: 0.06),
+                step(1, 2320, 1000, at: 0.08),
+                step(0, 2280, 800, at: 0.10),
+                step(1, 2280, 1000, at: 0.12),
+                step(0, 2240, 800, at: 0.14),
+                step(1, 2240, 1000, at: 0.16),
+                step(0, 2200, 800, at: 0.18),
+                step(1, 2200, 1000, at: 0.20),
+                step(0, 2160, 800, at: 0.22),
+                step(1, 2160, 1000, at: 0.24),
+                step(0, 2120, 800, at: 0.26),
+                step(1, 2120, 1000, at: 0.28),
             ], .macBookReference),
             // 120 counts of leftward travel from the right edge opens
             // Notification Center only when the edge travel threshold is lowered
             // below it; the shipped 150 keeps it a scroll.
             ("edgeSwipeDistance", TrackpadThresholds(edgeSwipeDistance: 100), [
-                step(0, 2500, 900, at: 0),
-                step(1, 2600, 900, at: 0.001),
-                step(0, 2460, 900, at: 0.05),
-                step(1, 2560, 900, at: 0.051),
-                step(0, 2420, 900, at: 0.10),
-                step(1, 2520, 900, at: 0.101),
-                step(0, 2380, 900, at: 0.15),
-                step(1, 2480, 900, at: 0.151),
+                step(0, 2500, 800, at: 0),
+                step(1, 2500, 1000, at: 0.001),
+                step(0, 2460, 800, at: 0.02),
+                step(1, 2460, 1000, at: 0.04),
+                step(0, 2420, 800, at: 0.06),
+                step(1, 2420, 1000, at: 0.08),
+                step(0, 2380, 800, at: 0.10),
+                step(1, 2380, 1000, at: 0.12),
+                step(0, 2340, 800, at: 0.14),
+                step(1, 2340, 1000, at: 0.16),
+                step(0, 2300, 800, at: 0.18),
+                step(1, 2300, 1000, at: 0.20),
             ], .macBookReference),
             // 100 counts per 20 ms (5000 units/s) is a space-switching flick at
             // the shipped 1500 speed limit and stays a scroll above 12000.
             ("spaceSwitchFlickSpeed", TrackpadThresholds(spaceSwitchFlickSpeed: 12000), [
-                step(0, 1000, 900, at: 0),
-                step(1, 1300, 900, at: 0.001),
-                step(0, 1100, 900, at: 0.02),
-                step(1, 1400, 900, at: 0.021),
-                step(0, 1200, 900, at: 0.04),
-                step(1, 1500, 900, at: 0.041),
-                step(0, 1300, 900, at: 0.06),
-                step(1, 1600, 900, at: 0.061),
+                step(0, 1000, 800, at: 0),
+                step(1, 1000, 1100, at: 0.001),
+                step(0, 1100, 800, at: 0.02),
+                step(1, 1100, 1100, at: 0.021),
+                step(0, 1200, 800, at: 0.04),
+                step(1, 1200, 1100, at: 0.041),
+                step(0, 1300, 800, at: 0.06),
+                step(1, 1300, 1100, at: 0.061),
             ], .macBookReference),
+            // A 200-count four-finger convergence opens Launchpad only when the
+            // span-change threshold sits below it; raised to 400 the same stroke
+            // stays silent (and cannot become a swipe: the centroid is still).
+            ("fourFingerSpanChange", TrackpadThresholds(fourFingerSpanChange: 400), multiFingerSteps(
+                base: [(0, 500, 900), (1, 1000, 900), (2, 1500, 900), (3, 2000, 900)],
+                moves: [(0, 600, 900), (1, 900, 900), (2, 1400, 900), (3, 1900, 900)]
+            ), .macBookReference),
+            // A three-finger swipe only fires after the finger count has been
+            // stable for the arm delay: the shipped 0.08 s arms in time, an
+            // injected 0.5 s keeps the whole short stroke disarmed.
+            ("swipeArmDelay", TrackpadThresholds(swipeArmDelay: 0.5), multiFingerSteps(
+                base: [(0, 500, 400), (1, 800, 400), (2, 1100, 400)],
+                moves: [(0, 500, 650), (1, 800, 650), (2, 1100, 650)]
+            ), .macBookReference),
         ]
 
-        XCTAssertEqual(cases.count, 13)
+        XCTAssertEqual(cases.count, 15)
         for (name, injected, steps, mapping) in cases {
             let injectedActions = run(steps, thresholds: injected, mapping: mapping)
             let defaultActions = run(steps, thresholds: defaults, mapping: mapping)
@@ -1407,8 +1464,239 @@ final class TrackpadGestureMappingTests: XCTestCase {
         XCTAssertEqual(thresholds.swipeDistance, 200)
         XCTAssertEqual(thresholds.magnificationEpsilon, 0.0001)
         XCTAssertEqual(thresholds.rightClickZoneRatio, 0.72)
+        XCTAssertEqual(thresholds.fourFingerSpanChange, 150)
+        XCTAssertEqual(thresholds.swipeArmDelay, 0.08)
         XCTAssertEqual(thresholds.rightEdgeZoneRatio, 0.85)
         XCTAssertEqual(thresholds.edgeSwipeDistance, 150)
         XCTAssertEqual(thresholds.spaceSwitchFlickSpeed, 1500)
+    }
+
+    // MARK: - The MacBook mapping drives the recognizers
+
+    /// The system gestures no longer hardcode their actions: whatever
+    /// `macBookReference` binds is what fires, and `currentBehavior` keeps the
+    /// shipped bindings through the very same code path.
+    func testMacBookMappingDrivesSystemSwipes() {
+        // Three fingers moving down 250: App Exposé, not Show Desktop.
+        let down = multiFingerSteps(
+            base: [(0, 500, 400), (1, 800, 400), (2, 1100, 400)],
+            moves: [(0, 500, 650), (1, 800, 650), (2, 1100, 650)]
+        )
+        XCTAssertTrue(run(down, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.appExpose)))
+        XCTAssertTrue(run(down, thresholds: .currentBehavior).contains(.system(.showDesktop)))
+
+        // Three fingers moving right 250: switch spaces, not Cmd+Tab.
+        let right = multiFingerSteps(
+            base: [(0, 500, 400), (1, 800, 400), (2, 1100, 400)],
+            moves: [(0, 750, 400), (1, 1050, 400), (2, 1350, 400)]
+        )
+        XCTAssertTrue(run(right, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.switchDesktop(.right))))
+        XCTAssertTrue(run(right, thresholds: .currentBehavior).contains(.system(.switchApplication(.right))))
+
+        // Four fingers moving up 250: Mission Control (previously ignored).
+        let up = multiFingerSteps(
+            base: [(0, 500, 900), (1, 800, 900), (2, 1100, 900), (3, 1400, 900)],
+            moves: [(0, 500, 650), (1, 800, 650), (2, 1100, 650), (3, 1400, 650)]
+        )
+        XCTAssertTrue(run(up, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.missionControl)))
+
+        // Four fingers converging: Launchpad. Diverging: Show Desktop. The span
+        // check fires before any swipe direction, and a span change with no
+        // binding must not latch the group (a stroke whose gesture is off can
+        // still be a horizontal swipe). One contact moves per report, so the
+        // per-report transient span change must stay below the 150 threshold.
+        let pinch = multiFingerSteps(
+            base: [(0, 500, 900), (1, 1000, 900), (2, 1500, 900), (3, 2000, 900)],
+            moves: [(0, 600, 900), (1, 900, 900), (2, 1400, 900), (3, 1900, 900)]
+        )
+        XCTAssertTrue(run(pinch, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.launchpad)))
+        XCTAssertFalse(run(pinch, thresholds: .currentBehavior).contains(.system(.launchpad)))
+
+        let spread = multiFingerSteps(
+            base: [(0, 600, 900), (1, 900, 900), (2, 1400, 900), (3, 1900, 900)],
+            moves: [(0, 500, 900), (1, 1000, 900), (2, 1500, 900), (3, 2000, 900)]
+        )
+        XCTAssertTrue(run(spread, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.showDesktop)))
+    }
+
+    /// Once four contacts were seen in a group, three-finger gestures yield —
+    /// otherwise every four-finger operation would also (or instead) fire the
+    /// three-finger binding.
+    func testThreeFingerGesturesYieldOnceFourContactsWereSeen() {
+        let base = [(UInt8(0), UInt16(500), UInt16(900)),
+                    (UInt8(1), UInt16(800), UInt16(900)),
+                    (UInt8(2), UInt16(1100), UInt16(900)),
+                    (UInt8(3), UInt16(1400), UInt16(900))]
+        var steps: [PadStep] = []
+        for (index, finger) in base.enumerated() {
+            steps.append(step(finger.0, finger.1, finger.2, at: Double(index) * 0.001))
+        }
+        var time = 0.01
+        while time < 0.09 {
+            for finger in base { steps.append(step(finger.0, finger.1, finger.2, at: time)) }
+            time += 0.01
+        }
+        // The fourth finger lifts; the remaining three then travel 250 down.
+        steps.append(step(3, 1400, 900, tip: false, at: 0.09))
+        for finger in base.dropLast() {
+            steps.append(step(finger.0, finger.1, finger.2 + 250, at: 0.10))
+        }
+        let actions = run(steps, thresholds: .currentBehavior, mapping: .macBookReference)
+        XCTAssertFalse(actions.contains(.system(.appExpose)))
+        XCTAssertFalse(actions.contains(.system(.missionControl)))
+        XCTAssertFalse(actions.contains(.system(.switchDesktop(.right))))
+
+        // With only ever three contacts the same stroke fires normally.
+        let three = Array(base.dropLast())
+        var threeSteps: [PadStep] = []
+        for (index, finger) in three.enumerated() {
+            threeSteps.append(step(finger.0, finger.1, finger.2, at: Double(index) * 0.001))
+        }
+        time = 0.01
+        while time < 0.09 {
+            for finger in three { threeSteps.append(step(finger.0, finger.1, finger.2, at: time)) }
+            time += 0.01
+        }
+        for finger in three {
+            threeSteps.append(step(finger.0, finger.1, finger.2 + 250, at: 0.10))
+        }
+        XCTAssertTrue(run(threeSteps, thresholds: .currentBehavior, mapping: .macBookReference)
+            .contains(.system(.appExpose)))
+    }
+
+    func testMacBookMappingDisablesLookupAndFourFingerTap() {
+        let threeFingerTap: [PadStep] = [
+            step(0, 500, 400, at: 0), step(1, 800, 400, at: 0.001), step(2, 1100, 400, at: 0.002),
+            step(0, 500, 400, tip: false, at: 0.05),
+            step(1, 800, 400, tip: false, at: 0.051),
+            step(2, 1100, 400, tip: false, at: 0.052),
+        ]
+        XCTAssertFalse(
+            run(threeFingerTap, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.spotlight)),
+            "Look Up has no public trigger, so the tap ships off under the MacBook mapping"
+        )
+        XCTAssertTrue(run(threeFingerTap, thresholds: .currentBehavior).contains(.system(.spotlight)))
+
+        let fourFingerTap: [PadStep] = [
+            step(0, 500, 400, at: 0), step(1, 800, 400, at: 0.001), step(2, 1100, 400, at: 0.002), step(3, 1400, 400, at: 0.003),
+            step(0, 500, 400, tip: false, at: 0.05),
+            step(1, 800, 400, tip: false, at: 0.051),
+            step(2, 1100, 400, tip: false, at: 0.052),
+            step(3, 1400, 400, tip: false, at: 0.053),
+        ]
+        XCTAssertFalse(
+            run(fourFingerTap, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.notificationCenter))
+        )
+        XCTAssertTrue(run(fourFingerTap, thresholds: .currentBehavior).contains(.system(.notificationCenter)))
+    }
+
+    /// macOS's Accessibility three-finger drag: button down when the third
+    /// finger lands, pointer follows the centroid, release on lift — and the
+    /// horizontal travel never becomes a swipe.
+    func testThreeFingerDragFollowsTheMacOSAccessibilityModel() {
+        let mapping = TrackpadGestureMapping.macBookReference.withEnabled(true, for: .threeFingerDrag)
+        var steps: [PadStep] = multiFingerSteps(
+            base: [(0, 500, 900), (1, 800, 900), (2, 1100, 900)],
+            moves: [(0, 560, 900), (1, 860, 900), (2, 1160, 900)],
+            holdUntil: 0.09, moveAt: 0.10
+        )
+        // Second drag step and the lifts: gaps stay under contactStaleness.
+        steps.append(contentsOf: [
+            step(0, 620, 900, at: 0.13), step(1, 920, 900, at: 0.131), step(2, 1220, 900, at: 0.132),
+            step(0, 620, 900, tip: false, at: 0.20),
+            step(1, 920, 900, tip: false, at: 0.201),
+            step(2, 1220, 900, tip: false, at: 0.202),
+        ])
+        let actions = run(steps, thresholds: .currentBehavior, mapping: mapping)
+        XCTAssertTrue(actions.contains(.leftDown), "the drag commits when the third finger lands")
+        // Each moved finger shifts the centroid by 20 (60 split across reports).
+        XCTAssertTrue(actions.contains(.relativeMove(InputPoint(x: 20, y: 0))))
+        XCTAssertTrue(actions.contains(.leftUp), "lifting releases the button")
+        XCTAssertFalse(actions.contains(.system(.switchDesktop(.right))))
+        XCTAssertFalse(actions.contains(.system(.switchApplication(.right))))
+    }
+
+    /// A two-finger double tap is the macOS smart zoom; with the gesture off the
+    /// same stroke is two plain secondary clicks.
+    func testTwoFingerDoubleTapTriggersSmartZoomOnlyWhenEnabled() {
+        func doubleTap(mapping: TrackpadGestureMapping) -> [TrackpadAction] {
+            let steps: [PadStep] = [
+                step(0, 500, 400, at: 0), step(1, 800, 400, at: 0.001),
+                step(0, 500, 400, tip: false, at: 0.04), step(1, 800, 400, tip: false, at: 0.041),
+                step(0, 520, 410, at: 0.15), step(1, 820, 410, at: 0.151),
+                step(0, 520, 410, tip: false, at: 0.19), step(1, 820, 410, tip: false, at: 0.191),
+            ]
+            return run(steps, thresholds: .currentBehavior, mapping: mapping)
+        }
+
+        let enabled = doubleTap(mapping: TrackpadGestureMapping.macBookReference.withEnabled(true, for: .smartZoom))
+        XCTAssertTrue(enabled.contains(.smartMagnify), "the second two-finger tap is smart zoom")
+        XCTAssertEqual(enabled.filter { $0 == .rightClick }.count, 1, "the first tap stays a secondary click")
+
+        let disabled = doubleTap(mapping: .macBookReference)
+        XCTAssertFalse(disabled.contains(.smartMagnify))
+        XCTAssertEqual(disabled.filter { $0 == .rightClick }.count, 2)
+    }
+
+    /// The Notification Center edge swipe fires once per group and closes the
+    /// scroll session with a proper ended phase.
+    func testRightEdgeSwipeOpensNotificationCenterAndEndsScrolling() {
+        // Vertical pair: the two-finger distance never changes, so the stroke
+        // stays in scroll mode and the edge band decides.
+        let steps: [PadStep] = [
+            step(0, 2500, 800, at: 0),
+            step(1, 2500, 1000, at: 0.001),
+            step(0, 2460, 800, at: 0.02),
+            step(1, 2460, 1000, at: 0.04),
+            step(0, 2420, 800, at: 0.06),
+            step(1, 2420, 1000, at: 0.08),
+            step(0, 2380, 800, at: 0.10),
+            step(1, 2380, 1000, at: 0.12),
+            step(0, 2340, 800, at: 0.14),
+            step(1, 2340, 1000, at: 0.16),
+            step(0, 2300, 800, at: 0.18),
+            step(1, 2300, 1000, at: 0.20),
+        ]
+        let actions = run(steps, thresholds: .currentBehavior, mapping: .macBookReference)
+        XCTAssertTrue(actions.contains(.system(.notificationCenter)))
+        // The scroll began before the travel threshold was reached, so its ended
+        // phase must arrive with the gesture switch.
+        XCTAssertTrue(actions.contains(.scroll(.zero, .ended)))
+        // Starting outside the right-edge band is never an edge swipe.
+        let outside: [PadStep] = [
+            step(0, 2000, 800, at: 0),
+            step(1, 2000, 1000, at: 0.001),
+            step(0, 1960, 800, at: 0.02),
+            step(1, 1960, 1000, at: 0.04),
+            step(0, 1920, 800, at: 0.06),
+            step(1, 1920, 1000, at: 0.08),
+            step(0, 1880, 800, at: 0.10),
+            step(1, 1880, 1000, at: 0.12),
+            step(0, 1840, 800, at: 0.14),
+            step(1, 1840, 1000, at: 0.16),
+            step(0, 1800, 800, at: 0.18),
+            step(1, 1800, 1000, at: 0.20),
+        ]
+        XCTAssertFalse(run(outside, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.notificationCenter)))
+    }
+
+    /// A fast horizontal two-finger flick switches spaces; a slow deliberate
+    /// drag stays a scroll.
+    func testTwoFingerHorizontalFlickSwitchesSpaces() {
+        let flick: [PadStep] = [
+            step(0, 1000, 800, at: 0),
+            step(1, 1000, 1100, at: 0.001),
+            step(0, 1100, 800, at: 0.02),
+            step(1, 1100, 1100, at: 0.021),
+            step(0, 1200, 800, at: 0.04),
+            step(1, 1200, 1100, at: 0.041),
+            step(0, 1300, 800, at: 0.06),
+            step(1, 1300, 1100, at: 0.061),
+        ]
+        let actions = run(flick, thresholds: .currentBehavior, mapping: .macBookReference)
+        XCTAssertTrue(actions.contains(.system(.switchDesktop(.right))))
+        XCTAssertTrue(actions.contains(.scroll(.zero, .ended)))
+        // The shipped behavior has no two-finger swipe at all.
+        XCTAssertFalse(run(flick, thresholds: .currentBehavior).contains(.system(.switchDesktop(.right))))
     }
 }

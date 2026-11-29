@@ -305,6 +305,8 @@ final class AppModel: ObservableObject {
     private var nativeDockRevealTouchActive = false
     private var nativeDockRevealAwaitingNextTouch = false
     private var trackpadEngine = TrackpadGestureEngine()
+    /// Throttle for the multi-finger frame diagnostics below.
+    private var lastMultiFingerLogAt: TimeInterval = 0
     private var keyboardTranslator = TNTGoKeyboardTranslator()
     private var touchDragDecision: Bool?
     private var touchOffset = InputPoint.zero
@@ -760,6 +762,13 @@ final class AppModel: ObservableObject {
         virtual.endTouch(id: virtualTouch.id)
     }
 
+    private func logMultiFingerTickIfDue(_ tick: TrackpadTick) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastMultiFingerLogAt >= 0.5 else { return }
+        lastMultiFingerLogAt = now
+        NSLog("TNT go multi-finger \(TrackpadProbeLog.tickLine(index: tick.index, tick: tick))")
+    }
+
     private func resetTrackpad() {
         for action in trackpadEngine.reset() { poster.post(action) }
         poster.releaseAll()
@@ -1002,6 +1011,12 @@ final class AppModel: ObservableObject {
                             nativePointerVisibility.pointerDeviceUsed()
                         }
                         poster.post(action)
+                    }
+                    // 多指帧诊断：识别器推理的正是这些帧，而触控 dext 接管复合
+                    // 接口后探针打不开它，统一日志是观察真机每帧触点数的唯一
+                    // 途径（0.5 s 节流）。
+                    if let tick = trackpadEngine.lastClosedTickEvent, tick.peakContactCount >= 3 {
+                        logMultiFingerTickIfDue(tick)
                     }
                 } else if id == RelativeMouseReport.reportID, let mouse = RelativeMouseReport(bytes: base, count: buffer.count) {
                     if nativeTouchActive && (mouse.deltaX != 0 || mouse.deltaY != 0) {

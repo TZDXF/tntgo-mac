@@ -212,9 +212,16 @@ final class InteractionTests: XCTestCase {
         for (id, point) in initial {
             _ = engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y)), timestamp: Double(id) * 0.005)
         }
+        // The device streams held contacts continuously; keep every finger fresh
+        // across the arm delay, then move.
+        for frame in 1...8 {
+            for (id, point) in initial {
+                _ = engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y)), timestamp: 0.01 * Double(frame))
+            }
+        }
         var actions: [TrackpadAction] = []
         for (id, point) in initial {
-            actions += engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y + 220)), timestamp: 0.05 + Double(id) * 0.005)
+            actions += engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y + 220)), timestamp: 0.09 + Double(id) * 0.005)
         }
         XCTAssertTrue(actions.contains(.system(.showDesktop)))
     }
@@ -229,9 +236,15 @@ final class InteractionTests: XCTestCase {
         for (id, point) in initial {
             _ = engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y)), timestamp: Double(id) * 0.005)
         }
+        // Keep every finger fresh across the arm delay, then swipe.
+        for frame in 1...8 {
+            for (id, point) in initial {
+                _ = engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y)), timestamp: 0.01 * Double(frame))
+            }
+        }
         var actions: [TrackpadAction] = []
         for (id, point) in initial {
-            actions += engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y - 220)), timestamp: 0.05 + Double(id) * 0.005)
+            actions += engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y - 220)), timestamp: 0.09 + Double(id) * 0.005)
         }
         XCTAssertTrue(actions.contains(.system(.missionControl)))
 
@@ -240,10 +253,10 @@ final class InteractionTests: XCTestCase {
         // gesture, never become a scroll or pinch.
         let remaining = [(0, InputPoint(x: a.x, y: 80)), (1, InputPoint(x: b.x, y: 80))]
         for (id, point) in remaining {
-            actions += engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y + 30)), timestamp: 0.06 + Double(id) * 0.005)
+            actions += engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y + 30)), timestamp: 0.10 + Double(id) * 0.005)
         }
         for (id, point) in remaining {
-            actions += engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y + 60)), timestamp: 0.07 + Double(id) * 0.005)
+            actions += engine.process(report: makePad(id: UInt8(id), x: UInt16(point.x), y: UInt16(point.y + 60)), timestamp: 0.11 + Double(id) * 0.005)
         }
         XCTAssertFalse(actions.contains { if case .scroll = $0 { return true }; return false })
         XCTAssertFalse(actions.contains { if case .magnify = $0 { return true }; return false })
