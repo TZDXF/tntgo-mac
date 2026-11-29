@@ -168,8 +168,16 @@ public struct TrackpadTick: Equatable, Sendable {
         return gap >= 0 && gap <= maximumGap
     }
 
-    /// Centroid of the contacts still down in this tick.
+    /// Centre of the contacts in this tick.
+    ///
+    /// For a two-finger frame this is `peakPairCentre`, i.e. the same
+    /// report-level points the rotation/pinch geometry uses, **not** the
+    /// resolved set: an empty-slot report (`id = 0 & tip = 0`) hides a real finger
+    /// from `resolve()`, which made the centroid jump onto the remaining finger
+    /// and flip the scroll axis mid-stroke. Other contact counts fall back to the
+    /// resolved centroid, which is what a one-finger or three-finger frame wants.
     public var centroid: InputPoint? {
+        if let centre = peakPairCentre { return centre }
         let points = resolvedContacts.map(\.point)
         guard !points.isEmpty else { return nil }
         let total = points.reduce(InputPoint.zero, +)
@@ -190,15 +198,135 @@ public struct TrackpadTick: Equatable, Sendable {
         return (points[0], points[1])
     }
 
-    /// Distance between the two contacts still down. Two-finger pinch and
-    /// rotate both need it, and both want an untorn contact pair, which is why
-    /// it is evaluated per tick rather than per report.
+    /// Distance between the two contacts still down **after resolution**. Two-finger
+    /// pinch and rotate need `peakPairDistance` instead: a frame closed with an
+    /// empty-slot report resolves to one contact and loses the pair entirely.
     public var firstTwoContactDistance: Double? {
         // Withheld while the tick is still open: a frame whose remaining
         // fingers have not been reported yet can momentarily look like a valid
         // two-contact pair, and a recognizer must never see that.
         guard isClosed, let pair = canonicalPairPoints else { return nil }
         return (pair.1 - pair.0).length
+    }
+
+    /// Last sample **still touching** for each contact id that was ever down,
+    /// ordered by id.
+    ///
+    /// This is the report-level pair, and it is deliberately *not* the resolved
+    /// set: the device closes a frame with an "empty slot" report
+    /// (`id = 0 & tip = 0`) that overwrites a real finger, so `resolve()` answers
+    /// "one finger" for a frame that really held two. Both ids are still in
+    /// `peakContactIDs`, and each finger's own last `tip == 1` sample is still in
+    /// `samples`, so the pair can be rebuilt without trusting the resolution.
+    /// A gesture recognizer that gates on the report-level count but then takes
+    /// its geometry from the resolved set therefore rejects exactly the frames it
+    /// was meant to accept — that is the "intermittent two-finger feature" bug.
+    /// When this contact id was down, as far as this tick's reports can tell.
+    ///
+    /// `firstDown` and `lift` are timestamps, not points: they are only used to
+    /// decide whether two contacts were **ever** on the pad at the same time.
+    private struct Presence {
+        var firstDown: TimeInterval
+        var lastDown: TimeInterval
+        var lastPoint: InputPoint
+        /// First report after `lastDown` that lifts this contact, if the tick
+        /// contains one.
+        var lift: TimeInterval?
+    }
+
+    private var presences: [UInt8: Presence] {
+        var result: [UInt8: Presence] = [:]
+        // Samples are in arrival order, so the first tip-on seen is the first
+        // down and the last tip-on is the last down.
+        for sample in samples {
+            guard sample.tipSwitch else {
+                if var presence = result[sample.contactID], presence.lift == nil,
+                   sample.timestamp >= presence.lastDown {
+                    presence.lift = sample.timestamp
+                    result[sample.contactID] = presence
+                }
+                continue
+            }
+            if var presence = result[sample.contactID] {
+                presence.lastDown = sample.timestamp
+                presence.lastPoint = sample.point
+                // A lift report followed by another tip-on is a new touch of the
+                // same id; the presence window restarts there.
+                if let lift = presence.lift, sample.timestamp > lift {
+                    presence.firstDown = sample.timestamp
+                    presence.lift = nil
+                }
+                result[sample.contactID] = presence
+            } else {
+                result[sample.contactID] = Presence(
+                    firstDown: sample.timestamp,
+                    lastDown: sample.timestamp,
+                    lastPoint: sample.point,
+                    lift: nil
+                )
+            }
+        }
+        return result
+    }
+
+    /// The two report-level contacts, but only when they were **on the pad at
+    /// the same time**.
+    ///
+    /// `peakContactIDs` alone answers "two ids were down somewhere in this tick",
+    /// which is not the same thing: a serial hand-off (finger 1 lifts, finger 2
+    /// lands, both within one `scanTime`) produced a "pair" of two fingers that
+    /// never touched the pad together. Their positions can be 90° apart, so the
+    /// next real frame measured a **−0.348 rad (−20°)** rotation that never
+    /// happened — and the per-frame clamp only catches the large angles, so the
+    /// leaked amount is exactly the angle between the two fingers.
+    ///
+    /// Evidence required: the later contact's first down is **before** the
+    /// earlier contact's lift report. A contact with no lift report in this tick
+    /// is still down, so it overlaps anything that started before its last down.
+    private var peakPairPoints: (InputPoint, InputPoint)? {
+        let ids = peakContactIDs
+        guard ids.count == 2 else { return nil }
+        let presence = presences
+        let ordered = ids.sorted()
+        guard let a = presence[ordered[0]], let b = presence[ordered[1]] else { return nil }
+        if let liftA = a.lift, b.firstDown >= liftA { return nil }
+        if let liftB = b.lift, a.firstDown >= liftB { return nil }
+        return (a.lastPoint, b.lastPoint)
+    }
+
+    /// Midpoint of the two simultaneously-present contacts, or `nil` when there
+    /// is no simultaneous pair. This is the pinch/rotation centre, and it must
+    /// come from the same report-level points as the geometry: an empty-slot
+    /// report makes the resolved centroid jump onto the surviving finger, which
+    /// flipped the axis from vertical to horizontal and back.
+    public var peakPairCentre: InputPoint? {
+        guard let pair = peakPairPoints else { return nil }
+        return InputPoint(x: (pair.0.x + pair.1.x) / 2, y: (pair.0.y + pair.1.y) / 2)
+    }
+
+    /// The two contact ids behind `peakPairPoints`, in id order.
+    public var peakPairIDs: (UInt8, UInt8)? {
+        let ids = peakContactIDs.sorted()
+        guard ids.count == 2, peakPairPoints != nil else { return nil }
+        return (ids[0], ids[1])
+    }
+
+    /// Distance between the two report-level contacts, measured at each
+    /// contact's own last touching sample. Withheld while the tick is still
+    /// open, exactly like `firstTwoContactDistance`.
+    public var peakPairDistance: Double? {
+        guard isClosed, let pair = peakPairPoints else { return nil }
+        return (pair.1 - pair.0).length
+    }
+
+    /// Angle of the report-level two-contact vector, in radians, stable under
+    /// report order (ids, not arrival order).
+    public var peakPairAngle: Double? {
+        guard isClosed, let pair = peakPairPoints else { return nil }
+        let dx = pair.1.x - pair.0.x
+        let dy = pair.1.y - pair.0.y
+        guard dx != 0 || dy != 0 else { return nil }
+        return atan2(dy, dx)
     }
 
     /// Angle of the vector from the lower-id contact to the higher-id contact,
@@ -444,9 +572,18 @@ public enum TrackpadProbeLog {
         tick: TrackpadTick
     ) -> String {
         let ids = tick.peakContactIDs.sorted()
-        let span = tick.firstTwoContactDistance.map { String(format: "%.0f", $0) } ?? "-"
+        // Same report-level points as the geometry: `firstTwoContactDistance` goes
+        // through `resolve()`, so an empty-slot frame printed `contacts=2` next to
+        // `firstTwoSpan=-`, which reads as a contradiction in a capture report.
+        let span = tick.peakPairDistance.map { String(format: "%.0f", $0) } ?? "-"
+        // Two ids that were never down together have no pair and therefore no
+        // span; say so instead of leaving the reader guessing.
+        // Only a **two**-id frame can be a hand-off: three or four fingers are a
+        // different gesture whose geometry is simply not a two-point pair, and
+        // labelling those `sequential=1` would mislead anyone reading a capture.
+        let sequential = ids.count == 2 && tick.peakPairDistance == nil ? " sequential=1" : ""
         let partial = tick.isPartial ? " partial=1" : ""
-        return "TICK \(index) scan=\(tick.scanTime) contacts=\(ids.count) ids=\(ids) firstTwoSpan=\(span)\(partial)"
+        return "TICK \(index) scan=\(tick.scanTime) contacts=\(ids.count) ids=\(ids) firstTwoSpan=\(span)\(sequential)\(partial)"
     }
 
     /// One `PADSTALL` diagnostic line, printed when a `scanTime` stops advancing.

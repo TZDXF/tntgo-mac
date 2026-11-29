@@ -106,6 +106,18 @@ final class AppModel: ObservableObject {
             poster.gesturesEnabled = gesturesEnabled
         }
     }
+    @Published var trackpadRotationEnabled: Bool {
+        didSet {
+            defaults.set(trackpadRotationEnabled, forKey: "trackpadRotationEnabled")
+            applyTwoFingerOptions()
+        }
+    }
+    @Published var trackpadAxisLockEnabled: Bool {
+        didSet {
+            defaults.set(trackpadAxisLockEnabled, forKey: "trackpadAxisLockEnabled")
+            applyTwoFingerOptions()
+        }
+    }
     @Published var pointerSpeed: Double {
         didSet {
             defaults.set(pointerSpeed, forKey: "pointerSpeed")
@@ -315,6 +327,9 @@ final class AppModel: ObservableObject {
         keyboardShortcutsEnabled = defaults.object(forKey: "keyboardShortcutsEnabled") as? Bool ?? true
         keyboardDictationHoldToTalk = defaults.bool(forKey: "keyboardDictationHoldToTalk")
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
+        // S2 features stay off until the pad's real geometry is measured (S0).
+        trackpadRotationEnabled = defaults.bool(forKey: "trackpadRotationEnabled")
+        trackpadAxisLockEnabled = defaults.bool(forKey: "trackpadAxisLockEnabled")
         gesturesEnabled = defaults.object(forKey: "gesturesEnabled") as? Bool ?? true
         pointerSpeed = defaults.object(forKey: "pointerSpeed") as? Double ?? 1.0
         virtualTrackpadSpeed = defaults.object(forKey: "virtualTrackpadSpeed") as? Double ?? 1.0
@@ -338,6 +353,7 @@ final class AppModel: ObservableObject {
         poster.touchReverseScroll = touchReverseScroll
         poster.tapToClick = tapToClick
         poster.gesturesEnabled = gesturesEnabled
+        applyTwoFingerOptions()
         poster.keyboardDictationHoldToTalk = keyboardDictationHoldToTalk
         hid.touchScreenExclusive = TouchRouting.shouldSeizeTouchScreen(
             virtualPanelVisible: virtualTrackpadVisible || virtualKeyboardVisible,
@@ -532,6 +548,21 @@ final class AppModel: ObservableObject {
         loginItemEnabled = SMAppService.mainApp.status == .enabled
     }
 
+    /// Keeps the engine's two-finger options and the poster's posting switches
+    /// in step. Every S2 feature defaults to off.
+    private func applyTwoFingerOptions() {
+        let options = TrackpadTwoFingerOptions(
+            rotationEnabled: trackpadRotationEnabled,
+            axisLockEnabled: trackpadAxisLockEnabled
+        )
+        // Turning the switches off mid-rotation returns the `ended` phase so the
+        // target app is told the rotation stopped instead of staying stuck.
+        for action in trackpadEngine.updateTwoFingerOptions(options) {
+            poster.post(action)
+        }
+        poster.rotationEnabled = trackpadRotationEnabled
+    }
+
     func resetGestures() {
         resetTouch()
         resetTrackpad()
@@ -645,7 +676,7 @@ final class AppModel: ObservableObject {
     }
 
     private func resetTrackpad() {
-        trackpadEngine.reset()
+        for action in trackpadEngine.reset() { poster.post(action) }
         poster.releaseAll()
     }
 

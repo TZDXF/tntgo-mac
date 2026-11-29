@@ -12,6 +12,15 @@ final class EventPoster {
     var touchReverseScroll = false
     var tapToClick = true
     var gesturesEnabled = true
+    /// Two-finger rotation, off until the pad geometry and the rotation field
+    /// are verified on hardware.
+    var rotationEnabled = false
+
+    /// The two-finger posting switchboard. Kept in `TNTCore` so its gates are
+    /// unit-tested; `EventPoster` never decides on its own.
+    private var actionGate: TrackpadActionGate {
+        TrackpadActionGate(gesturesEnabled: gesturesEnabled, rotationEnabled: rotationEnabled)
+    }
     var keyboardDictationHoldToTalk = false
     var displayBounds: () -> CGRect = { CGRect.null }
 
@@ -249,6 +258,19 @@ final class EventPoster {
             )
         case .magnify(let value, let phase):
             if gesturesEnabled { postMagnify(value: value, phase: phase, location: cursorLocation()) }
+        case .rotate(let radians, let phase):
+            // What gets posted is decided by `TrackpadActionGate`, which is
+            // covered by tests. Never filter on the value here: the ended phase
+            // carries 0 and dropping it leaves a target app in "rotating" state.
+            // Field 115 round-trips as 0.0 on this macOS anyway, so rotation is
+            // most likely inert on real hardware — which is why it ships off.
+            for post in actionGate.rotationPosts(for: .rotate(radians, phase)) {
+                guard case .rotate(let value, let postPhase) = post else { continue }
+                postRotate(radians: value, phase: postPhase, location: cursorLocation())
+            }
+        case .scrollAxisLock:
+            // The axis is already enforced in the recognizer; nothing to post.
+            break
         case .system(let action):
             if gesturesEnabled { postSystemAction(action) }
         }
@@ -730,6 +752,36 @@ final class EventPoster {
         event.setIntegerValueField(typeField, value: 29)
         event.setIntegerValueField(subtypeField, value: 8)
         event.setDoubleValueField(magnificationField, value: value)
+        event.setIntegerValueField(phaseField, value: phaseValue)
+        event.post(tap: .cghidEventTap)
+    }
+
+    /// Rotation keeps its own private-field block, separate from `postMagnify`,
+    /// so it cannot affect pinch or scrolling.
+    ///
+    /// This is **not** a graceful-failure path. Field 115 round-trips as `0.0`
+    /// on this macOS (checked with `setDoubleValueField`/`getDoubleValueField`),
+    /// so rotation most likely does nothing on real hardware. That is why it
+    /// ships switched off (`TrackpadActionGate`) and is not advertised as a
+    /// working capability. `CGEventField(rawValue:)` returns a value for every
+    /// input here (probed with 0 and 9999), so there is deliberately no
+    /// `guard let` pretending the field ids could be rejected.
+    private func postRotate(radians: Double, phase: GesturePhase, location: InputPoint) {
+        guard let event = CGEvent(source: nil) else { return }
+        let typeField = CGEventField(rawValue: 55)!
+        let subtypeField = CGEventField(rawValue: 110)!
+        let rotationField = CGEventField(rawValue: 115)!
+        let phaseField = CGEventField(rawValue: 132)!
+        let phaseValue: Int64
+        switch phase {
+        case .began: phaseValue = 1
+        case .changed: phaseValue = 2
+        case .ended: phaseValue = 4
+        }
+        event.location = CGPoint(x: location.x, y: location.y)
+        event.setIntegerValueField(typeField, value: 29)
+        event.setIntegerValueField(subtypeField, value: 8)
+        event.setDoubleValueField(rotationField, value: radians)
         event.setIntegerValueField(phaseField, value: phaseValue)
         event.post(tap: .cghidEventTap)
     }

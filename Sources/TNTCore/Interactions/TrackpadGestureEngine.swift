@@ -13,6 +13,14 @@ public enum TrackpadAction: Equatable, Sendable {
     case scroll(InputPoint, GesturePhase)
     case magnify(Double, GesturePhase)
     case system(SystemAction)
+    /// Two-finger rotation, phased like `magnify` so a target app can see the
+    /// gesture start and end instead of staying in "rotating" state forever.
+    /// Only emitted when the caller opts in; the Quartz field behind it is still
+    /// unverified.
+    case rotate(Double, GesturePhase)
+    /// The dominant scroll axis of the current contact. Emitted only when axis
+    /// lock is enabled.
+    case scrollAxisLock(TrackpadTwoFingerAxis)
 }
 
 /// Windows Precision Touchpad-style recognition over TNT go's contact stream.
@@ -89,6 +97,10 @@ public struct TrackpadGestureEngine: Sendable {
     public private(set) var lastClosedTickEventIndex: UInt64?
     /// Whether the last report closed a frame, i.e. `lastClosedTickEvent != nil`.
     public var closedTickThisReport: Bool { lastClosedTickEvent != nil }
+    /// Two-finger geometry track. Ships fully disabled; when every option is off
+    /// it emits nothing, so recognition output is unchanged.
+    private var twoFinger = TrackpadTwoFingerTrack()
+    private var twoFingerOptions = TrackpadTwoFingerOptions.disabled
 
     public init() {
         self.init(thresholds: .currentBehavior, mapping: .currentBehavior)
@@ -109,6 +121,26 @@ public struct TrackpadGestureEngine: Sendable {
 
     public var gestureThresholds: TrackpadThresholds { thresholds }
 
+    public var twoFingerTrackingOptions: TrackpadTwoFingerOptions { twoFingerOptions }
+
+    /// Enables the two-finger geometry features. Called from settings; the
+    /// defaults keep everything off.
+    ///
+    /// Turning both switches off mid-contact has to **end** a running rotation
+    /// session, not just forget it: `twoFinger.reset()` clears
+    /// `rotationActive` without emitting anything, which left the target app in
+    /// "rotating" state forever because it had seen `began` but never `ended`.
+    /// The actions are returned so the caller posts them.
+    @discardableResult
+    public mutating func updateTwoFingerOptions(_ options: TrackpadTwoFingerOptions) -> [TrackpadAction] {
+        twoFingerOptions = options
+        guard !options.rotationEnabled, !options.axisLockEnabled else { return [] }
+        var actions = twoFingerEndActions()
+        twoFinger.reset()
+        actions.append(contentsOf: endContinuousGestures())
+        return actions
+    }
+
     public mutating func updateThresholds(_ thresholds: TrackpadThresholds) {
         self.thresholds = thresholds
     }
@@ -119,8 +151,16 @@ public struct TrackpadGestureEngine: Sendable {
         self.mapping = mapping
     }
 
-    public mutating func reset() {
+    /// Full reset. Also closes a running rotation session first, for the same
+    /// reason as `updateTwoFingerOptions`: a reset that silently drops the
+    /// `ended` phase leaves the app stuck in "rotating" state.
+    @discardableResult
+    public mutating func reset() -> [TrackpadAction] {
+        let options = twoFingerOptions
+        let actions = twoFingerEndActions()
         self = Self(thresholds: thresholds, mapping: mapping)
+        twoFingerOptions = options
+        return actions
     }
 
     public mutating func process(report: TouchpadReport, timestamp: TimeInterval) -> [TrackpadAction] {
@@ -132,7 +172,41 @@ public struct TrackpadGestureEngine: Sendable {
         if let completed = update.completedTick {
             lastCompletedTick = completed
         }
-        return process(sample: update.sample)
+        var actions = process(sample: update.sample)
+        // S2 consumes only the tick this call really closed, never the latch.
+        if let completed = update.completedTick {
+            actions.append(contentsOf: twoFingerActions(for: completed, timestamp: timestamp))
+        }
+        return actions
+    }
+
+    /// Fingers all lifted: the two-finger track closes its contact, which has to
+    /// end a rotation session. Nothing is emitted while S2 is off.
+    private mutating func twoFingerEndActions() -> [TrackpadAction] {
+        let signals = twoFinger.endContact(options: twoFingerOptions)
+        return signals.map(Self.trackpadAction(for:))
+    }
+
+    /// Turns a closed tick into the S2 signals. Returns nothing while every
+    /// option is off, which is what keeps the default behavior identical.
+    private mutating func twoFingerActions(for tick: TrackpadTick, timestamp: TimeInterval) -> [TrackpadAction] {
+        // No early return when every option is off: `twoFingerOptions` *is*
+        // `TrackpadTwoFingerOptions.disabled` at that point, so `consume` already
+        // yields nothing while still keeping the dedupe/pairing baselines warm
+        // (enabling at runtime must not start from a stale pair). The old guard
+        // was a no-op with an identical call inside, so it is gone rather than
+        // pretended to be covered.
+        let signals = twoFinger.consume(tick: tick, options: twoFingerOptions, timestamp: timestamp)
+        return signals.map(Self.trackpadAction(for:))
+    }
+
+    private static func trackpadAction(for signal: TrackpadTwoFingerSignal) -> TrackpadAction {
+        switch signal {
+        case .rotateBegan: return .rotate(0, .began)
+        case .rotateChanged(let delta): return .rotate(delta, .changed)
+        case .rotateEnded: return .rotate(0, .ended)
+        case .axisLock(let axis): return .scrollAxisLock(axis)
+        }
     }
 
     /// Report-level entry point after framing. Deliberately not public: the
@@ -184,6 +258,7 @@ public struct TrackpadGestureEngine: Sendable {
         }
 
         if count == 0 {
+            actions.append(contentsOf: twoFingerEndActions())
             if groupActive {
                 actions.append(contentsOf: endContinuousGestures())
                 let duration = now - groupStart
@@ -295,8 +370,9 @@ public struct TrackpadGestureEngine: Sendable {
 
                 switch multiMode {
                 case .scroll:
-                    if delta.length > 0 {
-                        actions.append(.scroll(delta, scrollBegan ? .changed : .began))
+                    let filtered = axisFiltered(delta)
+                    if filtered.length > 0 {
+                        actions.append(.scroll(filtered, scrollBegan ? .changed : .began))
                         scrollBegan = true
                         suppressTap = true
                     }
@@ -342,6 +418,17 @@ public struct TrackpadGestureEngine: Sendable {
         previousDistance = distance
         lastCount = count
         return actions
+    }
+
+    /// Drops the minor axis once the contact is clearly one-directional.
+    /// Returns `delta` untouched while axis lock is off, which keeps the default
+    /// behavior identical.
+    private func axisFiltered(_ delta: InputPoint) -> InputPoint {
+        guard twoFingerOptions.axisLockEnabled, let axis = twoFinger.axis else { return delta }
+        switch axis {
+        case .horizontal: return InputPoint(x: delta.x, y: 0)
+        case .vertical: return InputPoint(x: 0, y: delta.y)
+        }
     }
 
     private mutating func endContinuousGestures() -> [TrackpadAction] {
