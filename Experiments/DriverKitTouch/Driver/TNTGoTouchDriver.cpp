@@ -81,9 +81,11 @@ kern_return_t TNTGoTouchDriver::Start_Impl(IOService *provider)
     //
     // Associating the service with the TNT go panel through displayUUID is what
     // makes WindowServer deliver real .direct touches to apps. The association
-    // can also make AppKit retain help tags at stale pointer locations, so a
-    // filter-only fallback remains available via TNTGO_HOVER_FILTER_ONLY=1; in
-    // that mode the main app supplies compatibility touch instead.
+    // also makes AppKit retain help tags at stale pointer locations on macOS
+    // 27.2.1. The default filter-only build omits displayUUID from both these
+    // properties and the generated IOKit personality; the main app then supplies
+    // compatibility touch. TNTGO_DIRECT_TOUCH=1 explicitly opts into the
+    // experimental associated mode.
     OSDictionary *properties = OSDictionary::withCapacity(2);
 #ifdef TNTGO_HOVER_FILTER_ONLY
     OSString *marker = OSString::withCString("DriverKitTouch hover-safe input filter");

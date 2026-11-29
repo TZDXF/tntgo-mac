@@ -46,7 +46,14 @@ COMMON_FLAGS=(
     -I"$DERIVED"
     "-DTNTGO_DISPLAY_UUID=\"$DISPLAY_UUID\""
 )
-if [[ "${TNTGO_HOVER_FILTER_ONLY:-0}" == "1" ]]; then
+# displayUUID currently makes AppKit retain status-item Help Tags at stale
+# pointer locations. Keep the hover-safe input filter as the default; direct
+# touch remains an explicit experiment until that WindowServer issue is fixed.
+HOVER_FILTER_ONLY="${TNTGO_HOVER_FILTER_ONLY:-1}"
+if [[ "${TNTGO_DIRECT_TOUCH:-0}" == "1" ]]; then
+    HOVER_FILTER_ONLY=0
+fi
+if [[ "$HOVER_FILTER_ONLY" == "1" ]]; then
     COMMON_FLAGS+=(-DTNTGO_HOVER_FILTER_ONLY=1)
 fi
 if [[ "$CONFIGURATION" == "release" ]]; then
@@ -65,6 +72,15 @@ fi
     -o "$DEXT/$DEXT_ID"
 
 sed "s/__DISPLAY_UUID__/$DISPLAY_UUID/g" "$ROOT/Driver/Info.plist" > "$DEXT/Info.plist"
+if [[ "$HOVER_FILTER_ONLY" == "1" ]]; then
+    # A matching property is copied to the event service by Apple's superclass
+    # before Start_Impl runs. Removing only the SetProperties call is therefore
+    # insufficient: the generated personality must not contain displayUUID.
+    plutil -remove \
+        'IOKitPersonalities.TNT go 31CE:5101 Touch Screen.displayUUID' "$DEXT/Info.plist"
+    plutil -remove \
+        'IOKitPersonalities.TNT go 31CE:5101 Touch Screen.DisplayIntegrated' "$DEXT/Info.plist"
+fi
 cp "$ROOT/Host/Info.plist" "$APP/Contents/Info.plist"
 plutil -lint "$DEXT/Info.plist" "$APP/Contents/Info.plist"
 
@@ -97,5 +113,10 @@ fi
 codesign --verify --strict "$DEXT"
 codesign --verify --strict "$APP"
 
-printf '\nBuilt: %s\nDext displayUUID: %s\n' "$APP" "$DISPLAY_UUID"
+printf '\nBuilt: %s\n' "$APP"
+if [[ "$HOVER_FILTER_ONLY" == "1" ]]; then
+    printf 'Dext mode: hover-safe input filter (no displayUUID)\n'
+else
+    printf 'Dext mode: experimental direct touch\ndisplayUUID: %s\n' "$DISPLAY_UUID"
+fi
 printf 'Embedded extension: %s\n' "$DEXT"

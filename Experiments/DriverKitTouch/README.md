@@ -29,21 +29,23 @@ Event Service 能否通过 `displayUUID` 与显示器关联，进而让 AppKit �
 可能因缺少 `displayUUID` 而拒绝关联 Digitizer。这是尚未被 Apple 公开文档确认的私有
 行为，本实验只验证，不修改 Feature Flags、WindowServer、SIP 或系统文件。
 
-## 复合接口指针过滤（Dext 6）
+## 复合接口指针过滤（默认模式）
 
 macOS 27.2.1 下，TNT go 接入后，Apple 原生 HID Event Driver 可能把其他鼠标的
 普通移动也生成为 `otherMouseDragged`。页面中的位置命中仍可能有效，但依赖完整
 hover 状态的 `NSStatusItem.toolTip` 会被抑制；完全断开 TNT go 后恢复。
 
-Dext 6 因此增加 `PrimaryUsagePage=1`、`PrimaryUsage=6` 的复合输入匹配，并接管
+Dext 因此增加 `PrimaryUsagePage=1`、`PrimaryUsage=6` 的复合输入匹配，并接管
 触屏接口。复合接口的触控板报告 `2` 和相对鼠标报告 `10` 会在 WindowServer 前
 被过滤，键盘报告保持不变。主 App 继续从原始 HID 接口读取并转换这些报告，所以
 启用驱动后应保持主 App 运行，才能使用 TNT go 触控板和相对鼠标输入。
 
-两个接口均由本驱动接管，但**不设置 `displayUUID`**。实验表明，保留该关联会让
-AppKit 在任意指针位置留下 Help Tag；移除关联且同时接管两个接口后，普通鼠标移动
-恢复为 `mouseMoved`，菜单栏 hover 正常。因此此版本使用主 App 的兼容触屏，不提供
-原生直接触控。
+两个接口均由本驱动接管，但**不设置 `displayUUID`**。Dext 12 重新启用关联后，已在
+实机再次复现：鼠标移走后，`NSStatusItem` 的电池 Help Tag 仍停留在旧位置。Dext 13
+恢复无关联过滤，并修正此前 `TNTGO_HOVER_FILTER_ONLY=1` 只跳过 `SetProperties`、
+生成的 IOKit personality 却仍携带 `displayUUID` 的问题。现在纯过滤构建会从产物中
+同时删除 `displayUUID` 和 `DisplayIntegrated`；普通鼠标移动恢复为 `mouseMoved`，
+菜单栏 hover 与提示保留。此默认模式使用主 App 的兼容触屏，不提供原生直接触控。
 
 可用以下命令确认两个接口均已由本驱动接管：
 
@@ -58,11 +60,19 @@ systemextensionsctl list | grep dev.tntgo.mac.touchdriver
 
 ## 构建
 
-需要完整 Xcode。默认选择第一块报告 `.multiTouch` 的显示器；多屏环境可显式指定：
+需要完整 Xcode。默认构建上述无关联的悬停安全过滤模式：
 
 ```zsh
 cd Experiments/DriverKitTouch
-DISPLAY_UUID="显示器-UUID" Scripts/build.sh release
+TNTGO_LOCAL_DEXT=1 Scripts/build.sh release
+```
+
+仅在明确接受 Help Tag 残留问题时，才用 `TNTGO_DIRECT_TOUCH=1` 验证原生直接触控。
+该实验模式选择第一块非主屏显示器；多屏环境可显式指定：
+
+```zsh
+cd Experiments/DriverKitTouch
+TNTGO_DIRECT_TOUCH=1 DISPLAY_UUID="显示器-UUID" Scripts/build.sh release
 ```
 
 产物：

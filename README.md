@@ -435,14 +435,13 @@ TNT go 的手写笔通过 USB 触屏 HID 上报 4096 级压力和倾角，蓝牙
 接口，在 WindowServer 前过滤报告 `2` 和 `10`，主 App 仍从原始 HID 接口接收并
 转换它们；键盘报告不变。
 
-当前构建默认通过 `displayUUID` 把触屏关联到 TNT go 面板（构建脚本自动选择非
-主屏显示器，也可用 `DISPLAY_UUID` 覆盖），WindowServer 因此向支持的应用分发
-原生 `.direct` 触摸，设置页显示「原生运行中」。需要无关联的纯过滤模式时，用
-`TNTGO_HOVER_FILTER_ONLY=1` 构建。`SupportsInk` 被显式置 0。关联后 WindowServer
-仍可能把鼠标移动误标为 `otherMouseDragged`，使文本光标与 hover 样式失效（触控板
-不受影响）；`PointerHoverRepair` 会在没有物理按键按下时把这类事件改写回
-`mouseMoved`。使用 `TNTGO_NATIVE_TOUCH=1` 构建并启用扩展后，应保持主 App 运行
-以使用触屏、触控板和相对鼠标输入。
+Dext 13 默认使用不设置 `displayUUID` 的悬停安全过滤模式。实机确认 Dext 12 的
+显示器关联会让菜单栏电池 Help Tag 在鼠标移走后残留于任意位置；纯过滤构建现在会从
+IOKit personality 中删除关联，而不只是跳过运行时的 `SetProperties`。正常悬停提示
+保留，触屏由主 App 的兼容路径处理。`TNTGO_DIRECT_TOUCH=1` 仅用于明确接受该问题的
+原生直接触控实验；关联后 `PointerHoverRepair` 只能把误标的 `otherMouseDragged`
+改写回 `mouseMoved`，不能解决 Help Tag 残留。使用 `TNTGO_NATIVE_TOUCH=1` 构建并启用
+扩展后，应保持主 App 运行以使用触屏、触控板和相对鼠标输入。
 
 ## 构建与测试
 
@@ -474,10 +473,12 @@ swift test
 macOS 27 可将已验证的 DriverKit 扩展嵌入主 App：
 
 ```zsh
-TNTGO_NATIVE_TOUCH=1 Scripts/build-app.sh debug
+TNTGO_NATIVE_TOUCH=1 TNTGO_DIRECT_TOUCH=1 Scripts/build-app.sh debug
 ```
 
-该模式会在“触屏”设置页显示原生驱动状态及安装/停用按钮。原生驱动活动时，
+上述命令显式启用仍存在 Help Tag 残留问题的关联实验；普通稳定构建应省略
+`TNTGO_DIRECT_TOUCH=1`，使用默认的无关联过滤模式。该模式会在“触屏”设置页显示
+原生驱动状态及安装/停用按钮。原生直接触控活动时，
 macOS 直接向 App 分发 `.direct` 触摸，本应用的触屏兼容手势与 CGEvent 输出暂停；
 触控板、电池和音视频功能保持原有路径。
 
