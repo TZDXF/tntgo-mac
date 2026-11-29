@@ -712,6 +712,27 @@ final class TrackpadTickLineTests: XCTestCase {
         XCTAssertTrue(line.contains("sequential=1"), "the reader must not have to guess: \(line)")
     }
 
+    /// Three or four fingers are a different gesture, not a hand-off: they have
+    /// no two-point pair either, so an over-broad `ids.count >= 2` predicate used
+    /// to label every multi-finger frame `sequential=1`. Only a **two**-id frame
+    /// with no simultaneous pair is a hand-off.
+    func testSequentialLabelOnlyAppliesToTwoIDFrames() {
+        let three = tick(scan: 90, contacts: [(0, 100, 200, true), (1, 400, 200, true), (2, 700, 200, true)])
+        let threeLine = TrackpadProbeLog.tickLine(index: 3, tick: three)
+        XCTAssertTrue(threeLine.contains("contacts=3"), threeLine)
+        XCTAssertFalse(threeLine.contains("sequential=1"), "three fingers are not a hand-off: \(threeLine)")
+
+        let four = tick(scan: 91, contacts: [
+            (0, 100, 200, true), (1, 400, 200, true), (2, 700, 200, true), (3, 1000, 200, true),
+        ])
+        let fourLine = TrackpadProbeLog.tickLine(index: 4, tick: four)
+        XCTAssertFalse(fourLine.contains("sequential=1"), "four fingers are not a hand-off: \(fourLine)")
+
+        // A single finger has no pair either, and is also not a hand-off.
+        let single = tick(scan: 92, contacts: [(0, 100, 200, true)])
+        XCTAssertFalse(TrackpadProbeLog.tickLine(index: 5, tick: single).contains("sequential=1"))
+    }
+
     func testPartialTickIsMarkedInTheLine() {
         var builder = TrackpadFrameBuilder(limits: .init(maximumSamplesPerTick: 2))
         for id in UInt8(0)..<2 {

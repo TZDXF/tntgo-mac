@@ -578,7 +578,10 @@ public enum TrackpadProbeLog {
         let span = tick.peakPairDistance.map { String(format: "%.0f", $0) } ?? "-"
         // Two ids that were never down together have no pair and therefore no
         // span; say so instead of leaving the reader guessing.
-        let sequential = ids.count >= 2 && tick.peakPairDistance == nil ? " sequential=1" : ""
+        // Only a **two**-id frame can be a hand-off: three or four fingers are a
+        // different gesture whose geometry is simply not a two-point pair, and
+        // labelling those `sequential=1` would mislead anyone reading a capture.
+        let sequential = ids.count == 2 && tick.peakPairDistance == nil ? " sequential=1" : ""
         let partial = tick.isPartial ? " partial=1" : ""
         return "TICK \(index) scan=\(tick.scanTime) contacts=\(ids.count) ids=\(ids) firstTwoSpan=\(span)\(sequential)\(partial)"
     }
