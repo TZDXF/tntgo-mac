@@ -12,6 +12,14 @@ import TNTCore
 /// stream, so the microphone stays on the physical USB endpoint and this class
 /// never asks for microphone permission or opens an input unit.
 ///
+/// Threading: every call that can block against the audio server (device
+/// enumeration, AudioUnit start/teardown, default-output writes) runs on
+/// `routeQueue`, a private serial queue. The main thread only makes decisions
+/// and publishes state, so a busy or restarting `coreaudiod` can never
+/// beachball the UI. Completions carry the `routeEpoch` they were dispatched
+/// under: a toggle-off or refresh that lands mid-operation invalidates the
+/// stale result instead of resurrecting a torn-down route.
+///
 /// Uses `ObservableObject` rather than the Observation framework because the app
 /// targets macOS 13, where `@Observable` is unavailable.
 @MainActor
@@ -36,6 +44,19 @@ final class VirtualAudioRouter: ObservableObject {
     @Published private(set) var uninstallInFlight = false
     /// True while an authorized install is running (same anti-double-prompt guard).
     @Published private(set) var installInFlight = false
+
+    /// Serial queue for every audio-server round-trip. See the threading note
+    /// in the class documentation.
+    private let routeQueue = DispatchQueue(label: "dev.tntgo.mac.virtual-audio-route", qos: .userInitiated)
+    /// Bumped by `stopRoute()`; async completions compare against the value
+    /// captured when they were dispatched and discard themselves when stale.
+    private var routeEpoch: UInt64 = 0
+    /// True while a route start (user-initiated or refresh-driven) is between
+    /// dispatch and completion, so repeated refreshes do not stack AudioUnits.
+    private var routeStartInFlight = false
+    /// True while one `refresh()` enumeration is on the queue; the next timer
+    /// tick skips instead of queueing a second one.
+    private var refreshPending = false
 
     private var ring: OpaquePointer?
     private var output: OpaquePointer?
@@ -76,10 +97,41 @@ final class VirtualAudioRouter: ObservableObject {
         return "未启用"
     }
 
-    /// Pushes the current ring/output state into the published properties.
-    /// Called periodically from `AppModel.refresh()` and right after any action.
+    /// True when the default output should be rescued after a route breaks:
+    /// only a route this app was actually running leaves the system on a device
+    /// nobody consumes. A default the *user* just picked in 系统设置 while the
+    /// route was down stays untouched — reverting it within two seconds turns
+    /// the sound settings into a fight the user cannot win.
+    private var routeWasOurs: Bool {
+        isRouted || activeVirtualID != nil
+    }
+
+    // MARK: - Refresh
+
+    /// Pushes the current ring/output/device state into the published
+    /// properties. Called periodically from `AppModel.refresh()` and right
+    /// after any action. The audio-server work runs on `routeQueue`; decisions
+    /// and publishing happen back on the main actor.
     func refresh() {
-        let devices = AudioDeviceLookup.allDevices()
+        guard !refreshPending else { return }
+        refreshPending = true
+        routeQueue.async { [weak self] in
+            let devices = AudioDeviceLookup.allDevices()
+            let defaultOutputID = AudioDeviceLookup.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
+            let defaultOutputUID = defaultOutputID.flatMap {
+                AudioDeviceLookup.string($0, selector: kAudioDevicePropertyDeviceUID)
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.refreshPending = false
+                self.applyRefresh(devices: devices, defaultOutputUID: defaultOutputUID)
+            }
+        }
+    }
+
+    /// Decides what the route should do given fresh device data, using the
+    /// live (main-actor) route state.
+    private func applyRefresh(devices: [AudioDeviceLookup.Device], defaultOutputUID: String?) {
         let virtual = devices.first { VirtualAudioIdentity.isOwnVirtualUID($0.uid) && $0.hasOutput }
         let physical = devices.first {
             VirtualAudioIdentity.isPhysicalTNTGoUID($0.uid) && $0.hasOutput
@@ -93,11 +145,6 @@ final class VirtualAudioRouter: ObservableObject {
         )
         driverUpdateNeeded = installedDriverPresent && VirtualAudioInstaller.installedDriverNeedsUpdate
 
-        let defaultOutputID = AudioDeviceLookup.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
-        let defaultOutputUID = defaultOutputID.flatMap {
-            AudioDeviceLookup.string($0, selector: kAudioDevicePropertyDeviceUID)
-        }
-
         switch VirtualAudioIdentity.routeDecision(
             defaultOutputUID: defaultOutputUID,
             virtualDevicePresent: virtual != nil,
@@ -107,13 +154,17 @@ final class VirtualAudioRouter: ObservableObject {
             stopRoute()
             lastError = nil
         case .blocked(let reason):
-            stopRoute()
             // Our device is still the system default but cannot be routed: the
-            // TNT go speaker was unplugged or the driver went away. Fall back to
-            // whatever output exists (physical speaker, else built-in) instead of
-            // leaving the system on a device nobody consumes.
-            if let fallback = fallbackOutput(from: devices) {
-                try? AudioDeviceLookup.setDefaultOutput(fallback.id)
+            // TNT go speaker was unplugged or the driver went away. Rescue the
+            // default output only when a route we were running broke — falling
+            // back while the route was down would instead revert a device the
+            // user just picked in 系统设置.
+            let wasOurs = routeWasOurs
+            stopRoute()
+            if wasOurs, let fallbackID = Self.fallbackOutputID(from: devices) {
+                routeQueue.async {
+                    try? AudioDeviceLookup.setDefaultOutput(fallbackID)
+                }
             }
             lastError = reason
         case .run:
@@ -123,30 +174,33 @@ final class VirtualAudioRouter: ObservableObject {
             if output != nil, activePhysicalID == physical.id, activeVirtualID == virtual.id {
                 lastError = nil
                 refreshDiagnostics()
-                refreshVolume(virtual: virtual)
-                return
-            }
-            do {
-                try startRoute(virtual: virtual.id, physical: physical.id)
-                lastError = nil
-            } catch {
-                stopRoute()
-                lastError = error.localizedDescription
-                // Never leave the system on a virtual output that has no
-                // usable PCM transport. The next refresh can retry once the
-                // driver has recreated its shared ring.
-                if let fallback = fallbackOutput(from: devices) {
-                    try? AudioDeviceLookup.setDefaultOutput(fallback.id)
-                }
+            } else if !routeStartInFlight {
+                beginStartRoute(
+                    virtual: virtual.id,
+                    physical: physical.id,
+                    wasOurs: routeWasOurs,
+                    devices: devices
+                )
             }
         }
 
-        refreshVolume(virtual: virtual)
+        refreshVolumeState(for: virtual, preferLocal: lastOutputVolumeWrite?.value)
     }
 
+    // MARK: - Activate / deactivate
+
     /// Makes the virtual device the system default output and starts routing.
+    /// Every audio-server step hops to `routeQueue`, so the caller may `await`
+    /// this from the main actor without any risk of blocking the UI.
     func activate() async throws {
-        let devices = AudioDeviceLookup.allDevices()
+        guard !routeStartInFlight else {
+            throw RouterError.routeUnavailable("正在启动音频路由，请稍后重试")
+        }
+        routeStartInFlight = true
+        defer { routeStartInFlight = false }
+        let epoch = routeEpoch
+
+        let devices = try await routeQueueTask { AudioDeviceLookup.allDevices() }
         guard let virtual = devices.first(where: {
             VirtualAudioIdentity.isOwnVirtualUID($0.uid) && $0.hasOutput
         }) else {
@@ -159,42 +213,41 @@ final class VirtualAudioRouter: ObservableObject {
         }
         // Install the route first: if it cannot start, the system default
         // output must not be left pointing at a silent device.
-        try startRoute(virtual: virtual.id, physical: physical.id)
+        let started = try await routeQueueTask {
+            try Self.performStart(virtual: virtual.id, physical: physical.id)
+        }
 
         // `setDefaultOutput` writes DefaultOutput and then DefaultSystemOutput.
         // If the second write fails the first has already moved, so keep the
         // previous pair and put it back instead of leaving half a switch.
-        let previousDefaults = AudioDeviceLookup.defaultOutputs()
+        let previousDefaults = try await routeQueueTask { AudioDeviceLookup.defaultOutputs() }
         do {
-            try AudioDeviceLookup.setDefaultOutput(virtual.id)
+            try await routeQueueTask { try AudioDeviceLookup.setDefaultOutput(virtual.id) }
         } catch {
-            AudioDeviceLookup.restoreDefaultOutputs(previousDefaults)
-            stopRoute()
+            try? await routeQueueTask { AudioDeviceLookup.restoreDefaultOutputs(previousDefaults) }
+            discard(started)
             throw error
         }
-        isRouted = true
-        refreshVolume(virtual: virtual)
-        lastError = nil
-    }
 
-    /// Where to send the system output when the route stops: the physical TNT go
-    /// speaker when it is still there, otherwise the Mac's own speakers. Leaving
-    /// the system on a virtual device nobody consumes would silence every app.
-    private func fallbackOutput(from devices: [AudioDeviceLookup.Device]) -> AudioDeviceLookup.Device? {
-        let physical = devices.first(where: {
-            VirtualAudioIdentity.isPhysicalTNTGoUID($0.uid) && $0.hasOutput
-        })
-        let builtIn = devices.first(where: {
-            $0.id == AudioDeviceLookup.builtInOutputID(from: devices)
-        })
-        switch VirtualAudioIdentity.fallbackOutput(
-            physicalSpeakerPresent: physical != nil,
-            builtInSpeakerPresent: builtIn != nil
-        ) {
-        case .physicalTNTGo: return physical
-        case .builtIn: return builtIn
-        case .none: return nil
+        // A refresh or toggle-off may have torn the route down while the hops
+        // above were in flight. Do not resurrect it: undo the default-output
+        // switch and drop the freshly started transport instead.
+        guard routeEpoch == epoch, output == nil, ring == nil else {
+            try? await routeQueueTask { AudioDeviceLookup.restoreDefaultOutputs(previousDefaults) }
+            discard(started)
+            return
         }
+
+        ring = started.ring
+        output = started.output
+        activeVirtualID = virtual.id
+        activePhysicalID = physical.id
+        isRouted = true
+        transportDescription = Self.describe(started.transport)
+        playedFrames = 0
+        ioCycleCount = 0
+        lastError = nil
+        refreshVolumeState(for: virtual, preferLocal: lastOutputVolumeWrite?.value)
     }
 
     /// Puts the physical speaker back as the default output and stops routing.
@@ -203,20 +256,43 @@ final class VirtualAudioRouter: ObservableObject {
     /// (`isRouted` / an active virtual device). Starting and quitting the app
     /// without ever enabling the software volume must leave the user's chosen
     /// output — an HDMI display or an external DAC — alone.
-    func deactivate() {
+    ///
+    /// The teardown and the default-output restore run on `routeQueue`;
+    /// `completion` fires on the main queue once the system output is back on
+    /// physical hardware (immediately when there was nothing to restore).
+    func deactivate(completion: (() -> Void)? = nil) {
         let wasRouting = VirtualAudioIdentity.shouldRestoreDefaultOutput(
             isRouted: isRouted,
             hasActiveVirtualDevice: activeVirtualID != nil
         )
         stopRoute()
-        if wasRouting, let fallback = fallbackOutput(from: AudioDeviceLookup.allDevices()) {
-            try? AudioDeviceLookup.setDefaultOutput(fallback.id)
+        guard wasRouting else {
+            completion?()
+            return
         }
-        lastError = nil
+        routeQueue.async {
+            if let fallbackID = Self.fallbackOutputID(from: AudioDeviceLookup.allDevices()) {
+                try? AudioDeviceLookup.setDefaultOutput(fallbackID)
+            }
+            DispatchQueue.main.async { completion?() }
+        }
     }
 
     func shutdown() {
-        deactivate()
+        // Quitting must never leave the system default on the virtual device —
+        // with no consumer every app would be silent. Wait for the restore
+        // (bounded) instead of racing the process exit against `routeQueue`.
+        let wasRouting = VirtualAudioIdentity.shouldRestoreDefaultOutput(
+            isRouted: isRouted,
+            hasActiveVirtualDevice: activeVirtualID != nil
+        )
+        stopRoute()
+        guard wasRouting else { return }
+        routeQueue.sync {
+            if let fallbackID = Self.fallbackOutputID(from: AudioDeviceLookup.allDevices()) {
+                try? AudioDeviceLookup.setDefaultOutput(fallbackID)
+            }
+        }
     }
 
     /// Copies the bundled driver into the HAL directory with administrator
@@ -224,27 +300,29 @@ final class VirtualAudioRouter: ObservableObject {
     /// physical hardware *before* the authorized commands run: the install
     /// restarts `coreaudiod`, so the virtual device briefly disappears — with
     /// the system still pointed at it, every app would be silent until the
-    /// next refresh notices.
+    /// next refresh notices. Waiting for the deactivate also guarantees the
+    /// AudioUnit is fully torn down before the audio server restarts under it.
     func install(completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
         guard !installInFlight else {
             completion(.failure(RouterError.installInProgress))
             return
         }
         installInFlight = true
-        deactivate()
-        VirtualAudioInstaller.install { [weak self] result in
-            self?.installInFlight = false
-            switch result {
-            case .success:
-                // coreaudiod restarts; the device appears a moment later.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        deactivate { [weak self] in
+            VirtualAudioInstaller.install { [weak self] result in
+                self?.installInFlight = false
+                switch result {
+                case .success:
+                    // coreaudiod restarts; the device appears a moment later.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        self?.refresh()
+                    }
+                case .failure(let error):
+                    self?.lastError = error.localizedDescription
                     self?.refresh()
                 }
-            case .failure(let error):
-                self?.lastError = error.localizedDescription
-                self?.refresh()
+                completion(result)
             }
-            completion(result)
         }
     }
 
@@ -261,20 +339,21 @@ final class VirtualAudioRouter: ObservableObject {
             return
         }
         uninstallInFlight = true
-        deactivate()
-        VirtualAudioInstaller.uninstall { [weak self] result in
-            self?.uninstallInFlight = false
-            switch result {
-            case .success:
-                // coreaudiod restarts; the device disappears a moment later.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        deactivate { [weak self] in
+            VirtualAudioInstaller.uninstall { [weak self] result in
+                self?.uninstallInFlight = false
+                switch result {
+                case .success:
+                    // coreaudiod restarts; the device disappears a moment later.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        self?.refresh()
+                    }
+                case .failure(let error):
+                    self?.lastError = error.localizedDescription
                     self?.refresh()
                 }
-            case .failure(let error):
-                self?.lastError = error.localizedDescription
-                self?.refresh()
+                completion(result)
             }
-            completion(result)
         }
     }
 
@@ -344,8 +423,22 @@ final class VirtualAudioRouter: ObservableObject {
 
     // MARK: - Route lifecycle
 
-    private func startRoute(virtual: AudioDeviceID, physical: AudioDeviceID) throws {
-        stopRoute()
+    /// A freshly started transport, produced on `routeQueue` and adopted on the
+    /// main actor once the caller's epoch is still current. `@unchecked`:
+    /// the two fields are plain C handles with no cross-thread state.
+    private struct StartedRoute: @unchecked Sendable {
+        let ring: OpaquePointer
+        let output: OpaquePointer
+        let transport: UInt32
+    }
+
+    /// Attaches to the plug-in's shared ring and opens the AudioUnit against
+    /// the physical speaker. Pure CoreAudio: no router state, safe on any
+    /// thread (the non-realtime side).
+    private nonisolated static func performStart(
+        virtual: AudioDeviceID,
+        physical: AudioDeviceID
+    ) throws -> StartedRoute {
         guard let ring = tntgo_ring_attach() else {
             throw RouterError.routeUnavailable("虚拟设备尚未创建音频通道")
         }
@@ -353,39 +446,115 @@ final class VirtualAudioRouter: ObservableObject {
         // system playing into the virtual device while the app was not
         // running): replaying it would produce a burst of stale sound.
         tntgo_ring_seek_to_write_head(ring)
-        self.ring = ring
-
         var reference: OpaquePointer?
         let status = TNTGoAudioOutputStart(physical, ring, &reference)
-        guard status == noErr, let reference else {
+        if status != noErr || reference == nil {
             tntgo_ring_release(ring)
-            self.ring = nil
             throw RouterError.routeUnavailable(
                 "打开 TNT go USB 扬声器失败（\(AudioDeviceLookup.hex(status))）"
             )
         }
-        output = reference
-        activeVirtualID = virtual
-        activePhysicalID = physical
-        isRouted = true
-        transportDescription = Self.describe(tntgo_ring_transport(ring))
-        playedFrames = 0
-        ioCycleCount = 0
+        return StartedRoute(
+            ring: ring,
+            output: reference!,
+            transport: tntgo_ring_transport(ring)
+        )
     }
 
-    private func stopRoute() {
+    /// Stops and disposes the AudioUnit, then unmaps the ring. Pure CoreAudio;
+    /// the caller must have already cleared its references so nothing reads a
+    /// handle that is being torn down.
+    private nonisolated static func performTeardown(output: OpaquePointer?, ring: OpaquePointer?) {
         if let output {
             TNTGoAudioOutputStop(output)
         }
-        output = nil
-        activeVirtualID = nil
-        activePhysicalID = nil
         if let ring {
             tntgo_ring_release(ring)
         }
-        ring = nil
+    }
+
+    /// Drops a transport that will never be adopted (stale epoch, failed
+    /// default-output switch).
+    private func discard(_ started: StartedRoute) {
+        routeQueue.async {
+            Self.performTeardown(output: started.output, ring: started.ring)
+        }
+    }
+
+    /// C handles handed to `routeQueue` for teardown. `@unchecked`: plain
+    /// C handles with no cross-thread state.
+    private struct PendingTeardown: @unchecked Sendable {
+        let output: OpaquePointer?
+        let ring: OpaquePointer?
+    }
+
+    /// Clears the route references immediately and queues the teardown. The
+    /// epoch bump invalidates any start completion dispatched before this call.
+    private func stopRoute() {
+        routeEpoch &+= 1
+        let pending = PendingTeardown(output: self.output, ring: self.ring)
+        self.output = nil
+        self.ring = nil
+        activeVirtualID = nil
+        activePhysicalID = nil
         isRouted = false
         playedFrames = 0
+        guard pending.output != nil || pending.ring != nil else { return }
+        routeQueue.async {
+            Self.performTeardown(output: pending.output, ring: pending.ring)
+        }
+    }
+
+    /// Refresh-driven route start. `wasOurs` and `devices` are captured at
+    /// dispatch time: the failure rescue needs to know whether the route that
+    /// broke belonged to this app, and which outputs existed when the refresh
+    /// ran.
+    private func beginStartRoute(
+        virtual: AudioDeviceID,
+        physical: AudioDeviceID,
+        wasOurs: Bool,
+        devices: [AudioDeviceLookup.Device]
+    ) {
+        routeStartInFlight = true
+        stopRoute()
+        let epoch = routeEpoch
+        routeQueue.async { [weak self] in
+            do {
+                let started = try Self.performStart(virtual: virtual, physical: physical)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else {
+                        // The router is gone; nothing reads these handles.
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            Self.performTeardown(output: started.output, ring: started.ring)
+                        }
+                        return
+                    }
+                    guard self.routeEpoch == epoch else {
+                        self.routeStartInFlight = false
+                        self.discard(started)
+                        return
+                    }
+                    self.routeStartInFlight = false
+                    self.ring = started.ring
+                    self.output = started.output
+                    self.activeVirtualID = virtual
+                    self.activePhysicalID = physical
+                    self.isRouted = true
+                    self.transportDescription = Self.describe(started.transport)
+                    self.playedFrames = 0
+                    self.ioCycleCount = 0
+                    self.lastError = nil
+                }
+            } catch {
+                if wasOurs, let fallbackID = Self.fallbackOutputID(from: devices) {
+                    try? AudioDeviceLookup.setDefaultOutput(fallbackID)
+                }
+                DispatchQueue.main.async { [weak self] in
+                    self?.routeStartInFlight = false
+                    self?.lastError = error.localizedDescription
+                }
+            }
+        }
     }
 
     private func refreshDiagnostics() {
@@ -400,15 +569,47 @@ final class VirtualAudioRouter: ObservableObject {
         ioCycleCount = tntgo_ring_load_heartbeat(ring)
     }
 
-    private func refreshVolume(virtual: AudioDeviceLookup.Device?) {
-        guard let virtual else {
-            volumeAvailable = false
-            muteAvailable = false
-            return
+    // MARK: - Volume state (refreshed off-main)
+
+    private struct VolumeState: Sendable {
+        /// nil = keep the currently published value.
+        var volume: Double?
+        var isMuted: Bool?
+        var volumeAvailable: Bool
+        var muteAvailable: Bool
+    }
+
+    private func refreshVolumeState(for virtual: AudioDeviceLookup.Device?, preferLocal: Double?) {
+        routeQueue.async { [weak self] in
+            let state = Self.readVolumeState(virtual: virtual, preferLocal: preferLocal)
+            Task { @MainActor [weak self] in
+                self?.applyVolumeState(state)
+            }
         }
+    }
+
+    private func applyVolumeState(_ state: VolumeState) {
+        volumeAvailable = state.volumeAvailable
+        muteAvailable = state.muteAvailable
+        if let volume = state.volume { self.volume = volume }
+        if let isMuted = state.isMuted { self.isMuted = isMuted }
+    }
+
+    /// Reads volume/mute from the virtual device. Between writes the driver is
+    /// the source of truth, but while the user drags a slider the HAL read can
+    /// lag the write by a frame, so `preferLocal` (the last value this app
+    /// wrote) wins when the property is not settable.
+    private nonisolated static func readVolumeState(
+        virtual: AudioDeviceLookup.Device?,
+        preferLocal: Double?
+    ) -> VolumeState {
+        guard let virtual else {
+            return VolumeState(volume: nil, isMuted: nil, volumeAvailable: false, muteAvailable: false)
+        }
+        var volume: Double?
         var volumeAddress = AudioDeviceLookup.outputAddress(kAudioDevicePropertyVolumeScalar)
         var settable = DarwinBoolean(false)
-        volumeAvailable = AudioObjectIsPropertySettable(virtual.id, &volumeAddress, &settable) == noErr
+        let volumeAvailable = AudioObjectIsPropertySettable(virtual.id, &volumeAddress, &settable) == noErr
             && settable.boolValue
         if volumeAvailable {
             var scalar: Float = 0
@@ -416,15 +617,14 @@ final class VirtualAudioRouter: ObservableObject {
             if AudioObjectGetPropertyData(virtual.id, &volumeAddress, 0, nil, &size, &scalar) == noErr {
                 volume = Double(scalar)
             }
-        } else if let lastOutputVolumeWrite {
-            // Between writes the driver is the source of truth, but while the
-            // user drags a slider the HAL read can lag the write by a frame.
-            volume = lastOutputVolumeWrite.value
+        } else {
+            volume = preferLocal
         }
 
+        var isMuted: Bool?
         var muteAddress = AudioDeviceLookup.outputAddress(kAudioDevicePropertyMute)
         var muteSettable = DarwinBoolean(false)
-        muteAvailable = AudioObjectIsPropertySettable(virtual.id, &muteAddress, &muteSettable) == noErr
+        let muteAvailable = AudioObjectIsPropertySettable(virtual.id, &muteAddress, &muteSettable) == noErr
             && muteSettable.boolValue
         if muteAvailable {
             var muted: UInt32 = 0
@@ -433,9 +633,52 @@ final class VirtualAudioRouter: ObservableObject {
                 isMuted = muted != 0
             }
         }
+        return VolumeState(
+            volume: volume,
+            isMuted: isMuted,
+            volumeAvailable: volumeAvailable,
+            muteAvailable: muteAvailable
+        )
     }
 
-    private static func describe(_ transport: UInt32) -> String {
+    /// Where to send the system output when the route stops: the physical TNT go
+    /// speaker when it is still there, otherwise the Mac's own speakers. Leaving
+    /// the system on a virtual device nobody consumes would silence every app.
+    private nonisolated static func fallbackOutputID(
+        from devices: [AudioDeviceLookup.Device]
+    ) -> AudioDeviceID? {
+        let physical = devices.first(where: {
+            VirtualAudioIdentity.isPhysicalTNTGoUID($0.uid) && $0.hasOutput
+        })
+        let builtIn = devices.first(where: {
+            $0.id == AudioDeviceLookup.builtInOutputID(from: devices)
+        })
+        switch VirtualAudioIdentity.fallbackOutput(
+            physicalSpeakerPresent: physical != nil,
+            builtInSpeakerPresent: builtIn != nil
+        ) {
+        case .physicalTNTGo: return physical?.id
+        case .builtIn: return builtIn?.id
+        case .none: return nil
+        }
+    }
+
+    /// Runs `work` on `routeQueue` and resumes on the awaiting (main) actor.
+    private func routeQueueTask<T: Sendable>(
+        _ work: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            routeQueue.async {
+                do {
+                    continuation.resume(returning: try work())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func describe(_ transport: UInt32) -> String {
         switch transport {
         case 1: return "共享内存"
         case 2: return "共享文件（沙箱回退）"

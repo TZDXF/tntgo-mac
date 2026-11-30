@@ -33,6 +33,27 @@ static void LogFailure(const char * operation, int error)
     syslog(LOG_ERR, "TNTGoRing %s failed: errno=%d", operation, error);
 }
 
+/* Tests run in the same user session as the installed HAL driver. They must
+ * never open, replace, or unlink the live ring: an unlinked POSIX shm object
+ * remains mapped by the driver but can no longer be attached by the app, leaving
+ * software volume stuck at "the virtual device has not created a channel". The
+ * test target sets these overrides to a private shm name and temporary file. */
+static const char * RingBackendOverride(const char * envName, const char * fallback)
+{
+    const char * value = getenv(envName);
+    return value != NULL && value[0] != '\0' ? value : fallback;
+}
+
+static const char * SharedMemoryName(void)
+{
+    return RingBackendOverride("TNTGO_RING_SHM_NAME", TNTGO_RING_SHM_NAME);
+}
+
+static const char * FallbackFilePath(void)
+{
+    return RingBackendOverride("TNTGO_RING_FALLBACK_PATH", TNTGO_RING_FALLBACK_PATH);
+}
+
 /* Session stamp for a freshly created ring.
  *
  * `mach_absolute_time()` is uptime, which restarts at zero on every boot. The
@@ -91,7 +112,7 @@ static int RingIsValid(const struct TNTGoRing * ring)
 
 static struct TNTGoRing * MapSharedMemory(int create)
 {
-    int fd = shm_open(TNTGO_RING_SHM_NAME, create ? (O_CREAT | O_RDWR) : O_RDWR, 0666);
+    int fd = shm_open(SharedMemoryName(), create ? (O_CREAT | O_RDWR) : O_RDWR, 0666);
     if (fd < 0) { if (create) { LogFailure("shm_open(create)", errno); } return NULL; }
 
     if (create)
@@ -127,7 +148,7 @@ static struct TNTGoRing * MapSharedMemory(int create)
 
 static struct TNTGoRing * MapFile(int create)
 {
-    int fd = open(TNTGO_RING_FALLBACK_PATH, create ? (O_CREAT | O_RDWR) : O_RDWR, 0666);
+    int fd = open(FallbackFilePath(), create ? (O_CREAT | O_RDWR) : O_RDWR, 0666);
     if (fd < 0) { if (create) { LogFailure("file_open(create)", errno); } return NULL; }
 
     if (create)
@@ -412,8 +433,8 @@ uint32_t tntgo_ring_read_frames_with_backlog(TNTGoRing * ring,
 
 void tntgo_ring_remove_backing_store(void)
 {
-    shm_unlink(TNTGO_RING_SHM_NAME);
-    unlink(TNTGO_RING_FALLBACK_PATH);
+    shm_unlink(SharedMemoryName());
+    unlink(FallbackFilePath());
 }
 
 uint32_t tntgo_ring_transport(const TNTGoRing * ring)

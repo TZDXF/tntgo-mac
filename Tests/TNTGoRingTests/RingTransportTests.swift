@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 import TNTGoRingC
 
@@ -8,9 +9,23 @@ import TNTGoRingC
 /// verified without installing a driver.
 final class RingTransportTests: XCTestCase {
     private var producer: OpaquePointer?
+    private var isolatedShmName: String?
+    private var isolatedFallbackPath: String?
 
     override func setUp() {
         super.setUp()
+        // Never touch the production ring while the installed HAL driver is
+        // running. A test that unlinks its shm object leaves the driver holding
+        // an unreachable mapping and breaks software volume until restart.
+        let identifier = UUID().uuidString
+        let shmName = "/tntgo_softwarevolume_pcm_test_\(identifier)"
+        let fallbackPath = NSTemporaryDirectory()
+            + "dev.tntgo.mac.softwarevolume_test_\(identifier).pcm"
+        isolatedShmName = shmName
+        isolatedFallbackPath = fallbackPath
+        setenv("TNTGO_RING_SHM_NAME", shmName, 1)
+        setenv("TNTGO_RING_FALLBACK_PATH", fallbackPath, 1)
+
         producer = tntgo_ring_create()
         XCTAssertNotNil(producer)
     }
@@ -21,6 +36,16 @@ final class RingTransportTests: XCTestCase {
         }
         producer = nil
         tntgo_ring_remove_backing_store()
+        if let isolatedShmName {
+            shm_unlink(isolatedShmName)
+        }
+        if let isolatedFallbackPath {
+            unlink(isolatedFallbackPath)
+        }
+        unsetenv("TNTGO_RING_SHM_NAME")
+        unsetenv("TNTGO_RING_FALLBACK_PATH")
+        isolatedShmName = nil
+        isolatedFallbackPath = nil
         super.tearDown()
     }
 

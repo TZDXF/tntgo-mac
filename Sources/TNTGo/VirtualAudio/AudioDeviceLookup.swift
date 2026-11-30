@@ -9,7 +9,7 @@ import TNTCore
 /// volume, mute) and hands PCM to the physical speaker. Everything here is
 /// read-only except the two default-device setters.
 enum AudioDeviceLookup {
-    struct Device {
+    struct Device: Sendable {
         let id: AudioDeviceID
         let uid: String?
         let name: String?
@@ -70,7 +70,7 @@ enum AudioDeviceLookup {
 
     /// Both system default output selectors at one point in time, so a caller
     /// that changes them can put them back exactly as they were.
-    struct DefaultOutputs: Equatable {
+    struct DefaultOutputs: Equatable, Sendable {
         let output: AudioDeviceID?
         let system: AudioDeviceID?
     }
