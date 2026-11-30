@@ -42,6 +42,17 @@ final class AutoKeyboardCoordinator {
             probeOnce()
         }
     }
+    /// Persistent identifiers of the connected keyboards the user selected to
+    /// ignore. This only takes effect while `ignoresExternalKeyboards` is on;
+    /// otherwise every detected external keyboard continues to suppress the
+    /// automatic keyboard.
+    var ignoredExternalKeyboardIdentifiers: Set<String> = [] {
+        didSet {
+            guard ignoredExternalKeyboardIdentifiers != oldValue else { return }
+            lastExternalKeyboardCheck = .distantPast
+            probeOnce()
+        }
+    }
 
     /// Called when the keyboard must appear, with the frame to place it at.
     var onShow: (CGRect) -> Void = { _ in }
@@ -196,13 +207,16 @@ final class AutoKeyboardCoordinator {
     }
 
     /// Cheap IORegistry scan, cached for a second: enumerating services on every
-    /// tick would be wasteful and the device set rarely changes.
+    /// tick would be wasteful and the device set rarely changes. Only the
+    /// keyboards selected in Settings are ignored after the master switch is on.
     private func externalKeyboardAbsent() -> Bool {
-        guard !ignoresExternalKeyboards else { return true }
         let now = Date()
         if now.timeIntervalSince(lastExternalKeyboardCheck) > 1 {
             lastExternalKeyboardCheck = now
-            blockingKeyboards = ExternalKeyboardMonitor.blockingDevices()
+            let ignored = ignoresExternalKeyboards
+                ? ignoredExternalKeyboardIdentifiers
+                : []
+            blockingKeyboards = ExternalKeyboardMonitor.blockingDevices(ignoring: ignored)
         }
         return blockingKeyboards.isEmpty
     }

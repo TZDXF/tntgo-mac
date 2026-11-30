@@ -107,7 +107,7 @@ public enum AutoKeyboardStatus {
         let names = devices.map(describe).joined(separator: "、")
         let detail = names.isEmpty ? "未识别到设备名" : names
         return "检测到外接实体键盘（\(detail)），自动弹出不生效。"
-            + "如果这个键盘当前并未在使用，可在设置中打开「忽略外接键盘检查」。"
+            + "如果这个键盘当前并未在使用，可在「虚拟键盘」设置中打开「忽略外接键盘检查」并勾选该键盘。"
     }
 
     /// `Product (VID:PID)` — enough for the user to match a device in System

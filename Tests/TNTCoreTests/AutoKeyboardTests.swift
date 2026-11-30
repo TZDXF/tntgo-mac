@@ -867,4 +867,70 @@ final class AutoKeyboardTests: XCTestCase {
         )
         XCTAssertFalse(ExternalKeyboardPresence.hasExternalKeyboard([]))
     }
+
+    func testIgnoringOneKeyboardLeavesOtherPhysicalKeyboardsBlocking() {
+        let receiver = KeyboardDeviceInfo(
+            product: "8BitDo Retro Keyboard Receiver",
+            transport: "USB",
+            vendorID: 0x2DC8,
+            productID: 0x0001
+        )
+        let otherKeyboard = KeyboardDeviceInfo(
+            product: "Zebra USB Keyboard",
+            transport: "USB",
+            vendorID: 0x1234,
+            productID: 0x5678
+        )
+        let ignored = Set([receiver.persistentIdentifier])
+
+        XCTAssertFalse(ExternalKeyboardPresence.hasExternalKeyboard([receiver], ignoring: ignored))
+        XCTAssertTrue(
+            ExternalKeyboardPresence.hasExternalKeyboard(
+                [receiver, otherKeyboard],
+                ignoring: ignored
+            )
+        )
+        XCTAssertEqual(
+            ExternalKeyboardPresence.blockingDevices([receiver, otherKeyboard], ignoring: ignored),
+            [otherKeyboard]
+        )
+    }
+
+    func testKeyboardIdentitySurvivesTransportChanges() {
+        let usb = KeyboardDeviceInfo(
+            product: "Magic Keyboard",
+            transport: "USB",
+            vendorID: 0x05AC,
+            productID: 0x026C
+        )
+        let bluetooth = KeyboardDeviceInfo(
+            product: "Magic Keyboard",
+            transport: "Bluetooth",
+            vendorID: 0x05AC,
+            productID: 0x026C
+        )
+        XCTAssertEqual(usb.persistentIdentifier, bluetooth.persistentIdentifier)
+        XCTAssertEqual(usb.persistentIdentifier, "vid:05AC:pid:026C")
+    }
+
+    func testExternalDeviceListExcludesBuiltInsAndDeduplicates() {
+        let external = KeyboardDeviceInfo(
+            product: "8BitDo Retro Keyboard Receiver",
+            transport: "USB",
+            vendorID: 0x2DC8,
+            productID: 0x0001
+        )
+        let devices = [
+            KeyboardDeviceInfo(product: "Apple Internal Keyboard", transport: "SPI", isBuiltIn: true),
+            KeyboardDeviceInfo(
+                product: "Smartisan TNT go",
+                transport: "USB",
+                vendorID: TNTGoUSB.vendorID,
+                productID: TNTGoUSB.productID
+            ),
+            external,
+            external,
+        ]
+        XCTAssertEqual(ExternalKeyboardPresence.externalDevices(devices), [external])
+    }
 }

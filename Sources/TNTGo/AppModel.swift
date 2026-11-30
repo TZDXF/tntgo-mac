@@ -260,7 +260,8 @@ final class AppModel: ObservableObject {
     }
 
     /// 忽略「有外接实体键盘」检查。接收器还在、键盘已关机是常见状态，系统
-    /// 无法区分，所以把最终决定权交给用户。默认关闭。
+    /// 无法区分，所以把最终决定权交给用户。打开后只忽略下方设备列表中勾选的
+    /// 键盘，未勾选的实体键盘仍会阻止自动弹出。默认关闭。
     @Published var autoKeyboardIgnoresExternalKeyboards: Bool {
         didSet {
             defaults.set(autoKeyboardIgnoresExternalKeyboards, forKey: "autoKeyboardIgnoresExternalKeyboards")
@@ -270,6 +271,10 @@ final class AppModel: ObservableObject {
 
     /// 自动弹出当前为何不生效（权限、外接键盘等），显示在设置页。
     @Published private(set) var autoKeyboardStatus: String?
+
+    /// External physical keyboards currently visible to IORegistry. This drives
+    /// the per-device list in the virtual-keyboard settings pane.
+    @Published private(set) var externalKeyboards: [KeyboardDeviceInfo] = []
 
     @Published private(set) var touchConnected = false
     @Published private(set) var touchActive = false
@@ -307,6 +312,7 @@ final class AppModel: ObservableObject {
     /// manual-override bookkeeping does not mistake it for a user action.
     private var isApplyingAutoKeyboard = false
     private var autoKeyboardHideSuppression = false
+    private var autoKeyboardIgnoredExternalKeyboardIdentifiers: Set<String> = []
     private var touchEngine = TouchGestureEngine()
     private var nativeEdgeGesture = NativeTouchEdgeGestureTracker()
     private var nativeBottomTouch = NativeBottomTouchTracker()
@@ -384,9 +390,27 @@ final class AppModel: ObservableObject {
         let storedAutoKeyboard = defaults.object(forKey: "autoKeyboardEnabled") as? Bool ?? false
         let storedAutoHide = defaults.bool(forKey: "autoKeyboardHideOnFocusLoss")
         let storedIgnoreKeyboards = defaults.bool(forKey: "autoKeyboardIgnoresExternalKeyboards")
+        let storedIgnoredKeyboardObjects = defaults.object(
+            forKey: "autoKeyboardIgnoredExternalKeyboardIdentifiers"
+        )
+        let storedIgnoredKeyboardIdentifiers = Set(
+            defaults.stringArray(forKey: "autoKeyboardIgnoredExternalKeyboardIdentifiers") ?? []
+        )
         autoKeyboardEnabled = storedAutoKeyboard
         autoKeyboardHideOnFocusLoss = storedAutoHide
         autoKeyboardIgnoresExternalKeyboards = storedIgnoreKeyboards
+        if storedIgnoreKeyboards, storedIgnoredKeyboardObjects == nil {
+            // Migrate the old all-or-nothing switch to the new per-device
+            // model by selecting the keyboards connected at upgrade time.
+            let connectedIdentifiers = Set(
+                ExternalKeyboardPresence.externalDevices(ExternalKeyboardMonitor.devices())
+                    .map(\.persistentIdentifier)
+            )
+            autoKeyboardIgnoredExternalKeyboardIdentifiers = connectedIdentifiers
+            defaults.set(Array(connectedIdentifiers).sorted(), forKey: "autoKeyboardIgnoredExternalKeyboardIdentifiers")
+        } else {
+            autoKeyboardIgnoredExternalKeyboardIdentifiers = storedIgnoredKeyboardIdentifiers
+        }
         touchEnabled = defaults.object(forKey: "touchEnabled") as? Bool ?? true
         penEnabled = defaults.object(forKey: "penEnabled") as? Bool ?? true
         pencilBarrelClickAction = Self.pencilAction(forKey: "pencilBarrelClickAction", defaults: defaults)
@@ -510,6 +534,7 @@ final class AppModel: ObservableObject {
         autoKeyboard.isEnabled = autoKeyboardEnabled
         autoKeyboard.hidesOnFocusLoss = autoKeyboardHideOnFocusLoss
         autoKeyboard.ignoresExternalKeyboards = autoKeyboardIgnoresExternalKeyboards
+        autoKeyboard.ignoredExternalKeyboardIdentifiers = autoKeyboardIgnoredExternalKeyboardIdentifiers
         pencil.onButtonGesture = { [weak self] gesture in
             self?.handlePencilButtonGesture(gesture)
         }
@@ -603,6 +628,7 @@ final class AppModel: ObservableObject {
     func refresh() {
         mapper.refresh()
         virtualAudio.refresh()
+        refreshExternalKeyboards()
         if autoKeyboardEnabled { autoKeyboard.refreshStatus() }
         // Only publish what actually changed: the 2 s poll runs even when the
         // machine is idle, and unconditional writes to @Published properties
@@ -623,6 +649,28 @@ final class AppModel: ObservableObject {
         media.refresh()
         virtual.clampToVisibleBounds()
         refreshDeviceState()
+    }
+
+    func isExternalKeyboardIgnored(_ device: KeyboardDeviceInfo) -> Bool {
+        autoKeyboardIgnoredExternalKeyboardIdentifiers.contains(device.persistentIdentifier)
+    }
+
+    func setExternalKeyboard(_ device: KeyboardDeviceInfo, ignored: Bool) {
+        var identifiers = autoKeyboardIgnoredExternalKeyboardIdentifiers
+        if ignored {
+            identifiers.insert(device.persistentIdentifier)
+        } else {
+            identifiers.remove(device.persistentIdentifier)
+        }
+        guard identifiers != autoKeyboardIgnoredExternalKeyboardIdentifiers else { return }
+        autoKeyboardIgnoredExternalKeyboardIdentifiers = identifiers
+        defaults.set(Array(identifiers).sorted(), forKey: "autoKeyboardIgnoredExternalKeyboardIdentifiers")
+        autoKeyboard.ignoredExternalKeyboardIdentifiers = identifiers
+    }
+
+    private func refreshExternalKeyboards() {
+        let next = ExternalKeyboardPresence.externalDevices(ExternalKeyboardMonitor.devices())
+        if next != externalKeyboards { externalKeyboards = next }
     }
 
     /// Restores both panels to their default size and position.

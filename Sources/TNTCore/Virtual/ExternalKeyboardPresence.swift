@@ -39,6 +39,21 @@ public struct KeyboardDeviceInfo: Equatable, Sendable {
         let transports = ["built-in", "builtin", "internal", "spi", "spu"]
         return transports.contains(transport.lowercased())
     }
+
+    /// Stable key used to remember a user's per-keyboard ignore choice across
+    /// disconnects. VID/PID identify the device when the IORegistry exposes
+    /// them; otherwise the normalized product and transport are the best
+    /// identifier available. IORegistry entry IDs are deliberately not used:
+    /// they change when a Bluetooth keyboard reconnects.
+    public var persistentIdentifier: String {
+        if let vendorID, let productID {
+            return String(format: "vid:%04X:pid:%04X", vendorID, productID)
+        }
+        let productName = product
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return "name:\(productName):transport:\(transport.lowercased())"
+    }
 }
 
 /// Decides whether a *physical* keyboard is attached. The built-in keyboard
@@ -51,20 +66,46 @@ public enum ExternalKeyboardPresence {
     /// IDs are not readable.
     static let tntGoProductName = "smartisan tnt go"
 
-    public static func hasExternalKeyboard(_ devices: [KeyboardDeviceInfo]) -> Bool {
-        !blockingDevices(devices).isEmpty
+    public static func hasExternalKeyboard(
+        _ devices: [KeyboardDeviceInfo],
+        ignoring ignoredIdentifiers: Set<String> = []
+    ) -> Bool {
+        !blockingDevices(devices, ignoring: ignoredIdentifiers).isEmpty
     }
 
-    /// The devices that made the check fail, in enumeration order. The status
-    /// message names them so the user can judge whether ignoring the check is
-    /// safe — a receiver whose keyboard is switched off looks exactly like a
-    /// keyboard in use to the system, and only the user knows which it is.
-    public static func blockingDevices(_ devices: [KeyboardDeviceInfo]) -> [KeyboardDeviceInfo] {
-        devices.filter { device in
-            guard !device.isTNTGoInterface else { return false }
-            guard !device.isBuiltInKeyboard else { return false }
-            if device.product.lowercased().contains(tntGoProductName) { return false }
-            return true
+    /// Every external keyboard currently present, including devices the user
+    /// chose to ignore. The settings pane uses this for its selectable device
+    /// list; ignored devices remain visible so the selection can be changed.
+    public static func externalDevices(_ devices: [KeyboardDeviceInfo]) -> [KeyboardDeviceInfo] {
+        var seen = Set<String>()
+        return devices
+            .filter(isExternalDevice)
+            .filter { seen.insert($0.persistentIdentifier).inserted }
+            .sorted {
+                let lhs = "\($0.product.lowercased())|\($0.persistentIdentifier)"
+                let rhs = "\($1.product.lowercased())|\($1.persistentIdentifier)"
+                return lhs < rhs
+            }
+    }
+
+    /// The devices that made the check fail, after applying the user's
+    /// per-device selections. The status message names them so the user can
+    /// judge whether another keyboard should be ignored — a receiver whose
+    /// keyboard is switched off looks exactly like a keyboard in use to the
+    /// system, and only the user knows which it is.
+    public static func blockingDevices(
+        _ devices: [KeyboardDeviceInfo],
+        ignoring ignoredIdentifiers: Set<String> = []
+    ) -> [KeyboardDeviceInfo] {
+        externalDevices(devices).filter {
+            !ignoredIdentifiers.contains($0.persistentIdentifier)
         }
+    }
+
+    private static func isExternalDevice(_ device: KeyboardDeviceInfo) -> Bool {
+        guard !device.isTNTGoInterface else { return false }
+        guard !device.isBuiltInKeyboard else { return false }
+        if device.product.lowercased().contains(tntGoProductName) { return false }
+        return true
     }
 }

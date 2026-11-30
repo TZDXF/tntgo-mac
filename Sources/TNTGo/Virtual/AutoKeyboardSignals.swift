@@ -192,8 +192,8 @@ enum ExternalKeyboardMonitor {
     }
 
     /// The devices that make the check fail, named for the status message.
-    static func blockingDevices() -> [KeyboardDeviceInfo] {
-        ExternalKeyboardPresence.blockingDevices(devices())
+    static func blockingDevices(ignoring ignoredIdentifiers: Set<String> = []) -> [KeyboardDeviceInfo] {
+        ExternalKeyboardPresence.blockingDevices(devices(), ignoring: ignoredIdentifiers)
     }
 
     private static func property(_ service: io_service_t, _ key: String) -> Int? {

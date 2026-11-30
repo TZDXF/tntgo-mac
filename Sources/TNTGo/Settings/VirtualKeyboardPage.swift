@@ -42,9 +42,13 @@ struct VirtualKeyboardPage: View {
                 Divider()
                 SettingsRows.settingsToggle(
                     "忽略外接键盘检查",
-                    detail: "检测到实体键盘时也自动显示",
+                    detail: "打开后，只忽略下方勾选的实体键盘",
                     isOn: $model.autoKeyboardIgnoresExternalKeyboards
                 )
+                if model.autoKeyboardIgnoresExternalKeyboards {
+                    Divider()
+                    externalKeyboardList
+                }
                 if let status = model.autoKeyboardStatus {
                     Divider()
                     Text(status)
@@ -59,5 +63,64 @@ struct VirtualKeyboardPage: View {
                     .lineSpacing(2)
             }
         }
+    }
+
+    @ViewBuilder
+    private var externalKeyboardList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("已连接的外接实体键盘")
+                .font(.callout.weight(.medium))
+            if model.externalKeyboards.isEmpty {
+                SettingsRows.captionNote("暂未检测到外接实体键盘。连接后会显示在这里。")
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(model.externalKeyboards, id: \.persistentIdentifier) { device in
+                        externalKeyboardRow(device)
+                        if device.persistentIdentifier != model.externalKeyboards.last?.persistentIdentifier {
+                            Divider().padding(.leading, 46)
+                        }
+                    }
+                }
+            }
+            SettingsRows.captionNote(
+                "只按设备是否存在判断，不读取按键。勾选结果会保存，键盘重新连接后仍然有效。"
+            )
+        }
+    }
+
+    private func externalKeyboardRow(_ device: KeyboardDeviceInfo) -> some View {
+        HStack(spacing: 12) {
+            SettingsRows.deviceIcon(
+                "keyboard",
+                connected: model.isExternalKeyboardIgnored(device)
+            )
+            VStack(alignment: .leading, spacing: 3) {
+                Text(device.product)
+                    .font(.body)
+                Text(keyboardDetail(device))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 16)
+            Toggle(
+                "忽略 \(device.product)",
+                isOn: Binding(
+                    get: { model.isExternalKeyboardIgnored(device) },
+                    set: { model.setExternalKeyboard(device, ignored: $0) }
+                )
+            )
+            .labelsHidden()
+            .toggleStyle(.checkbox)
+            .accessibilityLabel("忽略 \(device.product)")
+        }
+        .padding(.vertical, 7)
+    }
+
+    private func keyboardDetail(_ device: KeyboardDeviceInfo) -> String {
+        var parts = [device.transport.uppercased()]
+        if let vendor = device.vendorID, let product = device.productID {
+            parts.append(String(format: "0x%04X:0x%04X", vendor, product))
+        }
+        return parts.joined(separator: " · ")
     }
 }
