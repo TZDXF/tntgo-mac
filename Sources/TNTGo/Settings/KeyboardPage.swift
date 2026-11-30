@@ -47,13 +47,23 @@ struct KeyboardPage: View {
                 Text("Fn 灯灭时直接按功能键；灯亮时按住 Fn 组合使用。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                SettingsRows.pickerRow(
+                    "F12 截图操作",
+                    detail: "实体键盘和手写笔的“截图”动作共用此方式",
+                    options: ScreenshotMode.allCases.map { (label: $0.title, value: $0.rawValue) },
+                    selection: Binding(
+                        get: { model.screenshotMode.rawValue },
+                        set: { model.screenshotMode = ScreenshotMode(rawValue: $0) ?? .selection }
+                    )
+                )
+                Divider()
                 Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 12) {
                     shortcutRow("Esc", action: "返回", detail: "灯亮时单击为标准 Esc")
                     shortcutRow("F1", action: "Spotlight", detail: "系统搜索")
                     shortcutRow("F2", action: "切换应用", detail: "应用切换器")
                     shortcutRow("F7 – F9", action: "音量", detail: "Fn 组合调节音量")
                     shortcutRow("F10 – F11", action: "亮度", detail: "灯灭时调节亮度")
-                    shortcutRow("F12", action: "区域截图", detail: "灯灭时打开截图工具")
+                    shortcutRow("F12", action: model.screenshotMode.title, detail: model.screenshotMode.detail)
                 }
                 Text("F3–F6 保留原生按键；听写需先在系统设置中启用。")
                     .font(.caption)

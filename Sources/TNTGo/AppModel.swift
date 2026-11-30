@@ -94,6 +94,13 @@ final class AppModel: ObservableObject {
             poster.keyboardDictationHoldToTalk = keyboardDictationHoldToTalk
         }
     }
+    /// Shared by the TNT go screenshot key and the pencil's screenshot action.
+    @Published var screenshotMode: ScreenshotMode {
+        didSet {
+            defaults.set(screenshotMode.rawValue, forKey: "screenshotMode")
+            poster.screenshotMode = screenshotMode
+        }
+    }
     @Published var tapToClick: Bool {
         didSet {
             defaults.set(tapToClick, forKey: "tapToClick")
@@ -421,6 +428,8 @@ final class AppModel: ObservableObject {
         trackpadEnabled = defaults.object(forKey: "trackpadEnabled") as? Bool ?? true
         keyboardShortcutsEnabled = defaults.object(forKey: "keyboardShortcutsEnabled") as? Bool ?? true
         keyboardDictationHoldToTalk = defaults.bool(forKey: "keyboardDictationHoldToTalk")
+        screenshotMode = defaults.string(forKey: "screenshotMode")
+            .flatMap(ScreenshotMode.init(rawValue:)) ?? .selection
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
         // S2 features stay off until the pad's real geometry is measured (S0).
         trackpadRotationEnabled = defaults.bool(forKey: "trackpadRotationEnabled")
@@ -460,6 +469,7 @@ final class AppModel: ObservableObject {
         applyTwoFingerOptions()
         applyTrackpadMapping()
         poster.keyboardDictationHoldToTalk = keyboardDictationHoldToTalk
+        poster.screenshotMode = screenshotMode
         hid.touchScreenExclusive = TouchRouting.shouldSeizeTouchScreen(
             virtualPanelVisible: virtualTrackpadVisible || virtualKeyboardVisible,
             nativeTouchActive: nativeTouchActive

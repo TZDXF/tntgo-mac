@@ -1,5 +1,34 @@
 import Foundation
 
+/// How a screenshot shortcut should invoke the macOS screenshot tool.
+///
+/// macOS exposes three direct keyboard gestures: full screen (`⇧⌘3`),
+/// selected area (`⇧⌘4`), and window (`⇧⌘4` followed by Space). The raw
+/// values are persisted in user defaults, so keep them stable.
+public enum ScreenshotMode: String, CaseIterable, Identifiable, Sendable {
+    case fullScreen
+    case window
+    case selection
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .fullScreen: "全屏截图"
+        case .window: "窗口截图"
+        case .selection: "区域截图"
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .fullScreen: "⇧⌘3 · 立即截取所有屏幕"
+        case .window: "⇧⌘4 后按空格 · 点击要截取的窗口"
+        case .selection: "⇧⌘4 · 拖动选择要截取的区域"
+        }
+    }
+}
+
 /// System actions produced by the TNT go keyboard's Android-oriented shortcut
 /// legends. Standard keys are forwarded separately so the composite keyboard
 /// can be seized without changing ordinary typing.

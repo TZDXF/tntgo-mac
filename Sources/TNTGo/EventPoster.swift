@@ -32,6 +32,7 @@ final class EventPoster {
         )
     }
     var keyboardDictationHoldToTalk = false
+    var screenshotMode: ScreenshotMode = .selection
     var displayBounds: () -> CGRect = { CGRect.null }
 
     private let source = CGEventSource(stateID: .hidSystemState)
@@ -137,8 +138,7 @@ final class EventPoster {
         case .rightClick:
             postClick(right: true, at: cursorLocation())
         case .screenshot:
-            // Command-Shift-4 opens macOS's interactive screenshot selection.
-            postHotkey(21, modifiers: [.command, .shift])
+            postScreenshot()
         case .spotlight:
             postSystemAction(.spotlight)
         case .missionControl:
@@ -967,7 +967,7 @@ final class EventPoster {
             stopDictationOnRelease = false
             if shouldStop { postDictationKey() }
         case .screenshot:
-            postHotkey(21, modifiers: [.command, .shift])
+            postScreenshot()
         case .brightnessUp:
             postAuxiliaryKey(2)
         case .brightnessDown:
@@ -993,6 +993,22 @@ final class EventPoster {
         // an immediate down/up toggles Dictation without becoming a Siri hold.
         for isDown in [true, false] {
             postSyntheticKeyCode(0xB0, keyDown: isDown, flags: .maskSecondaryFn)
+        }
+    }
+
+    private func postScreenshot() {
+        switch screenshotMode {
+        case .fullScreen:
+            postHotkey(20, modifiers: [.command, .shift])
+        case .selection:
+            postHotkey(21, modifiers: [.command, .shift])
+        case .window:
+            // ⇧⌘4 starts area selection. Space switches it to window mode; the
+            // delay gives the overlay time to become key before the second key.
+            postHotkey(21, modifiers: [.command, .shift])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                self?.postHotkey(49, modifiers: [])
+            }
         }
     }
 

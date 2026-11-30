@@ -2,6 +2,14 @@ import XCTest
 @testable import TNTCore
 
 final class KeyboardShortcutTests: XCTestCase {
+    func testScreenshotModesHaveStablePersistedValues() {
+        XCTAssertEqual(ScreenshotMode.allCases, [.fullScreen, .window, .selection])
+        XCTAssertEqual(ScreenshotMode.fullScreen.rawValue, "fullScreen")
+        XCTAssertEqual(ScreenshotMode.window.rawValue, "window")
+        XCTAssertEqual(ScreenshotMode.selection.rawValue, "selection")
+        XCTAssertNil(ScreenshotMode(rawValue: "unknown"))
+    }
+
     func testOrdinaryTypingAndModifiersAreForwarded() {
         var translator = TNTGoKeyboardTranslator()
         XCTAssertEqual(translator.process(modifiers: 0, keys: [0x04]), [
