@@ -10,7 +10,7 @@
     <key>CFBundlePackageType</key><string>DEXT</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>DriverKit</string></array>
-    <key>CFBundleVersion</key><string>15</string>
+    <key>CFBundleVersion</key><string>18</string>
     <key>IOUserClientEntitlements</key>
     <true/>
     <key>IOKitPersonalities</key>

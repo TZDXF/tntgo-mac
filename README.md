@@ -473,7 +473,9 @@ TNT go 的手写笔通过 USB 触屏 HID 上报 4096 级压力和倾角，蓝牙
 
 Dext 14 默认设置 `displayUUID`，向支持的应用提供原生直接触控。已知的系统行为是
 显示器关联可能让菜单栏电池 Help Tag 在鼠标移走后残留；`PointerHoverRepair` 只能把
-误标的 `otherMouseDragged` 改写回 `mouseMoved`，不能解决 Help Tag 残留。如需暂时回避
+误标的 `otherMouseDragged` 改写回 `mouseMoved`，不能解决 Help Tag 残留。该过滤只
+改写没有点击序列和按键压力、且只读监听器确认没有按键按下的悬停事件；过滤 Tap 不
+监听 down/up，因此不会干扰双击序列。如需暂时回避
 该问题，可用 `TNTGO_HOVER_FILTER_ONLY=1` 构建纯过滤驱动，此时触屏由主 App 的兼容路径
 处理。使用 `TNTGO_NATIVE_TOUCH=1` 构建并启用扩展后，应保持主 App 运行以使用触屏、
 触控板和相对鼠标输入。

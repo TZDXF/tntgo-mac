@@ -24,13 +24,20 @@ struct TouchPage: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    if model.nativeTouchBusy {
+                    if model.nativeTouchNeedsApproval {
+                        Button("打开系统设置批准") {
+                            model.openNativeTouchApprovalSettings()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else if model.nativeTouchBusy {
                         ProgressView().controlSize(.small)
                     }
-                    Button(model.nativeTouchActive ? "停用" : "安装并启用") {
-                        model.setNativeTouchEnabled(!model.nativeTouchActive)
+                    if !model.nativeTouchNeedsApproval {
+                        Button(model.nativeTouchActive ? "停用" : "安装并启用") {
+                            model.setNativeTouchEnabled(!model.nativeTouchActive)
+                        }
+                        .disabled(model.nativeTouchBusy || !model.nativeTouchCanRequest)
                     }
-                    .disabled(model.nativeTouchBusy || !model.nativeTouchCanRequest)
                 }
             }
 

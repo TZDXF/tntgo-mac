@@ -1,3 +1,4 @@
+import AppKit
 import CoreFoundation
 import Foundation
 import IOKit
@@ -32,6 +33,8 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
     var isBusy: Bool {
         state == .activating || state == .awaitingApproval
     }
+
+    var needsUserApproval: Bool { state == .awaitingApproval }
 
     var canRequestActivation: Bool {
         if isActive { return true }
@@ -74,6 +77,23 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    private var embeddedBundleVersion: String? {
+        guard let url = embeddedExtensionURL else { return nil }
+        // DriverKit packages produced by the local build script keep Info.plist
+        // at the .dext root. Accept both layouts so version replacement cannot
+        // silently stop working on future Xcode output.
+        for relativePath in ["Info.plist", "Contents/Info.plist"] {
+            let infoURL = url.appendingPathComponent(relativePath)
+            if let info = NSDictionary(contentsOf: infoURL),
+               let version = info["CFBundleVersion"] as? String {
+                return version
+            }
+        }
+        return nil
+    }
+
+    private var didCheckInstalledVersion = false
+
     override init() {
         super.init()
         refresh()
@@ -83,10 +103,12 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         let loadedServices = Self.loadedDisplayUUIDs()
         if let uuid = loadedServices.compactMap({ $0 }).first {
             state = .active(displayUUID: uuid)
+            checkInstalledVersionIfNeeded()
             return
         }
         if !loadedServices.isEmpty {
             state = .hoverFilterActive
+            checkInstalledVersionIfNeeded()
             return
         }
         guard #available(macOS 27.0, *) else {
@@ -126,7 +148,29 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
     }
 
     nonisolated func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {
-        Task { @MainActor in self.state = .awaitingApproval }
+        Task { @MainActor in
+            self.state = .awaitingApproval
+            self.openApprovalSettings()
+        }
+    }
+
+    /// macOS owns the actual approval UI for a locally signed DriverKit
+    /// extension. It may only publish `activated waiting for user` without
+    /// showing a modal alert, so take the user directly to the relevant System
+    /// Settings page and keep an explicit button in the touch settings page.
+    func openApprovalSettings() {
+        guard needsUserApproval else { return }
+        let urls = [
+            "x-apple.systempreferences:com.apple.ExtensionsPreferences?extension-points",
+            "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension",
+        ]
+        for string in urls {
+            guard let url = URL(string: string) else { continue }
+            if NSWorkspace.shared.open(url) {
+                return
+            }
+        }
     }
 
     nonisolated func request(
@@ -135,6 +179,35 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         withExtension extension: OSSystemExtensionProperties
     ) -> OSSystemExtensionRequest.ReplacementAction {
         .replace
+    }
+
+    nonisolated func request(
+        _ request: OSSystemExtensionRequest,
+        foundProperties properties: [OSSystemExtensionProperties]
+    ) {
+        Task { @MainActor in self.handleInstalledProperties(properties) }
+    }
+
+    /// App and dext are deployed together. The system extension keeps running
+    /// its previously installed binary across app-only rebuilds, so an active
+    /// v14 driver can silently outlive a v15 app. Compare the installed bundle
+    /// version and ask SystemExtensions to replace it before reporting the
+    /// driver active.
+    private func checkInstalledVersionIfNeeded() {
+        guard !didCheckInstalledVersion, embeddedExtensionURL != nil else { return }
+        didCheckInstalledVersion = true
+        guard #available(macOS 12.0, *) else { return }
+        submit(.propertiesRequest(forExtensionWithIdentifier: Self.extensionIdentifier, queue: .main))
+    }
+
+    private func handleInstalledProperties(_ properties: [OSSystemExtensionProperties]) {
+        guard let installed = properties.first(where: \.isEnabled) ?? properties.first,
+              let embeddedBundleVersion,
+              installed.bundleVersion != embeddedBundleVersion,
+              embeddedExtensionURL != nil else { return }
+
+        state = .activating
+        submit(.activationRequest(forExtensionWithIdentifier: Self.extensionIdentifier, queue: .main))
     }
 
     nonisolated func request(

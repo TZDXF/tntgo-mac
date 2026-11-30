@@ -295,8 +295,9 @@ final class AppModel: ObservableObject {
     private let nativePointerVisibility = PointerVisibilityController(
         scope: "native", enableBackgroundCursorChanges: true)
     private let poster = EventPoster()
-    private let pointerActivityMonitor = PointerActivityMonitor()
-    private let hoverRepair = PointerHoverRepair()
+    private let pointerButtonLatch = PointerButtonLatch()
+    private lazy var pointerActivityMonitor = PointerActivityMonitor(buttonLatch: pointerButtonLatch)
+    private lazy var hoverRepair = PointerHoverRepair(buttonLatch: pointerButtonLatch)
     private let mapper = DisplayMapper()
     private let touchClassifier = TouchInteractionClassifier()
     private let touchHint = TouchHintOverlay()
@@ -324,6 +325,9 @@ final class AppModel: ObservableObject {
     private var touchDragDecision: Bool?
     private var touchOffset = InputPoint.zero
     private var touchInProgress = false
+    /// Whether the last native touchscreen report still had a finger down.
+    /// Used to avoid clearing digitizer buttons during a live direct-touch drag.
+    private var nativeTouchContactActive = false
     /// Remember the pointer owner for the whole contact, even if a panel hides
     /// before release. Compat touches beside a panel stay hidden after release.
     private var touchUsesNativePointerVisibility = false
@@ -365,7 +369,12 @@ final class AppModel: ObservableObject {
     var nativeTouchStatusText: String { nativeDriver.statusText }
     var nativeTouchDetailText: String { nativeDriver.detailText }
     var nativeTouchBusy: Bool { nativeDriver.isBusy }
+    var nativeTouchNeedsApproval: Bool { nativeDriver.needsUserApproval }
     var nativeTouchCanRequest: Bool { nativeDriver.canRequestActivation }
+
+    func openNativeTouchApprovalSettings() {
+        nativeDriver.openApprovalSettings()
+    }
 
     init() {
         // A retired virtual device may still be the system default output from
@@ -543,9 +552,13 @@ final class AppModel: ObservableObject {
             self.updateTouchScreenCapture()
             self.resetTouch()
             self.refreshDeviceState()
+            self.updateHoverRepair()
         }
         pointerActivityMonitor.onPointerActivity = { [weak self] kind in
             self?.handleExternalPointerActivity(kind: kind)
+        }
+        pointerActivityMonitor.onHIDButtonChange = { [weak self] button, down in
+            self?.hoverRepair.physicalButtonChanged(button: button, down: down)
         }
         battery.onUpdate = { [weak self] status, connected in
             Task { @MainActor in
@@ -557,7 +570,7 @@ final class AppModel: ObservableObject {
         refresh()
         hid.start()
         pointerActivityMonitor.start()
-        hoverRepair.start()
+        updateHoverRepair()
         battery.start()
         if touchEnabled { virtual.restoreVisibility() }
         autoKeyboard.applyStoredSettings(touchEnabled: touchEnabled)
@@ -603,7 +616,7 @@ final class AppModel: ObservableObject {
         if wasEventPostingGranted != eventPostingGranted { resetKeyboard() }
         hid.keyboardEventPostingGranted = eventPostingGranted && keyboardShortcutsEnabled
         if inputMonitoringGranted { pointerActivityMonitor.start() }
-        if eventPostingGranted { hoverRepair.start() }
+        updateHoverRepair()
         let nextLoginItem = SMAppService.mainApp.status == .enabled
         if nextLoginItem != loginItemEnabled { loginItemEnabled = nextLoginItem }
         nativeDriver.refresh()
@@ -715,6 +728,20 @@ final class AppModel: ObservableObject {
         if wasTouchActive && !touchActive { resetTouch() }
         if wasTrackpadActive && !trackpadActive { resetTrackpad() }
         if touchActive && trackpadActive { lastError = nil }
+        updateHoverRepair()
+    }
+
+    /// Native direct touch owns the pointer path through the DriverKit
+    /// extension. Keeping the compatibility hover-repair tap alive in that
+    /// mode leaves an unnecessary active filter in WindowServer and can interfere
+    /// with AppKit's title-bar tracking in third-party apps. Use the repair filter
+    /// only when the native driver is not active and event posting is permitted.
+    private func updateHoverRepair() {
+        if nativeTouchActive || nativeTouchState == .hoverFilterActive || !eventPostingGranted {
+            hoverRepair.stop()
+        } else {
+            hoverRepair.start()
+        }
     }
 
     /// The hint marks the physical finger, so it tracks the raw mapped points —
@@ -743,6 +770,7 @@ final class AppModel: ObservableObject {
         nativeBottomTouch.reset()
         nativeDockRevealTouchActive = false
         nativeDockRevealAwaitingNextTouch = false
+        nativeTouchContactActive = false
         touchEngine.reset()
         touchDragDecision = nil
         touchOffset = .zero
@@ -837,6 +865,12 @@ final class AppModel: ObservableObject {
 
     private func handleExternalPointerActivity(kind: PointerActivityKind) {
         if nativeTouchActive {
+            // The dext bypasses the app's mouse-event bookkeeping. If its last
+            // contact ended without a matching WindowServer button-up, using a
+            // real mouse/trackpad is a safe point to clear that stranded bit.
+            if !nativeTouchContactActive {
+                poster.recoverStrandedDigitizerButtons()
+            }
             if kind == .movement {
                 nativePointerVisibility.pointerDeviceUsed()
             }
@@ -888,6 +922,7 @@ final class AppModel: ObservableObject {
             case .touchScreen:
                 guard let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
                 let hasActiveContacts = touch.contacts.contains(where: \.isActive)
+                nativeTouchContactActive = hasActiveContacts
                 if hasActiveContacts, nativeDockRevealAwaitingNextTouch {
                     poster.cancelDockReveal()
                     nativeDockRevealAwaitingNextTouch = false
@@ -955,6 +990,13 @@ final class AppModel: ObservableObject {
                         nativePointerVisibility.touchBeganOrContinued(pointerDeviceCanOverride: false)
                     } else {
                         nativePointerVisibility.touchEnded(restorePointer: false)
+                        // Native direct touch is delivered by the dext rather
+                        // than EventPoster, so WindowServer owns the button
+                        // transition. Clear a dropped release as soon as the
+                        // final contact disappears instead of waiting for app
+                        // teardown; otherwise physical-mouse window drags stay
+                        // blocked for the rest of the session.
+                        poster.recoverStrandedDigitizerButtons()
                     }
                     return
                 case .panelContinue(let id):

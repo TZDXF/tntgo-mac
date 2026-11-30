@@ -448,7 +448,7 @@ final class EventPoster {
     func releaseAll() {
         releaseInputs()
         restorePointer()
-        releaseStrandedDigitizerButtons()
+        recoverStrandedDigitizerButtons()
     }
 
     /// Native touchscreen contacts are dispatched by the dext straight to
@@ -458,7 +458,11 @@ final class EventPoster {
     /// `NSEvent.pressedMouseButtons`). That state survives both disconnecting and
     /// quitting, and third-party apps refuse to start a window drag while a
     /// button is already down. Repost the matching up events on teardown.
-    private func releaseStrandedDigitizerButtons() {
+    /// Also called after each native contact ends and when a real pointer takes
+    /// over, not just during full teardown. A dext-side release can be dropped
+    /// while the app keeps running, and the stranded bit then blocks every
+    /// physical-mouse window drag until something posts the matching up.
+    func recoverStrandedDigitizerButtons() {
         let stranded = PointerButtonRecovery.strandedDigitizerButtons(pressed: NSEvent.pressedMouseButtons)
         guard !stranded.isEmpty else { return }
         let point = cursorLocation()
