@@ -47,9 +47,9 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         switch self {
         case .general: "gearshape"
         case .keyboard: "keyboard"
-        case .virtualKeyboard: "square.keyboard"
+        case .virtualKeyboard: "keyboard.badge.ellipsis"
         case .touch: "hand.draw"
-        case .touchOrigin: "hand.draw.frame"
+        case .touchOrigin: "rectangle.and.hand.point.up.left"
         case .trackpad: "computermouse"
         case .pencil: "pencil.tip"
         case .devices: "display"
