@@ -14,7 +14,7 @@ struct TouchOriginPage: View {
                 )
                 Divider()
                 SettingsRows.speedRow("指针速度", value: $model.virtualTrackpadSpeed, range: 0.2...3.0)
-                Text("拖动移动，轻点点击；双击按住或长按可拖动。")
+                Text("拖动移动指针，轻点点击，长按后移动可划选。原地按住 5 秒，圆环变成橙色虚线后可拖动触控原点，抬手保存位置。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineSpacing(2)

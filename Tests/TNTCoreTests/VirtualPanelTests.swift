@@ -216,6 +216,39 @@ final class VirtualPanelTests: XCTestCase {
         XCTAssertEqual(engine.activeZone, .none)
     }
 
+    func testFiveSecondHoldReleasesLeftButtonAndEntersRepositioning() {
+        var engine = VirtualTrackpadEngine()
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        XCTAssertEqual(engine.tick(timestamp: 0.45), [.button(.left, down: true, clickCount: 1)])
+        XCTAssertEqual(engine.tick(timestamp: 4.99), [])
+        XCTAssertEqual(engine.interaction, .longPress)
+        XCTAssertEqual(engine.tick(timestamp: 5), [.button(.left, down: false, clickCount: 1)])
+        XCTAssertEqual(engine.interaction, .repositioning)
+        XCTAssertEqual(engine.tick(timestamp: 5.02), [])
+        XCTAssertEqual(engine.move(to: CGPoint(x: 90, y: 44)), [])
+        XCTAssertEqual(engine.secondaryTouch(), [])
+        XCTAssertEqual(engine.end(timestamp: 5.2), [])
+        XCTAssertEqual(engine.interaction, .idle)
+
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 5.3)
+        XCTAssertEqual(engine.end(timestamp: 5.4), [
+            .button(.left, down: true, clickCount: 1),
+            .button(.left, down: false, clickCount: 1),
+        ])
+    }
+
+    func testLongPressDragCannotRepositionEvenWhenFingerReturnsToStart() {
+        var engine = VirtualTrackpadEngine()
+        _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
+        _ = engine.tick(timestamp: 0.45)
+        _ = engine.move(to: CGPoint(x: 90, y: 44))
+        _ = engine.move(to: trackpadOrigin)
+
+        XCTAssertEqual(engine.tick(timestamp: 5), [])
+        XCTAssertEqual(engine.interaction, .longPress)
+        XCTAssertEqual(engine.end(timestamp: 5.2), [.button(.left, down: false, clickCount: 1)])
+    }
+
     func testSecondPhysicalContactTriggersOneRightClickAndCancelsTapAndHold() {
         var engine = VirtualTrackpadEngine()
         _ = engine.begin(zone: .move, at: trackpadOrigin, timestamp: 0)
@@ -225,7 +258,10 @@ final class VirtualPanelTests: XCTestCase {
         ])
         XCTAssertEqual(engine.secondaryTouch(), [], "one chord must not repeat on every HID frame")
         XCTAssertEqual(engine.tick(timestamp: 0.6), [])
-        XCTAssertEqual(engine.end(timestamp: 0.7), [])
+        engine.secondaryTouchEnded()
+        XCTAssertEqual(engine.tick(timestamp: 5), [])
+        XCTAssertEqual(engine.interaction, .touching)
+        XCTAssertEqual(engine.end(timestamp: 5.2), [])
     }
 
     func testSecondPhysicalContactReleasesLongPressBeforeRightClick() {

@@ -40,9 +40,10 @@ final class VirtualInputController {
     /// re-targeting, hold-123 temp layer, long-press popups).
     private var keyTouch = VirtualKeyTouchResolver()
     private var activeTouch: ActiveTouch?
-    /// The origin's normal shelf position while a contact temporarily moves it
-    /// under the finger. Restored on release without changing the saved layout.
+    /// The origin's resting frame before the contact moved it under the finger.
     private var trackpadRestingFrame: CGRect?
+    /// Updated only when a finger drags after entering repositioning mode.
+    private var trackpadPlacementFrame: CGRect?
     private var deleteRepeatTimer: Timer?
     private var deleteRepeatArmed = false
     private var trackpadTimer: Timer?
@@ -55,9 +56,7 @@ final class VirtualInputController {
     private struct ActiveTouch {
         let panel: VirtualPanelKind
         let id: UInt8
-        /// Last position **inside the panel window**, in the panel's local
-        /// coordinates. Used by the pointer surface (`trackpadEngine.move(to:)`).
-        /// The origin moves at touch begin/end, but stays fixed during the stroke.
+        /// Last position inside the panel window, used to commit keyboard keys.
         var lastPoint: CGPoint
         /// Last position **on screen**, in Quartz global coordinates. Drag and resize
         /// deltas are derived from this, never from `lastPoint`: the window frame
@@ -235,15 +234,20 @@ final class VirtualInputController {
         guard !bounds.isNull, !bounds.isEmpty else { return }
         for window in [trackpadWindow, keyboardWindow].compactMap({ $0 }) {
             if window.kind == .trackpad {
-                let frame = defaultFrame(for: .trackpad)
+                let frame = storedTrackpadFrame(in: bounds) ?? defaultFrame(for: .trackpad)
                 if activeTouch?.panel == .trackpad {
                     trackpadRestingFrame = frame
+                    if let placement = trackpadPlacementFrame {
+                        let clamped = clampedTrackpadFrame(placement, in: bounds)
+                        trackpadPlacementFrame = clamped
+                        window.setFrame(clamped)
+                    }
                 } else {
                     window.setFrame(frame)
                 }
                 continue
             }
-            var frame = window.frame
+            let frame = window.frame
             if let clamped = VirtualPanelResize.clampedToVisible(frame: frame, visibleBounds: bounds) {
                 window.setFrame(clamped)
             }
@@ -254,7 +258,7 @@ final class VirtualInputController {
     /// any stored drag/resize state.
     func resetFrames() {
         endActiveTouch()
-        defaults.removeObject(forKey: Keys.trackpadFrame)
+        defaults.removeObject(forKey: Keys.trackpadOrigin)
         defaults.removeObject(forKey: Keys.keyboardFrame)
         if trackpadWindow != nil { trackpadWindow?.hide(); trackpadWindow = nil; trackpadView = nil }
         if keyboardWindow != nil { keyboardWindow?.hide(); keyboardWindow = nil; keyboardView = nil }
@@ -324,7 +328,15 @@ final class VirtualInputController {
 
         switch touch.panel {
         case .trackpad:
-            emitTrackpadActions(trackpadEngine.move(to: local))
+            if trackpadEngine.interaction == .repositioning {
+                let layout = VirtualTrackpadLayout(bounds: CGRect(origin: .zero, size: window.frame.size))
+                let frame = layout.frame(centeredAt: point.cgPoint)
+                let placement = clampedTrackpadFrame(frame, in: placementBounds())
+                trackpadPlacementFrame = placement
+                window.setFrame(placement)
+            } else {
+                emitTrackpadActions(trackpadEngine.move(to: local))
+            }
 
         case .keyboard:
             switch touch.zone {
@@ -383,7 +395,7 @@ final class VirtualInputController {
         case .trackpad:
             stopTrackpadTimer()
             emitTrackpadActions(trackpadEngine.end(timestamp: ProcessInfo.processInfo.systemUptime))
-            restoreTrackpadOrigin()
+            finishTrackpadPlacement()
         case .keyboard:
             // Commit on release (or cancel) through the resolver; the touch-up
             // actions own the highlight and the delete-repeat state.
@@ -402,10 +414,14 @@ final class VirtualInputController {
         activeTouch = nil
     }
 
-    private func restoreTrackpadOrigin() {
-        guard let frame = trackpadRestingFrame else { return }
+    private func finishTrackpadPlacement() {
+        if let placement = trackpadPlacementFrame {
+            defaults.set([Double(placement.minX), Double(placement.minY)], forKey: Keys.trackpadOrigin)
+        } else if let frame = trackpadRestingFrame {
+            trackpadWindow?.setFrame(frame)
+        }
+        trackpadPlacementFrame = nil
         trackpadRestingFrame = nil
-        trackpadWindow?.setFrame(frame)
     }
 
     private func emitTrackpadActions(_ actions: [VirtualPointerAction]) {
@@ -422,6 +438,9 @@ final class VirtualInputController {
                 self.emitTrackpadActions(
                     self.trackpadEngine.tick(timestamp: ProcessInfo.processInfo.systemUptime)
                 )
+                if self.trackpadEngine.interaction == .repositioning {
+                    self.stopTrackpadTimer()
+                }
             }
         }
         trackpadTimer = timer
@@ -610,10 +629,7 @@ final class VirtualInputController {
 
     private func makeTrackpadWindow() {
         guard trackpadWindow == nil else { return }
-        // The origin has no resize chrome and always returns to its bottom-right
-        // shelf. Ignore frames persisted by the old resizable trackpad panel.
-        defaults.removeObject(forKey: Keys.trackpadFrame)
-        let frame = defaultFrame(for: .trackpad)
+        let frame = storedTrackpadFrame(in: placementBounds()) ?? defaultFrame(for: .trackpad)
         let view = VirtualTrackpadView(frame: CGRect(origin: .zero, size: frame.size))
         view.allowedTouchTypes = [.direct]
         let window = VirtualPanelWindow(kind: .trackpad, frame: frame, contentView: view)
@@ -667,6 +683,17 @@ final class VirtualInputController {
         return VirtualPanelPlacement.defaultFrame(kind: panel, anchor: anchor)
     }
 
+    private func storedTrackpadFrame(in bounds: CGRect) -> CGRect? {
+        guard let origin = defaults.array(forKey: Keys.trackpadOrigin) as? [Double],
+              origin.count == 2, origin.allSatisfy(\.isFinite) else { return nil }
+        let frame = CGRect(origin: CGPoint(x: origin[0], y: origin[1]), size: VirtualTrackpadLayout.defaultSize)
+        return clampedTrackpadFrame(frame, in: bounds)
+    }
+
+    private func clampedTrackpadFrame(_ frame: CGRect, in bounds: CGRect) -> CGRect {
+        return VirtualPanelResize.clampedToVisible(frame: frame, visibleBounds: bounds, margin: 0) ?? frame
+    }
+
     private func storedFrame(for panel: VirtualPanelKind) -> CGRect? {
         guard panel == .keyboard,
               defaults.integer(forKey: Keys.keyboardFrameVersion) == Keys.currentKeyboardFrameVersion,
@@ -713,7 +740,7 @@ final class VirtualInputController {
         static let keyboardFrameVersion = "virtualKeyboardFrameVersion"
         static let trackpadVisible = "virtualTrackpadVisible"
         static let keyboardVisible = "virtualKeyboardVisible"
-        static let trackpadFrame = "virtualTrackpadFrame"
+        static let trackpadOrigin = "virtualTrackpadOrigin"
         static let keyboardFrame = "virtualKeyboardFrame"
     }
 }

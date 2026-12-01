@@ -30,6 +30,7 @@ public enum VirtualTrackpadInteraction: Equatable, Sendable {
     case touching
     case longPress
     case doubleTapDrag
+    case repositioning
 }
 
 /// A compact touch origin rather than a miniature absolute-position trackpad.
@@ -94,12 +95,15 @@ public struct VirtualTrackpadLayout: Equatable, Sendable {
 /// single-click drag sequence so WindowServer accepts title-bar movement.
 /// Holding either contact still presses after `longPressInterval`, so subsequent
 /// movement performs the same kind of normal drag.
+/// A stationary five-second hold releases the button and hands the contact to
+/// panel placement until the finger lifts.
 /// `tick(timestamp:)` is deliberately independent of touch reports: a motionless
 /// finger must be able to trigger a long press even when the HID device sends no
 /// new frames.
 public struct VirtualTrackpadEngine: Sendable {
     public static let doubleTapInterval: TimeInterval = 0.32
     public static let longPressInterval: TimeInterval = 0.45
+    public static let repositionInterval: TimeInterval = 5
     public static let movementTolerance: CGFloat = 10
 
     private var zone: VirtualPanelZone = .none
@@ -155,7 +159,7 @@ public struct VirtualTrackpadEngine: Sendable {
     }
 
     public mutating func move(to point: CGPoint) -> [VirtualPointerAction] {
-        guard zone == .move else { return [] }
+        guard zone == .move, interaction != .repositioning else { return [] }
         let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
         lastPoint = point
         maximumTravel = max(
@@ -184,10 +188,18 @@ public struct VirtualTrackpadEngine: Sendable {
 
     public mutating func tick(timestamp: TimeInterval) -> [VirtualPointerAction] {
         guard zone == .move,
-              !buttonDown,
+              interaction != .repositioning,
               !rightClickTriggered,
-              maximumTravel < Self.movementTolerance,
-              timestamp - startTime >= Self.longPressInterval else { return [] }
+              maximumTravel < Self.movementTolerance else { return [] }
+        let elapsed = timestamp - startTime
+        if elapsed >= Self.repositionInterval {
+            interaction = .repositioning
+            lastTap = nil
+            guard buttonDown else { return [] }
+            buttonDown = false
+            return [.button(.left, down: false, clickCount: buttonClickCount)]
+        }
+        guard !buttonDown, elapsed >= Self.longPressInterval else { return [] }
         buttonDown = true
         buttonClickCount = 1
         interaction = .longPress
@@ -199,7 +211,7 @@ public struct VirtualTrackpadEngine: Sendable {
     /// equivalent of a two-finger trackpad click. The primary finger may keep
     /// moving; a later tap re-arms after `secondaryTouchEnded()`.
     public mutating func secondaryTouch() -> [VirtualPointerAction] {
-        guard zone == .move, !secondaryContactDown else { return [] }
+        guard zone == .move, interaction != .repositioning, !secondaryContactDown else { return [] }
         secondaryContactDown = true
         rightClickTriggered = true
         lastTap = nil
@@ -232,7 +244,7 @@ public struct VirtualTrackpadEngine: Sendable {
             rightClickTriggered = false
         }
 
-        if rightClickTriggered { return [] }
+        if interaction == .repositioning || rightClickTriggered { return [] }
         if buttonDown {
             return [.button(.left, down: false, clickCount: buttonClickCount)]
         }
