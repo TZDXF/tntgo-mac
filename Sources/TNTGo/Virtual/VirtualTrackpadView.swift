@@ -25,9 +25,6 @@ final class VirtualTrackpadView: VirtualPanelTouchBlockingView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        // WindowServer passes fully transparent pixels through to lower windows.
-        NSColor(white: 0, alpha: 0.01).setFill()
-        NSBezierPath(ovalIn: bounds).fill()
         let ringRect = ringBounds.insetBy(dx: 5, dy: 5)
         let ring = NSBezierPath(ovalIn: ringRect)
         let holding = interaction == .longPress || interaction == .doubleTapDrag
