@@ -678,7 +678,7 @@ public struct TrackpadGestureEngine: Sendable {
         return Self.systemAction(for: mapping.binding(for: gesture), direction: direction)
     }
 
-    private static func systemAction(for binding: TrackpadGestureBinding, direction: SwipeDirection) -> SystemAction? {
+    public static func systemAction(for binding: TrackpadGestureBinding, direction: SwipeDirection) -> SystemAction? {
         guard case .system(let command) = binding else { return nil }
         switch command {
         case .missionControl: return .missionControl

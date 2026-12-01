@@ -94,6 +94,16 @@ final class AppModel: ObservableObject {
             poster.keyboardDictationHoldToTalk = keyboardDictationHoldToTalk
         }
     }
+    @Published var inputBindings: [String: String] {
+        didSet {
+            defaults.set(inputBindings, forKey: "inputBindings")
+            poster.inputBindings = inputBindings
+            if TrackpadBindingOption.options.contains(where: { inputBindings[$0.gesture.rawValue] != oldValue[$0.gesture.rawValue] }) {
+                applyTrackpadMapping()
+            }
+        }
+    }
+
     /// Shared by the TNT go screenshot key and the pencil's screenshot action.
     @Published var screenshotMode: ScreenshotMode {
         didSet {
@@ -428,6 +438,7 @@ final class AppModel: ObservableObject {
         trackpadEnabled = defaults.object(forKey: "trackpadEnabled") as? Bool ?? true
         keyboardShortcutsEnabled = defaults.object(forKey: "keyboardShortcutsEnabled") as? Bool ?? true
         keyboardDictationHoldToTalk = defaults.bool(forKey: "keyboardDictationHoldToTalk")
+        inputBindings = defaults.dictionary(forKey: "inputBindings") as? [String: String] ?? [:]
         screenshotMode = defaults.string(forKey: "screenshotMode")
             .flatMap(ScreenshotMode.init(rawValue:)) ?? .selection
         tapToClick = defaults.object(forKey: "tapToClick") as? Bool ?? true
@@ -469,6 +480,7 @@ final class AppModel: ObservableObject {
         applyTwoFingerOptions()
         applyTrackpadMapping()
         poster.keyboardDictationHoldToTalk = keyboardDictationHoldToTalk
+        poster.inputBindings = inputBindings
         poster.screenshotMode = screenshotMode
         hid.touchScreenExclusive = TouchRouting.shouldSeizeTouchScreen(
             virtualPanelVisible: virtualTrackpadVisible || virtualKeyboardVisible,
@@ -731,15 +743,20 @@ final class AppModel: ObservableObject {
     /// 拖移会关掉三指轻扫族，与 macOS 的做法一致。
     private func currentTrackpadMapping() -> TrackpadGestureMapping {
         var mapping = TrackpadGestureMapping.macBookReference
+        for option in TrackpadBindingOption.options {
+            guard let value = inputBindings[option.gesture.rawValue], let command = InputCommand(rawValue: value) else { continue }
+            mapping = mapping.withBinding(command.binding, for: option.gesture)
+                .withEnabled(command != .none, for: option.gesture)
+        }
         mapping = mapping.withEnabled(trackpadThreeFingerDrag, for: .threeFingerDrag)
         mapping = mapping.withEnabled(trackpadTwoFingerSpaceSwitch, for: .twoFingerHorizontalSwipe)
         mapping = mapping.withEnabled(trackpadEdgeSwipe, for: .twoFingerRightEdgeSwipe)
         mapping = mapping.withEnabled(trackpadSmartZoom, for: .smartZoom)
-        if threeFingerTapAction == "spotlight" {
-            mapping = mapping.withEnabled(true, for: .threeFingerTap)
-        }
-        if fourFingerTapAction == "notificationCenter" {
-            mapping = mapping.withEnabled(true, for: .fourFingerTap)
+        for (gesture, value) in [(TrackpadGesture.threeFingerTap, threeFingerTapAction),
+                                 (.fourFingerTap, fourFingerTapAction)] {
+            if let command = InputCommand(rawValue: value), command != .none {
+                mapping = mapping.withBinding(command.binding, for: gesture).withEnabled(true, for: gesture)
+            }
         }
         return mapping
     }

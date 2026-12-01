@@ -63,24 +63,26 @@ struct TrackpadPage: View {
                 Divider()
                 SettingsRows.pickerRow(
                     "三指轻点动作",
-                    detail: "macOS 的「查找」无法触发，可改为 Spotlight",
-                    options: [("无动作", "none"), ("Spotlight", "spotlight")],
+                    options: InputCommand.options,
                     selection: $model.threeFingerTapAction
                 )
                 Divider()
                 SettingsRows.pickerRow(
                     "四指轻点动作",
-                    options: [("无动作", "none"), ("通知中心", "notificationCenter")],
+                    options: InputCommand.options,
                     selection: $model.fourFingerTapAction
                 )
                 Divider()
-                SettingsRows.gestureRow("三指 / 四指轻扫", detail: "调度中心与 App Exposé / 切换空间", systemImage: "hand.draw")
+                ForEach(TrackpadBindingOption.options, id: \.gesture) { option in
+                    InputBindingRow(model: model, option: option)
+                        .disabled(model.trackpadThreeFingerDrag && option.gesture.contactCount == 3)
+                }
                 Text("系统手势可能需要“自动化”权限。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            SettingsCard("手势对照（MacBook）") {
+            SettingsCard("默认手势对照（MacBook）") {
                 SettingsRows.gestureRow("单指轻点 / 双击 / 三击", detail: "左键单击 / 双击 / 三击", systemImage: "hand.tap")
                 Divider()
                 SettingsRows.gestureRow("双指轻点 / 右下角按压", detail: "右键", systemImage: "hand.point.up.left")

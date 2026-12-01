@@ -32,6 +32,7 @@ final class EventPoster {
         )
     }
     var keyboardDictationHoldToTalk = false
+    var inputBindings: [String: String] = [:]
     var screenshotMode: ScreenshotMode = .selection
     var displayBounds: () -> CGRect = { CGRect.null }
 
@@ -230,7 +231,7 @@ final class EventPoster {
             guard gesturesEnabled else { return }
             postMagnify(value: value, phase: phase, location: location)
         case .system(let action):
-            if gesturesEnabled { postSystemAction(action) }
+            if gesturesEnabled, !performOverride(for: InputTrigger(touch: action)) { postSystemAction(action) }
         }
     }
 
@@ -406,7 +407,7 @@ final class EventPoster {
             case .action(let action):
                 guard includeNativeMedia || !Self.isNativeConsumerAction(action) else { continue }
                 cancelKeyboardRepeat()
-                performKeyboardAction(action)
+                if !performOverride(for: InputTrigger(keyboard: action)) { performKeyboardAction(action) }
             }
         }
     }
@@ -949,6 +950,15 @@ final class EventPoster {
         keyboardRepeatTimer?.invalidate()
         keyboardRepeatTimer = nil
         keyboardRepeatKey = nil
+    }
+
+    private func performOverride(for trigger: InputTrigger?) -> Bool {
+        guard let trigger, let raw = inputBindings[trigger.rawValue],
+              let command = InputCommand(rawValue: raw) else { return false }
+        if let action = TrackpadGestureEngine.systemAction(for: command.binding, direction: .up) {
+            postSystemAction(action)
+        }
+        return true
     }
 
     private func performKeyboardAction(_ action: TNTGoKeyboardAction) {

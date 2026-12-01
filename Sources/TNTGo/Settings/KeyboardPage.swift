@@ -48,7 +48,7 @@ struct KeyboardPage: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 SettingsRows.pickerRow(
-                    "F12 截图操作",
+                    "截图方式",
                     detail: "实体键盘和手写笔的“截图”动作共用此方式",
                     options: ScreenshotMode.allCases.map { (label: $0.title, value: $0.rawValue) },
                     selection: Binding(
@@ -57,14 +57,10 @@ struct KeyboardPage: View {
                     )
                 )
                 Divider()
-                Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 12) {
-                    shortcutRow("Esc", action: "返回", detail: "灯亮时单击为标准 Esc")
-                    shortcutRow("F1", action: "Spotlight", detail: "系统搜索")
-                    shortcutRow("F2", action: "切换应用", detail: "应用切换器")
-                    shortcutRow("F7 – F9", action: "音量", detail: "Fn 组合调节音量")
-                    shortcutRow("F10 – F11", action: "亮度", detail: "灯灭时调节亮度")
-                    shortcutRow("F12", action: model.screenshotMode.title, detail: model.screenshotMode.detail)
+                ForEach([InputTrigger.back, .search, .apps, .capture], id: \.self) { trigger in
+                    InputBindingRow(model: model, trigger: trigger)
                 }
+                SettingsRows.captionNote("F7–F9 调节音量，F10–F11 调节亮度。")
                 Text("F3–F6 保留原生按键；听写需先在系统设置中启用。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -87,27 +83,5 @@ struct KeyboardPage: View {
             return "需要辅助功能权限"
         }
         return "当前使用 macOS 原生键盘"
-    }
-
-    private func shortcutRow(_ keys: String, action: String, detail: String) -> some View {
-        GridRow(alignment: .center) {
-            Text(keys)
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-                .frame(minWidth: 76, minHeight: 26)
-                .padding(.horizontal, 7)
-                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
-                }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(action)
-                    .font(.callout.weight(.medium))
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
     }
 }

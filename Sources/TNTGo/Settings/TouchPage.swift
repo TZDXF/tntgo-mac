@@ -92,7 +92,9 @@ struct TouchPage: View {
                 Divider()
                 SettingsRows.gestureRow("双指移动或捏合", detail: "滚动页面或缩放内容", systemImage: "arrow.up.left.and.arrow.down.right")
                 Divider()
-                SettingsRows.gestureRow("三指 / 四指轻扫", detail: "窗口操作 / 切换桌面", systemImage: "hand.draw")
+                ForEach([InputTrigger.threeUp, .threeDown, .threeLeft, .threeRight, .fourLeft, .fourRight], id: \.self) { trigger in
+                    InputBindingRow(model: model, trigger: trigger)
+                }
             }
             .disabled(model.nativeTouchActive)
         }
