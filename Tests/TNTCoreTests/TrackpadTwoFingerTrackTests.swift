@@ -537,7 +537,7 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         let step = 8 * Double.pi / 180
 
         var actions: [TrackpadAction] = []
-        for index in 0..<3 {
+        for index in 0..<8 {
             for (id, x, y) in pair(angle: Double(index) * step) {
                 _ = engine.process(
                     report: report(id: id, x: x, y: y, scan: UInt16(index * 2)),
@@ -575,11 +575,10 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
     func testResetMidRotationStillEndsTheSession() {
         var engine = TrackpadGestureEngine()
         engine.updateTwoFingerOptions(TrackpadTwoFingerOptions(rotationEnabled: true))
-        for (id, x, y) in pair(angle: 0) {
-            _ = engine.process(report: report(id: id, x: x, y: y, scan: 1), timestamp: 0)
-        }
-        for (id, x, y) in pair(angle: 0) {
-            _ = engine.process(report: report(id: id, x: x, y: y, scan: 2), timestamp: 0.016)
+        for scan in UInt16(1)...7 {
+            for (id, x, y) in pair(angle: 0) {
+                _ = engine.process(report: report(id: id, x: x, y: y, scan: scan), timestamp: Double(scan - 1) * 0.017)
+            }
         }
         let ended = engine.reset()
         XCTAssertEqual(ended, [.rotate(0, .ended)], "\(ended)")
@@ -627,6 +626,58 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
 
     // MARK: - Engine wiring
 
+    func testFourFingerLandingAndLiftCannotProduceTwoFingerRotation() {
+        var engine = TrackpadGestureEngine()
+        engine.updateTwoFingerOptions(TrackpadTwoFingerOptions(rotationEnabled: true))
+        var actions: [TrackpadAction] = []
+        var gestures: [TrackpadGesture] = []
+        func send(_ contacts: [(UInt8, UInt16, UInt16)], scan: UInt16, at time: TimeInterval, tip: Bool = true) {
+            for (id, x, y) in contacts {
+                actions += engine.process(report: report(id: id, x: x, y: y, tip: tip, scan: scan), timestamp: time)
+                if let gesture = engine.recognizedGestureThisReport { gestures.append(gesture) }
+            }
+        }
+
+        send(pair(angle: 0), scan: 1, at: 0)
+        send(pair(angle: 0.12), scan: 2, at: 0.016)
+        send(pair(angle: 0.24), scan: 3, at: 0.032)
+        let extra: [(UInt8, UInt16, UInt16)] = [(2, 700, 800), (3, 1100, 800)]
+        send(extra, scan: 3, at: 0.034)
+        send(pair(angle: 0.24) + extra, scan: 4, at: 0.048)
+        send(extra, scan: 4, at: 0.050, tip: false)
+        let actionsBeforeTail = actions.count
+        for scan in UInt16(5)...12 {
+            send(pair(angle: 0.24 + Double(scan - 5) * 0.12), scan: scan, at: Double(scan - 1) * 0.016)
+        }
+        send(pair(angle: 1.08), scan: 13, at: 0.192, tip: false)
+
+        XCTAssertFalse(gestures.contains(.twoFingerRotate), "\(gestures)")
+        XCTAssertFalse(actions.contains { if case .rotate = $0 { return true }; return false }, "\(actions)")
+        XCTAssertEqual(actions.count, actionsBeforeTail, "lifting back to two fingers must not restart recognition")
+    }
+
+    func testAddingAThirdFingerEndsAnActiveRotation() {
+        var engine = TrackpadGestureEngine()
+        engine.updateTwoFingerOptions(TrackpadTwoFingerOptions(rotationEnabled: true))
+        func sendPair(scan: UInt16, at time: TimeInterval, tip: Bool = true) -> [TrackpadAction] {
+            pair(angle: 0).flatMap { id, x, y in
+                engine.process(report: report(id: id, x: x, y: y, tip: tip, scan: scan), timestamp: time)
+            }
+        }
+
+        let initial = (UInt16(1)...7).flatMap { sendPair(scan: $0, at: Double($0 - 1) * 0.017) }
+        XCTAssertEqual(initial, [.rotate(0, .began)])
+        let thirdDown = engine.process(report: report(id: 2, x: 900, y: 800, scan: 8), timestamp: 0.110)
+        XCTAssertEqual(thirdDown, [.rotate(0, .ended)])
+        _ = engine.process(report: report(id: 2, x: 900, y: 800, tip: false, scan: 8), timestamp: 0.112)
+        let remaining = (UInt16(9)...15).flatMap { sendPair(scan: $0, at: 0.12 + Double($0 - 9) * 0.017) }
+        XCTAssertEqual(remaining, [])
+        _ = sendPair(scan: 16, at: 0.23, tip: false)
+
+        let next = (UInt16(17)...23).flatMap { sendPair(scan: $0, at: 0.25 + Double($0 - 17) * 0.017) }
+        XCTAssertEqual(next, [.rotate(0, .began)])
+    }
+
     /// The engine's default configuration must be identical to before: no
     /// rotate / axis-lock action may appear while both options are off.
     func testEngineEmitsNoS2ActionsWhileTheOptionsAreOff() {
@@ -653,14 +704,24 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         var actions: [TrackpadAction] = []
         actions += engine.process(report: report(id: 0, x: 100, y: 200, scan: 1), timestamp: 0)
         actions += engine.process(report: report(id: 1, x: 100, y: 100, scan: 1), timestamp: 0.001)
-        // Closing frame 1 is what hands its geometry to the track: that is began.
+        // The first closed frame seeds the angle while the pair settles.
         actions += engine.process(report: report(id: 0, x: 100, y: 200, scan: 2), timestamp: 0.01)
-        // Frame 2 rotates the pair, then closes into frame 3: that is changed.
-        actions += engine.process(report: report(id: 1, x: 104, y: 100, scan: 2), timestamp: 0.011)
-        actions += engine.process(report: report(id: 0, x: 100, y: 200, scan: 3), timestamp: 0.02)
+        XCTAssertNil(engine.recognizedGestureThisReport)
+        actions += engine.process(report: report(id: 1, x: 100, y: 100, scan: 2), timestamp: 0.011)
+        XCTAssertEqual(actions, [])
+        for scan in UInt16(3)...5 {
+            let timestamp = Double(scan - 1) * 0.021
+            actions += engine.process(report: report(id: 0, x: 100, y: 200, scan: scan), timestamp: timestamp)
+            actions += engine.process(report: report(id: 1, x: 100, y: 100, scan: scan), timestamp: timestamp + 0.001)
+        }
+        // The settled pair rotates in frame 6. Closing it produces changed.
+        actions += engine.process(report: report(id: 0, x: 100, y: 200, scan: 6), timestamp: 0.09)
+        actions += engine.process(report: report(id: 1, x: 104, y: 100, scan: 6), timestamp: 0.091)
+        actions += engine.process(report: report(id: 0, x: 100, y: 200, scan: 7), timestamp: 0.10)
+        XCTAssertEqual(engine.recognizedGestureThisReport, .twoFingerRotate)
         // Lifting a finger ends the contact: that has to produce ended.
-        actions += engine.process(report: report(id: 0, x: 100, y: 200, tip: false, scan: 3), timestamp: 0.03)
-        actions += engine.process(report: report(id: 1, x: 104, y: 100, tip: false, scan: 3), timestamp: 0.031)
+        actions += engine.process(report: report(id: 0, x: 100, y: 200, tip: false, scan: 7), timestamp: 0.11)
+        actions += engine.process(report: report(id: 1, x: 104, y: 100, tip: false, scan: 7), timestamp: 0.111)
 
         let phases = actions.compactMap { action -> GesturePhase? in
             if case .rotate(_, let phase) = action { return phase }
@@ -684,7 +745,7 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
     func testDisabledFramesStillWarmThePairSoRuntimeEnableDoesNotJump() {
         var engine = TrackpadGestureEngine()
         var actions: [TrackpadAction] = []
-        for index in 0..<3 {
+        for index in 0..<6 {
             for (id, x, y) in pair(angle: 0) {
                 actions += engine.process(
                     report: report(id: id, x: x, y: y, scan: UInt16(index * 2)),
@@ -704,7 +765,7 @@ final class TrackpadTwoFingerTrackTests: XCTestCase {
         engine.updateTwoFingerOptions(TrackpadTwoFingerOptions(rotationEnabled: true))
         defer { engine.updateTwoFingerOptions(.disabled) }
         var after: [TrackpadAction] = []
-        for index in 3..<5 {
+        for index in 6..<8 {
             for (id, x, y) in pair(angle: 0) {
                 after += engine.process(
                     report: report(id: id, x: x, y: y, scan: UInt16(index * 2)),

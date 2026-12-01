@@ -246,6 +246,10 @@ final class EventPoster {
 
     func post(_ action: TrackpadAction) {
         prepareForPointerInput()
+        postTrackpadAction(action)
+    }
+
+    private func postTrackpadAction(_ action: TrackpadAction) {
         switch action {
         case .relativeMove(let delta):
             cancelMomentum()
@@ -305,6 +309,31 @@ final class EventPoster {
             if gesturesEnabled { postSystemAction(action) }
         }
     }
+
+    /// Releases the input posted for the physical trackpad before entering the demo.
+    func stopTrackpadOutput(ending actions: [TrackpadAction]) {
+        if momentumTimer != nil, !momentumStarted {
+            emitScroll(delta: .zero, baseGain: momentumGain, momentumPhase: 3, reversed: momentumReversed)
+        }
+        cancelMomentum()
+        scrollSamples.removeAll()
+        scrollResidual = .zero
+        for action in actions { postTrackpadAction(action) }
+
+        let point = cursorLocation()
+        postLeft(down: false, at: point, owner: .trackpad)
+        postLeft(down: false, at: point, owner: .mouse)
+        if mouseButtons & 0x02 != 0, buttonDownOwner != .virtual {
+            rightButtonDown = false
+            postMouse(type: .rightMouseUp, button: .right, at: point)
+        }
+        if mouseButtons & 0x04 != 0 {
+            postMouse(type: .otherMouseUp, button: .center, at: point)
+        }
+        mouseButtons = 0
+    }
+
+    var hasRelativeMouseButtonDown: Bool { mouseButtons != 0 }
 
     func post(mouse report: RelativeMouseReport) {
         prepareForPointerInput()

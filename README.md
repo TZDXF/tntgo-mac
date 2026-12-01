@@ -612,8 +612,8 @@ Developer ID。若安装后只有“虚拟设备未加载”，可用
 
 触控板一个报文只带一个触点，同一 `scanTime` 的若干报文才是同一帧。手势引擎内部
 用 `TrackpadFrameBuilder`（`Sources/TNTCore/Interactions/TrackpadFrame.swift`）把
-它们按 `scanTime` 归帧，识别本身仍逐报文进行，时序与之前完全一致；分帧只给后续
-多指几何（两指间距、两指夹角、质心）提供稳定输入。
+它们按 `scanTime` 归帧，为双指几何提供输入。四指判定使用触点 ID，每轮等四个触点
+都上报后才比较坐标，以兼容 `scanTime` 停滞或每条报文都变化的情况。
 
 `ScanTime` 的 Unit/Unit Exponent 被厂商写成了非法值，因此**扫描周期无法从描述符
 推断**，分帧不能依赖固定帧周期。两条退化路径都有明确行为：`scanTime` 停滞时

@@ -91,20 +91,51 @@ enum InputTrigger: String {
     }
 }
 
+extension TrackpadGesture {
+    var displayName: String {
+        switch self {
+        case .singleFingerMove: "单指移动"
+        case .singleTap: "单指轻点"
+        case .doubleTap: "单指双击"
+        case .tripleTap: "单指三击"
+        case .tapDrag: "双击按住后拖动"
+        case .twoFingerScroll: "双指滚动"
+        case .twoFingerPinch: "双指缩放"
+        case .twoFingerRotate: "双指旋转"
+        case .twoFingerTap: "双指轻点"
+        case .twoFingerRightEdgeSwipe: "双指右缘滑入"
+        case .twoFingerHorizontalSwipe: "双指横滑"
+        case .smartZoom: "双指双击智能缩放"
+        case .threeFingerSwipeUp: "三指上滑"
+        case .threeFingerSwipeDown: "三指下滑"
+        case .threeFingerSwipeHorizontal: "三指横滑"
+        case .threeFingerTap: "三指轻点"
+        case .threeFingerDrag: "三指拖移"
+        case .fourFingerSwipeHorizontal: "四指横滑"
+        case .fourFingerSwipeUp: "四指上滑"
+        case .fourFingerSwipeDown: "四指下滑"
+        case .fourFingerPinch: "四指捏合"
+        case .fourFingerSpread: "四指张开"
+        case .fourFingerTap: "四指轻点"
+        }
+    }
+}
+
 struct TrackpadBindingOption {
     let gesture: TrackpadGesture
-    let label: String
     let defaultTitle: String
 
+    var label: String { gesture.displayName }
+
     static let options = [
-        Self(gesture: .threeFingerSwipeUp, label: "三指上滑", defaultTitle: "调度中心"),
-        Self(gesture: .threeFingerSwipeDown, label: "三指下滑", defaultTitle: "当前应用的所有窗口"),
-        Self(gesture: .threeFingerSwipeHorizontal, label: "三指横滑", defaultTitle: "切换桌面"),
-        Self(gesture: .fourFingerSwipeUp, label: "四指上滑", defaultTitle: "调度中心"),
-        Self(gesture: .fourFingerSwipeDown, label: "四指下滑", defaultTitle: "无动作"),
-        Self(gesture: .fourFingerSwipeHorizontal, label: "四指横滑", defaultTitle: "切换桌面"),
-        Self(gesture: .fourFingerPinch, label: "四指捏合", defaultTitle: "启动台 / App 库"),
-        Self(gesture: .fourFingerSpread, label: "四指张开", defaultTitle: "显示桌面"),
+        Self(gesture: .threeFingerSwipeUp, defaultTitle: "调度中心"),
+        Self(gesture: .threeFingerSwipeDown, defaultTitle: "当前应用的所有窗口"),
+        Self(gesture: .threeFingerSwipeHorizontal, defaultTitle: "切换桌面"),
+        Self(gesture: .fourFingerSwipeUp, defaultTitle: "调度中心"),
+        Self(gesture: .fourFingerSwipeDown, defaultTitle: "无动作"),
+        Self(gesture: .fourFingerSwipeHorizontal, defaultTitle: "切换桌面"),
+        Self(gesture: .fourFingerPinch, defaultTitle: "启动台 / App 库"),
+        Self(gesture: .fourFingerSpread, defaultTitle: "显示桌面"),
     ]
 }
 

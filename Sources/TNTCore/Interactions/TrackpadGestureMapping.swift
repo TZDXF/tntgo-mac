@@ -294,10 +294,8 @@ public struct TrackpadGestureMapping: Equatable, Sendable {
 
 /// Recognition thresholds in one place.
 ///
-/// Values are the literals `TrackpadGestureEngine` has always used, so turning
-/// them into a configurable struct cannot move any gesture boundary. The field
-/// names describe intent; `TrackpadGestureMappingTests` pins them against the
-/// engine's shipped behavior.
+/// `TrackpadGestureMappingTests` verifies the defaults and that the recognizers
+/// honor injected values.
 public struct TrackpadThresholds: Equatable, Sendable {
     /// A contact missing from the report stream for this long is treated as up.
     public var contactStaleness: TimeInterval
@@ -319,11 +317,8 @@ public struct TrackpadThresholds: Equatable, Sendable {
     public var magnificationEpsilon: Double
     /// Right-hand fraction of the pad that turns a physical click into a right click.
     public var rightClickZoneRatio: Double
-    /// Span change (largest pairwise distance) a four-finger group needs before
-    /// it counts as pinch-in/spread-out. Deliberately much larger than the
-    /// two-finger `pinchDistanceChange`: the device reports one contact per
-    /// report, so a swipe produces per-report transient span changes, and a
-    /// two-digit threshold would hijack every four-finger swipe.
+    /// Distance change required from a pair in a four-finger pinch or spread.
+    /// A majority of pairs must also change in the same direction.
     public var fourFingerSpanChange: Double
     /// A two-finger contact must start inside this right-hand fraction of the pad
     /// to be an edge swipe for Notification Center.
@@ -336,12 +331,8 @@ public struct TrackpadThresholds: Equatable, Sendable {
     /// horizontal scroll drag stays an order of magnitude below this; a flick is
     /// a short burst. The pad's raw span is 2751 × 1771 units.
     public var spaceSwitchFlickSpeed: Double
-    /// Fingers land one by one, so a contact group's count changes for a few
-    /// hundred milliseconds. System gestures (three/four-finger swipes,
-    /// pinch/spread, three-finger drag) arm only after the count has been
-    /// stable this long — otherwise a three-finger swipe fires mid-placement
-    /// and latches the whole group before a four-finger gesture can ever be
-    /// recognized.
+    /// How long the fingers must settle before arming three/four-finger system
+    /// gestures or two-finger rotation. Fingers may land one at a time.
     public var swipeArmDelay: TimeInterval
 
     public init(

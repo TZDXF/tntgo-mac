@@ -95,16 +95,11 @@ public struct TrackpadGestureEngine: Sendable {
     /// macOS-style three-finger drag session: button held, pointer follows the
     /// contact centroid. Ended by count changes, finger lift, button edges.
     private var threeFingerDragActive = false
-    /// Span (largest pairwise distance) between the four contacts when the
-    /// group first reached four, the baseline for pinch-in/spread-out.
-    private var fourFingerSpanOrigin = 0.0
-    /// Pending system-gesture arming: the centroid (and, at four fingers, the
-    /// span) captured at the last count change, promoted to `swipeOrigin` /
-    /// `fourFingerSpanOrigin` once the count has been stable for
-    /// `swipeArmDelay`. Fingers land one by one, and arming immediately let a
-    /// three-finger swipe fire mid-placement and latch the whole group before
-    /// a four-finger gesture could ever be recognized.
-    private var swipeArmCandidate: (center: InputPoint, span: Double)?
+    private var fourFingerOrigin: [UInt8: InputPoint]?
+    private var fourFingerUpdatedIDs: Set<UInt8> = []
+    /// Centroid captured when the third finger landed. Promoted to
+    /// `swipeOrigin` once the count has been stable for `swipeArmDelay`.
+    private var swipeArmCandidate: InputPoint?
     private var lastCountChangeAt: TimeInterval = 0
 
     /// Tunable boundaries. Defaults are the literals this engine shipped with,
@@ -114,14 +109,11 @@ public struct TrackpadGestureEngine: Sendable {
     /// Which gesture is bound to what. The engine only consults the binding of
     /// one of two three-finger swipes that are mutually exclusive.
     private var mapping: TrackpadGestureMapping
-    /// Groups per-contact reports into `scanTime` ticks. Kept in lockstep with
-    /// the report stream so later slices can evaluate multi-contact geometry
-    /// per tick; recognition itself still runs per report (unchanged timeline).
+    /// Groups per-contact reports into `scanTime` ticks for the two-finger
+    /// geometry track and diagnostics.
     public private(set) var frames = TrackpadFrameBuilder()
-    /// The most recent tick the builder **closed**, i.e. a complete view of one
-    /// physical frame. Recognition that needs multi-contact geometry reads this
-    /// and never the still-open `frames.currentTick`, because the open tick keeps
-    /// growing while the device reports the rest of the fingers.
+    /// The most recent tick closed by the frame builder. The open tick can
+    /// still grow while the device reports the rest of the fingers.
     ///
     /// `nil` until the first frame is closed. Reset by `reset()`.
     public private(set) var lastCompletedTick: TrackpadTick?
@@ -163,6 +155,16 @@ public struct TrackpadGestureEngine: Sendable {
 
     public var gestureThresholds: TrackpadThresholds { thresholds }
 
+    /// Latest device coordinates for the contacts still down, keyed by HID contact ID.
+    public var activeContactPositions: [UInt8: InputPoint] {
+        contacts.mapValues { InputPoint(x: $0.x, y: $0.y) }
+    }
+
+    public var hasActiveInput: Bool { !contacts.isEmpty || physicalButtonDown }
+
+    /// The gesture recognized while processing the latest report, independent of its action binding.
+    public private(set) var recognizedGestureThisReport: TrackpadGesture?
+
     public var twoFingerTrackingOptions: TrackpadTwoFingerOptions { twoFingerOptions }
 
     /// Enables the two-finger geometry features. Called from settings; the
@@ -193,6 +195,15 @@ public struct TrackpadGestureEngine: Sendable {
         self.mapping = mapping
     }
 
+    /// Closes ongoing gesture actions while keeping the current contacts available for recognition.
+    public mutating func endActiveGestures() -> [TrackpadAction] {
+        var actions = twoFingerEndActions()
+        actions.append(contentsOf: endContinuousGestures())
+        cancelTapDrag(actions: &actions)
+        endThreeFingerDrag(actions: &actions)
+        return actions
+    }
+
     /// Full reset. Also closes a running rotation session first, for the same
     /// reason as `updateTwoFingerOptions`: a reset that silently drops the
     /// `ended` phase leaves the app stuck in "rotating" state. A running
@@ -212,6 +223,7 @@ public struct TrackpadGestureEngine: Sendable {
     }
 
     public mutating func process(report: TouchpadReport, timestamp: TimeInterval) -> [TrackpadAction] {
+        recognizedGestureThisReport = nil
         let update = frames.append(report, timestamp: timestamp)
         // Per-call event first, latch second: the event is cleared on every
         // report that closes nothing, so a poller cannot replay a stale frame.
@@ -221,15 +233,15 @@ public struct TrackpadGestureEngine: Sendable {
             lastCompletedTick = completed
         }
         var actions = process(sample: update.sample)
-        // S2 consumes only the tick this call really closed, never the latch.
-        if let completed = update.completedTick {
+        // A closed tick can contain just the two fingers that were first down
+        // or last up in a multi-finger group.
+        if maximumContacts == 2, let completed = update.completedTick {
             actions.append(contentsOf: twoFingerActions(for: completed, timestamp: timestamp))
         }
         return actions
     }
 
-    /// Fingers all lifted: the two-finger track closes its contact, which has to
-    /// end a rotation session. Nothing is emitted while S2 is off.
+    /// Ends any active rotation when the contact group ends or grows past two.
     private mutating func twoFingerEndActions() -> [TrackpadAction] {
         let signals = twoFinger.endContact(options: twoFingerOptions)
         return signals.map(Self.trackpadAction(for:))
@@ -244,7 +256,16 @@ public struct TrackpadGestureEngine: Sendable {
         // (enabling at runtime must not start from a stale pair). The old guard
         // was a no-op with an identical call inside, so it is gone rather than
         // pretended to be covered.
-        let signals = twoFinger.consume(tick: tick, options: twoFingerOptions, timestamp: timestamp)
+        let signals = twoFinger.consume(
+            tick: tick, options: twoFingerOptions, timestamp: timestamp, rotationArmDelay: thresholds.swipeArmDelay
+        )
+        // Only an angular change past the track's dead zone counts as a gesture here.
+        if recognizedGestureThisReport == nil, signals.contains(where: {
+            if case .rotateChanged = $0 { return true }
+            return false
+        }) {
+            recognizedGestureThisReport = .twoFingerRotate
+        }
         return signals.map(Self.trackpadAction(for:))
     }
 
@@ -322,9 +343,15 @@ public struct TrackpadGestureEngine: Sendable {
                         let point = lastCentroid ?? groupCentroid
                         let clickCount = tapDragCandidate ? tapCandidateClickCount : 1
                         switch clickCount {
-                        case 1: actions.append(.leftClick)
-                        case 2: actions.append(.leftDoubleClick)
-                        default: actions.append(.leftTripleClick)
+                        case 1:
+                            actions.append(.leftClick)
+                            recognizedGestureThisReport = .singleTap
+                        case 2:
+                            actions.append(.leftDoubleClick)
+                            recognizedGestureThisReport = .doubleTap
+                        default:
+                            actions.append(.leftTripleClick)
+                            recognizedGestureThisReport = .tripleTap
                         }
                         lastTap = clickCount >= 3 ? nil : (point, now, clickCount)
                     case 2 where multiMode == .undecided:
@@ -336,18 +363,22 @@ public struct TrackpadGestureEngine: Sendable {
                         let point = lastTwoFingerCentroid ?? lastCentroid ?? groupCentroid
                         if twoFingerTapCandidate, mapping.isEnabled(.smartZoom) {
                             actions.append(.smartMagnify)
+                            recognizedGestureThisReport = .smartZoom
                             twoFingerTapCandidate = false
                         } else {
                             actions.append(.rightClick)
+                            recognizedGestureThisReport = .twoFingerTap
                             lastTwoFingerTap = (point, now)
                         }
                     case 3 where !swipeSent && maximumContacts < 4:
                         if let action = systemActionIfEnabled(.threeFingerTap, direction: .up) {
                             actions.append(.system(action))
+                            recognizedGestureThisReport = .threeFingerTap
                         }
                     case 4 where !swipeSent:
                         if let action = systemActionIfEnabled(.fourFingerTap, direction: .up) {
                             actions.append(.system(action))
+                            recognizedGestureThisReport = .fourFingerTap
                         }
                     default: break
                     }
@@ -377,7 +408,6 @@ public struct TrackpadGestureEngine: Sendable {
             edgeSwipeSent = false
             spaceSwitchSent = false
             recentTwoFingerDeltas = []
-            fourFingerSpanOrigin = 0
             if count == 1, let lastTap,
                now - lastTap.time <= thresholds.doubleTapInterval,
                (lastTap.point - center).length <= thresholds.doubleTapDistance {
@@ -390,38 +420,33 @@ public struct TrackpadGestureEngine: Sendable {
             // A tap only arms the immediately following contact group.
             lastTap = nil
         }
+        let fourFingerGestureCompleted = swipeSent && maximumContacts >= 4
         maximumContacts = max(maximumContacts, count)
+        let replacedFourFingerContact = count == 4 && report.tipSwitch && previous == nil
 
-        if count != lastCount {
+        if count != lastCount || replacedFourFingerContact {
             actions.append(contentsOf: endContinuousGestures())
             if count != 1 {
                 cancelTapDrag(actions: &actions)
                 tapDragCandidate = false
             }
-            // Once a system swipe fires, lifting fingers must not turn the
-            // remainder of that same contact group into a scroll (mirrors the
-            // TouchGestureEngine rule). Adding fingers back to 3+ still
-            // re-arms a fresh swipe.
-            let systemSwipeCompleted = swipeSent
             groupCentroid = center
             groupTravel = 0
             lastCentroid = center
             initialDistance = distance
             previousDistance = distance
-            // Every count change disarms the system gestures; the pending
-            // candidate is promoted after the delay below. The candidate keeps
-            // the *unmoved* centroid and span, so the swipe travel and the
-            // pinch baseline are measured from where the fingers settled.
+            // A membership change invalidates the geometry baseline and
+            // restarts the settling period.
             swipeArmCandidate = nil
+            fourFingerOrigin = nil
+            fourFingerUpdatedIDs.removeAll(keepingCapacity: true)
             lastCountChangeAt = now
             if count >= 3 {
+                actions.append(contentsOf: twoFingerEndActions())
                 swipeOrigin = nil
-                swipeSent = false
+                swipeSent = fourFingerGestureCompleted
                 multiMode = .system
-                swipeArmCandidate = (center: center, span: count == 4 ? Self.maximumSpan(Array(contacts.values)) : 0)
-            } else if multiMode == .system {
-                multiMode = systemSwipeCompleted ? .system : .undecided
-                swipeSent = systemSwipeCompleted
+                if count == 3 { swipeArmCandidate = center }
             }
             // Flick and edge sessions exist only while exactly two fingers are
             // down; a count change discards both and the velocity window.
@@ -454,18 +479,18 @@ public struct TrackpadGestureEngine: Sendable {
         // would press the button transiently while a fourth finger is still
         // landing, and a swipe fired mid-placement would latch the group and
         // swallow the four-finger gesture entirely.
-        if count >= 3, let candidate = swipeArmCandidate,
+        if count == 3, let candidate = swipeArmCandidate,
            now - lastCountChangeAt >= thresholds.swipeArmDelay {
-            swipeOrigin = candidate.center
-            fourFingerSpanOrigin = candidate.span
+            swipeOrigin = candidate
             swipeArmCandidate = nil
         }
         if threeFingerDragActive {
             if count != 3 { endThreeFingerDrag(actions: &actions) }
-        } else if count == 3, mapping.isEnabled(.threeFingerDrag), swipeOrigin != nil {
+        } else if count == 3, maximumContacts == 3, mapping.isEnabled(.threeFingerDrag), swipeOrigin != nil {
             threeFingerDragActive = true
             suppressTap = true
             actions.append(.leftDown)
+            recognizedGestureThisReport = .threeFingerDrag
         }
 
         groupTravel = max(groupTravel, (center - groupCentroid).length)
@@ -480,12 +505,15 @@ public struct TrackpadGestureEngine: Sendable {
                         tapDragging = true
                         suppressTap = true
                         actions.append(.tapDragStarted)
+                        recognizedGestureThisReport = .tapDrag
+                    } else if !tapDragging && !physicalButtonDown {
+                        recognizedGestureThisReport = .singleFingerMove
                     }
                     actions.append(.relativeMove(delta))
                 }
             }
 
-        case 2:
+        case 2 where maximumContacts == 2:
             if lastCount == 2, let lastCentroid {
                 let delta = center - lastCentroid
                 if multiMode == .undecided {
@@ -508,6 +536,7 @@ public struct TrackpadGestureEngine: Sendable {
                     if let edge = edgeSwipeAction(center: center) {
                         actions.append(contentsOf: endContinuousGestures())
                         actions.append(edge)
+                        recognizedGestureThisReport = .twoFingerRightEdgeSwipe
                         edgeSwipeSent = true
                         suppressTap = true
                         break
@@ -520,6 +549,7 @@ public struct TrackpadGestureEngine: Sendable {
                     if let flick = flickAction(now: now) {
                         actions.append(contentsOf: endContinuousGestures())
                         actions.append(flick)
+                        recognizedGestureThisReport = .twoFingerHorizontalSwipe
                         spaceSwitchSent = true
                         suppressTap = true
                         break
@@ -527,12 +557,14 @@ public struct TrackpadGestureEngine: Sendable {
                     let filtered = axisFiltered(delta)
                     if filtered.length > 0 {
                         actions.append(.scroll(filtered, scrollBegan ? .changed : .began))
+                        if !scrollBegan { recognizedGestureThisReport = .twoFingerScroll }
                         scrollBegan = true
                         suppressTap = true
                     }
                 case .pinch:
                     if !zoomBegan {
                         actions.append(.magnify(0, .began))
+                        recognizedGestureThisReport = .twoFingerPinch
                         zoomBegan = true
                     }
                     let magnification = (distance - previousDistance) / max(previousDistance, 1)
@@ -568,37 +600,19 @@ public struct TrackpadGestureEngine: Sendable {
                 }
                 if let action = systemActionIfEnabled(gesture, direction: direction) {
                     actions.append(.system(action))
+                    recognizedGestureThisReport = gesture
                     swipeSent = true
                     suppressTap = true
                 }
             }
 
-        case 4 where !swipeSent:
-            // Pinch-in / spread-out first: four fingers converging or diverging
-            // barely move the centroid, so the span is the discriminating
-            // signal — same arbitration order as the two-finger pair. Only a
-            // recognized gesture latches the group, so a stroke whose binding is
-            // off can still fall through to the horizontal swipe.
-            let span = Self.maximumSpan(Array(contacts.values))
-            if fourFingerSpanOrigin > 0, abs(span - fourFingerSpanOrigin) > thresholds.fourFingerSpanChange {
-                let gesture: TrackpadGesture = span < fourFingerSpanOrigin ? .fourFingerPinch : .fourFingerSpread
-                if let action = systemActionIfEnabled(gesture, direction: .up) {
-                    actions.append(.system(action))
-                    swipeSent = true
-                    suppressTap = true
-                }
-            } else if let swipeOrigin,
-                      let direction = SwipeDirection.from(center - swipeOrigin, threshold: thresholds.swipeDistance) {
-                let gesture: TrackpadGesture
-                switch direction {
-                case .up: gesture = .fourFingerSwipeUp
-                case .down: gesture = .fourFingerSwipeDown
-                case .left, .right: gesture = .fourFingerSwipeHorizontal
-                }
+        case 4 where !swipeSent && report.tipSwitch && lastCount == 4 && !replacedFourFingerContact:
+            if let (gesture, direction) = fourFingerGesture(updatedID: id, timestamp: now) {
+                recognizedGestureThisReport = gesture
+                swipeSent = true
+                suppressTap = true
                 if let action = systemActionIfEnabled(gesture, direction: direction) {
                     actions.append(.system(action))
-                    swipeSent = true
-                    suppressTap = true
                 }
             }
 
@@ -692,18 +706,56 @@ public struct TrackpadGestureEngine: Sendable {
         }
     }
 
-    /// Largest pairwise distance among the active contacts — the four-finger
-    /// span whose shrink/grow discriminates pinch-in (Launchpad) from spread
-    /// (Show Desktop). Six contacts make 36 pairs, which is nothing.
-    private static func maximumSpan(_ contacts: [Contact]) -> Double {
-        guard contacts.count >= 2 else { return 0 }
-        var maximum = 0.0
-        for a in contacts {
-            for b in contacts {
-                maximum = max(maximum, hypot(a.x - b.x, a.y - b.y))
+    private mutating func fourFingerGesture(
+        updatedID: UInt8, timestamp: TimeInterval
+    ) -> (TrackpadGesture, SwipeDirection)? {
+        // Each report updates one finger. Wait for all four IDs to refresh
+        // before comparing shapes, even if scanTime stalls or never groups them.
+        fourFingerUpdatedIDs.insert(updatedID)
+        guard fourFingerUpdatedIDs.count == 4 else { return nil }
+        fourFingerUpdatedIDs.removeAll(keepingCapacity: true)
+        let positions = activeContactPositions
+        guard let origin = fourFingerOrigin else {
+            fourFingerOrigin = positions
+            return nil
+        }
+        guard timestamp - lastCountChangeAt >= thresholds.swipeArmDelay else { return nil }
+
+        let ids = positions.keys.sorted()
+        let starts = ids.compactMap { origin[$0] }
+        let ends = ids.compactMap { positions[$0] }
+        guard starts.count == ends.count else { return nil }
+        let movements = zip(ends, starts).map { $0 - $1 }
+        let translation = centroid(movements)
+        if let direction = SwipeDirection.from(translation, threshold: thresholds.swipeDistance),
+           movements.filter({ SwipeDirection.from($0, threshold: thresholds.swipeDistance / 2) == direction }).count >= 3 {
+            switch direction {
+            case .up: return (.fourFingerSwipeUp, direction)
+            case .down: return (.fourFingerSwipeDown, direction)
+            case .left, .right: return (.fourFingerSwipeHorizontal, direction)
             }
         }
-        return maximum
+
+        // A pinch must be driven by shape change. Each moving finger can
+        // affect three of the six distances, so require four to agree.
+        let shapeTravel = movements.reduce(0.0) { $0 + ($1 - translation).length } / Double(movements.count)
+        guard shapeTravel > translation.length else { return nil }
+        let spanChanges = starts.indices.flatMap { i in
+            starts.indices.dropFirst(i + 1).map { j in
+                (ends[i] - ends[j]).length - (starts[i] - starts[j]).length
+            }
+        }
+        let spanThreshold = thresholds.fourFingerSpanChange
+        let supportingChange = spanThreshold / 4
+        if spanChanges.contains(where: { $0 < -spanThreshold }),
+           spanChanges.filter({ $0 < -supportingChange }).count >= 4 {
+            return (.fourFingerPinch, .up)
+        }
+        if spanChanges.contains(where: { $0 > spanThreshold }),
+           spanChanges.filter({ $0 > supportingChange }).count >= 4 {
+            return (.fourFingerSpread, .up)
+        }
+        return nil
     }
 
     /// Ends a three-finger drag session by releasing the button. Every exit
@@ -751,7 +803,8 @@ public struct TrackpadGestureEngine: Sendable {
         groupStartedAtRightEdge = false
         edgeSwipeSent = false
         threeFingerDragActive = false
-        fourFingerSpanOrigin = 0
+        fourFingerOrigin = nil
+        fourFingerUpdatedIDs.removeAll(keepingCapacity: true)
         // `lastTwoFingerTap` deliberately survives: a smart-zoom double tap is
         // two separate contact groups, exactly like the single-finger `lastTap`
         // chain it mirrors.

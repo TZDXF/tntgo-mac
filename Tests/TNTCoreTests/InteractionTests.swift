@@ -94,11 +94,35 @@ final class InteractionTests: XCTestCase {
     func testTrackpadSingleFingerMovementAndQuickTap() {
         var engine = TrackpadGestureEngine()
         XCTAssertEqual(engine.process(report: makePad(id: 0, x: 100, y: 100), timestamp: 0), [])
+        XCTAssertNil(engine.recognizedGestureThisReport)
         XCTAssertEqual(engine.process(report: makePad(id: 0, x: 160, y: 100), timestamp: 0.01), [.relativeMove(InputPoint(x: 60, y: 0))])
+        XCTAssertEqual(engine.recognizedGestureThisReport, .singleFingerMove)
         XCTAssertEqual(engine.process(report: makePad(id: 0, x: 160, y: 100, tip: false, count: 0), timestamp: 0.1), [])
+        XCTAssertNil(engine.recognizedGestureThisReport)
 
         _ = engine.process(report: makePad(id: 0, x: 100, y: 100), timestamp: 0.2)
         XCTAssertEqual(engine.process(report: makePad(id: 0, x: 100, y: 100, tip: false, count: 0), timestamp: 0.3), [.leftClick])
+        XCTAssertEqual(engine.recognizedGestureThisReport, .singleTap)
+    }
+
+    func testTrackpadContactPositionsFollowMovementAndRelease() {
+        var engine = TrackpadGestureEngine()
+        _ = engine.process(report: makePad(id: 0, x: 100, y: 100), timestamp: 0)
+        _ = engine.process(report: makePad(id: 1, x: 300, y: 100, count: 0), timestamp: 0.01)
+        XCTAssertEqual(engine.activeContactPositions, [0: a, 1: b])
+
+        _ = engine.process(report: makePad(id: 0, x: 100, y: 160), timestamp: 0.02)
+        XCTAssertEqual(engine.activeContactPositions, [0: InputPoint(x: 100, y: 160), 1: b])
+
+        _ = engine.process(report: makePad(id: 0, x: 100, y: 160, tip: false), timestamp: 0.03)
+        XCTAssertEqual(engine.activeContactPositions, [1: b])
+
+        _ = engine.process(report: makePad(id: 1, x: 300, y: 100, tip: false), timestamp: 0.04)
+        XCTAssertTrue(engine.activeContactPositions.isEmpty)
+
+        _ = engine.process(report: makePad(id: 0, x: 100, y: 100), timestamp: 0.05)
+        _ = engine.reset()
+        XCTAssertTrue(engine.activeContactPositions.isEmpty)
     }
 
     func testTrackpadDoubleTapHoldThenMoveDragsUntilRelease() {
@@ -114,9 +138,11 @@ final class InteractionTests: XCTestCase {
             .tapDragStarted,
             .relativeMove(InputPoint(x: 60, y: 0)),
         ])
+        XCTAssertEqual(engine.recognizedGestureThisReport, .tapDrag)
         XCTAssertEqual(engine.process(report: makePad(id: 0, x: 185, y: 110), timestamp: 0.24), [
             .relativeMove(InputPoint(x: 20, y: 10)),
         ])
+        XCTAssertNil(engine.recognizedGestureThisReport)
         XCTAssertEqual(
             engine.process(report: makePad(id: 0, x: 185, y: 110, tip: false, count: 0), timestamp: 0.35),
             [.tapDragEnded]
@@ -132,6 +158,7 @@ final class InteractionTests: XCTestCase {
             engine.process(report: makePad(id: 0, x: 105, y: 100, tip: false, count: 0), timestamp: 0.3),
             [.leftDoubleClick]
         )
+        XCTAssertEqual(engine.recognizedGestureThisReport, .doubleTap)
     }
 
     func testTrackpadTripleTapEmitsTripleClickThenStartsANewSequence() {
@@ -190,6 +217,36 @@ final class InteractionTests: XCTestCase {
         XCTAssertTrue(actions.contains { if case .scroll(_, .began) = $0 { return true }; return false })
         let ended = engine.process(report: makePad(id: 0, x: 120, y: 120, tip: false, count: 0), timestamp: 0.05)
         XCTAssertTrue(ended.contains(.scroll(.zero, .ended)))
+    }
+
+    func testEndingTrackpadOutputPreservesContactsForContinuedRecognition() {
+        var engine = TrackpadGestureEngine()
+        _ = engine.process(report: makePad(id: 0, x: 100, y: 100), timestamp: 0)
+        _ = engine.process(report: makePad(id: 1, x: 300, y: 100), timestamp: 0.01)
+        _ = engine.process(report: makePad(id: 0, x: 120, y: 120), timestamp: 0.02)
+        _ = engine.process(report: makePad(id: 1, x: 320, y: 120), timestamp: 0.03)
+        XCTAssertEqual(engine.endActiveGestures(), [.scroll(.zero, .ended)])
+        XCTAssertEqual(engine.endActiveGestures(), [])
+        XCTAssertTrue(engine.hasActiveInput)
+        XCTAssertEqual(engine.activeContactPositions, [
+            0: InputPoint(x: 120, y: 120), 1: InputPoint(x: 320, y: 120),
+        ])
+
+        _ = engine.process(report: makePad(id: 0, x: 125, y: 125), timestamp: 0.04)
+        XCTAssertEqual(engine.recognizedGestureThisReport, .twoFingerScroll)
+        _ = engine.process(report: makePad(id: 0, x: 125, y: 125, tip: false), timestamp: 0.05)
+        XCTAssertTrue(engine.hasActiveInput)
+        _ = engine.process(report: makePad(id: 1, x: 320, y: 120, tip: false), timestamp: 0.06)
+        XCTAssertFalse(engine.hasActiveInput)
+    }
+
+    func testTrackpadPhysicalButtonCountsAsActiveInputWithoutContacts() {
+        var engine = TrackpadGestureEngine()
+        _ = engine.process(report: makePad(id: 0, x: 0, y: 0, tip: false, button: true), timestamp: 0)
+        XCTAssertTrue(engine.activeContactPositions.isEmpty)
+        XCTAssertTrue(engine.hasActiveInput)
+        _ = engine.process(report: makePad(id: 0, x: 0, y: 0, tip: false), timestamp: 0.01)
+        XCTAssertFalse(engine.hasActiveInput)
     }
 
     func testTrackpadThreeAndFourFingerTaps() {

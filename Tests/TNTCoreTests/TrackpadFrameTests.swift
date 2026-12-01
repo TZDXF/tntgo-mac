@@ -1259,6 +1259,68 @@ final class TrackpadGestureMappingTests: XCTestCase {
         return actions
     }
 
+    func testEngineNamesThreeAndFourFingerSwipesThatShareAnAction() {
+        let base: [(UInt8, UInt16, UInt16)] = [
+            (0, 500, 900), (1, 800, 900), (2, 1100, 900), (3, 1400, 900),
+        ]
+        let swipes: [(Int, TrackpadGesture)] = [(3, .threeFingerSwipeUp), (4, .fourFingerSwipeUp)]
+        for (count, expected) in swipes {
+            let fingers = Array(base.prefix(count))
+            let steps = multiFingerSteps(base: fingers, moves: fingers.map { ($0.0, $0.1, $0.2 - 250) })
+            var engine = TrackpadGestureEngine(mapping: .macBookReference)
+            var recognized: [TrackpadGesture] = []
+            var actions: [TrackpadAction] = []
+            for item in steps {
+                actions += engine.process(report: pad(id: item.id, x: item.x, y: item.y), timestamp: item.time)
+                if let gesture = engine.recognizedGestureThisReport { recognized.append(gesture) }
+            }
+            XCTAssertEqual(actions, [.system(.missionControl)])
+            XCTAssertEqual(recognized, [expected])
+        }
+    }
+
+    func testFourFingerDownSwipeUsesAllContactsBeforeClassifying() {
+        let base: [(UInt8, UInt16, UInt16)] = [
+            (0, 500, 400), (1, 700, 500), (2, 900, 550), (3, 1100, 950),
+        ]
+        let moves: [(UInt8, UInt16, UInt16)] = [
+            (0, 580, 780), (1, 735, 810), (2, 870, 805), (3, 1020, 1185),
+        ]
+        let steps = multiFingerSteps(base: base, moves: moves) + moves.map {
+            step($0.0, $0.1, $0.2, tip: false, at: 0.12)
+        }
+        let unbound = TrackpadGestureMapping.macBookReference
+        let bound = unbound.withBinding(.system(.appExpose), for: .fourFingerSwipeDown)
+            .withEnabled(true, for: .fourFingerSwipeDown)
+
+        let cases: [(TrackpadGestureMapping, [TrackpadAction])] = [(unbound, []), (bound, [.system(.appExpose)])]
+        for (mapping, expectedActions) in cases {
+            for scanAdvances in [false, true] {
+                var engine = TrackpadGestureEngine(mapping: mapping)
+                var actions: [TrackpadAction] = []
+                var gestures: [TrackpadGesture] = []
+                for (index, item) in steps.enumerated() {
+                    let report = pad(id: item.id, x: item.x, y: item.y, tip: item.tip,
+                                     scan: scanAdvances ? UInt16(index) : 0)
+                    actions += engine.process(report: report, timestamp: item.time)
+                    if let gesture = engine.recognizedGestureThisReport { gestures.append(gesture) }
+                }
+                XCTAssertEqual(gestures, [.fourFingerSwipeDown])
+                XCTAssertEqual(actions, expectedActions)
+            }
+        }
+    }
+
+    func testOneFingerMovingWithinFourDoesNotTriggerPinchOrSpread() {
+        let base: [(UInt8, UInt16, UInt16)] = [
+            (0, 500, 900), (1, 1000, 900), (2, 1500, 900), (3, 2000, 900),
+        ]
+        for x: UInt16 in [280, 720] {
+            let steps = multiFingerSteps(base: base, moves: [(0, x, 900)] + base.dropFirst())
+            XCTAssertEqual(run(steps, thresholds: .currentBehavior, mapping: .macBookReference), [])
+        }
+    }
+
     /// One scenario per threshold, each run twice: with the field injected far
     /// from its default and with the shipped default. The two action sequences
     /// must disagree — that is only possible if the recognizer actually reads the
@@ -1410,11 +1472,11 @@ final class TrackpadGestureMappingTests: XCTestCase {
                 step(1, 1300, 1100, at: 0.061),
             ], .macBookReference),
             // A 200-count four-finger convergence opens Launchpad only when the
-            // span-change threshold sits below it; raised to 400 the same stroke
-            // stays silent (and cannot become a swipe: the centroid is still).
+            // distance threshold sits below it; raised to 400 the same stroke
+            // stays silent with a stationary centroid.
             ("fourFingerSpanChange", TrackpadThresholds(fourFingerSpanChange: 400), multiFingerSteps(
                 base: [(0, 500, 900), (1, 1000, 900), (2, 1500, 900), (3, 2000, 900)],
-                moves: [(0, 600, 900), (1, 900, 900), (2, 1400, 900), (3, 1900, 900)]
+                moves: [(0, 600, 900), (1, 1100, 900), (2, 1400, 900), (3, 1900, 900)]
             ), .macBookReference),
             // A three-finger swipe only fires after the finger count has been
             // stable for the arm delay: the shipped 0.08 s arms in time, an
@@ -1500,20 +1562,16 @@ final class TrackpadGestureMappingTests: XCTestCase {
         )
         XCTAssertTrue(run(up, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.missionControl)))
 
-        // Four fingers converging: Launchpad. Diverging: Show Desktop. The span
-        // check fires before any swipe direction, and a span change with no
-        // binding must not latch the group (a stroke whose gesture is off can
-        // still be a horizontal swipe). One contact moves per report, so the
-        // per-report transient span change must stay below the 150 threshold.
+        // Four fingers converging open Launchpad. Diverging shows the desktop.
         let pinch = multiFingerSteps(
             base: [(0, 500, 900), (1, 1000, 900), (2, 1500, 900), (3, 2000, 900)],
-            moves: [(0, 600, 900), (1, 900, 900), (2, 1400, 900), (3, 1900, 900)]
+            moves: [(0, 600, 900), (1, 1100, 900), (2, 1400, 900), (3, 1900, 900)]
         )
         XCTAssertTrue(run(pinch, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.launchpad)))
         XCTAssertFalse(run(pinch, thresholds: .currentBehavior).contains(.system(.launchpad)))
 
         let spread = multiFingerSteps(
-            base: [(0, 600, 900), (1, 900, 900), (2, 1400, 900), (3, 1900, 900)],
+            base: [(0, 600, 900), (1, 1100, 900), (2, 1400, 900), (3, 1900, 900)],
             moves: [(0, 500, 900), (1, 1000, 900), (2, 1500, 900), (3, 2000, 900)]
         )
         XCTAssertTrue(run(spread, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.showDesktop)))

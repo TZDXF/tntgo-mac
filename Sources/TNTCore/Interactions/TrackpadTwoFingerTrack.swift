@@ -117,6 +117,7 @@ public struct TrackpadTwoFingerTrack: Sendable {
     /// rate sanity bound.
     private var lastTimestamp: TimeInterval?
     private var pair: Pair?
+    private var pairStartedAt: TimeInterval = 0
     private var pendingRotation: Double = 0
     private var previousCentroid: InputPoint?
     /// Recent per-frame centroid deltas, oldest first, capped at
@@ -259,7 +260,8 @@ public struct TrackpadTwoFingerTrack: Sendable {
     public mutating func consume(
         tick: TrackpadTick,
         options: TrackpadTwoFingerOptions,
-        timestamp: TimeInterval
+        timestamp: TimeInterval,
+        rotationArmDelay: TimeInterval = 0
     ) -> [TrackpadTwoFingerSignal] {
         // Recorded before the gates: the tail of a `Limits`-split frame is only
         // detectable by comparing it to its truncated predecessor, and the
@@ -294,12 +296,15 @@ public struct TrackpadTwoFingerTrack: Sendable {
             }
             accumulatedRotation = 0
             pendingRotation = 0
+            pairStartedAt = tick.endedAt
         }
 
         // The pair object still holds the previous tick's angle, which is what
         // a rotation delta is measured against.
         let continuesSamePair = pair?.ids == ids
-        if options.rotationEnabled {
+        // Keep the angle and scroll-axis baselines current while the fingers
+        // settle, so transient landing motion does not start a rotation.
+        if options.rotationEnabled, tick.endedAt - pairStartedAt >= rotationArmDelay {
             if !rotationActive {
                 rotationActive = true
                 signals.append(.rotateBegan)

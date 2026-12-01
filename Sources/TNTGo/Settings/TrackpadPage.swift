@@ -3,9 +3,23 @@ import TNTCore
 
 struct TrackpadPage: View {
     @ObservedObject var model: AppModel
+    @Environment(\.appearsActive) private var appearsActive
 
     var body: some View {
         Group {
+            TrackpadContactPreview(
+                status: model.trackpadContactPreview,
+                enabled: model.trackpadEnabled,
+                isDebugging: Binding(
+                    get: { model.trackpadDebugging },
+                    set: { model.setTrackpadDebugging($0) }
+                )
+            )
+            .onDisappear { model.setTrackpadDebugging(false) }
+            .onChange(of: appearsActive) { _, active in
+                if !active { model.setTrackpadDebugging(false) }
+            }
+
             SettingsCard("触控板") {
                 SettingsRows.settingsToggle("启用触控板", isOn: $model.trackpadEnabled)
                 Divider()

@@ -21,6 +21,12 @@ struct PenInputSample: Equatable {
 
 @MainActor
 final class AppModel: ObservableObject {
+    private enum TrackpadDebugMode {
+        case off
+        case debugging
+        case waitingForRelease
+    }
+
     let media = MediaDeviceModel()
     let pencil = PencilBluetoothModel()
     /// Software-volume route: the system default output can be the app's own
@@ -29,6 +35,7 @@ final class AppModel: ObservableObject {
     /// Live digitizer-pen status for the settings page, isolated so pen
     /// reports never re-render the rest of the settings window.
     let penStatus = PenStatusModel()
+    let trackpadContactPreview = TrackpadContactPreviewModel()
 
     @Published var touchEnabled: Bool {
         didSet {
@@ -316,6 +323,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var touchActive = false
     @Published private(set) var trackpadConnected = false
     @Published private(set) var trackpadActive = false
+    @Published private var trackpadDebugMode = TrackpadDebugMode.off
+    var trackpadDebugging: Bool { trackpadDebugMode == .debugging }
     @Published private(set) var keyboardShortcutsActive = false
     @Published private(set) var keyboardShortcutsExclusive = false
     @Published private(set) var inputMonitoringGranted = false
@@ -360,6 +369,7 @@ final class AppModel: ObservableObject {
     private var nativeDockRevealTouchActive = false
     private var nativeDockRevealAwaitingNextTouch = false
     private var trackpadEngine = TrackpadGestureEngine()
+    private var waitingForRelativeMouseRelease = false
     /// Throttle for the multi-finger frame diagnostics below.
     private var lastMultiFingerLogAt: TimeInterval = 0
     /// 触控 dext 独占复合接口期间的触控板报文通道：dext 把 report 2/10 从系统
@@ -752,8 +762,9 @@ final class AppModel: ObservableObject {
         )
         // Turning the switches off mid-rotation returns the `ended` phase so the
         // target app is told the rotation stopped instead of staying stuck.
-        for action in trackpadEngine.updateTwoFingerOptions(options) {
-            poster.post(action)
+        let actions = trackpadEngine.updateTwoFingerOptions(options)
+        if trackpadDebugMode == .off {
+            for action in actions { poster.post(action) }
         }
         poster.rotationEnabled = trackpadRotationEnabled
     }
@@ -798,6 +809,28 @@ final class AppModel: ObservableObject {
         resetKeyboard()
     }
 
+    func setTrackpadDebugging(_ enabled: Bool) {
+        guard enabled != trackpadDebugging else { return }
+        if enabled {
+            guard trackpadEnabled else { return }
+            let endings = trackpadDebugMode == .off ? trackpadEngine.endActiveGestures() : []
+            if !trackpadEngine.hasActiveInput { trackpadEngine.reset() }
+            waitingForRelativeMouseRelease = waitingForRelativeMouseRelease || poster.hasRelativeMouseButtonDown
+            poster.stopTrackpadOutput(ending: endings)
+            trackpadDebugMode = .debugging
+        } else if trackpadEngine.hasActiveInput {
+            // A gesture started in the demo must finish there, including its release.
+            trackpadDebugMode = .waitingForRelease
+        } else {
+            resumeTrackpadOutput()
+        }
+    }
+
+    private func resumeTrackpadOutput() {
+        trackpadEngine.reset()
+        trackpadDebugMode = .off
+    }
+
     func toggleNativeTouchDriver() {
         setNativeTouchEnabled(!nativeDriver.hasLoadedDriver)
     }
@@ -808,6 +841,7 @@ final class AppModel: ObservableObject {
 
     private func refreshDeviceState() {
         let wasTouchActive = touchActive
+        let wasTrackpadConnected = trackpadConnected
         let wasTrackpadActive = trackpadActive
         let hadTouchScreenReports = touchScreenReportsActive
         touchScreenReportsActive = hid.isActive(.touchScreen)
@@ -829,7 +863,13 @@ final class AppModel: ObservableObject {
         if (wasTouchActive && !touchActive) || (hadTouchScreenReports && !touchScreenReportsActive) {
             resetTouch()
         }
-        if wasTrackpadActive && !trackpadActive { resetTrackpad() }
+        if wasTrackpadActive && !trackpadActive {
+            resetTrackpad()
+        } else if wasTrackpadConnected && !trackpadConnected {
+            if trackpadDebugMode != .off { resumeTrackpadOutput() }
+            waitingForRelativeMouseRelease = false
+            trackpadContactPreview.reset()
+        }
         if touchActive && trackpadActive { lastError = nil }
         updateNativePanelRouting()
         updateHoverRepair()
@@ -970,7 +1010,14 @@ final class AppModel: ObservableObject {
     }
 
     private func resetTrackpad() {
-        for action in trackpadEngine.reset() { poster.post(action) }
+        let actions = trackpadEngine.reset()
+        if trackpadDebugMode == .off {
+            for action in actions { poster.post(action) }
+        } else {
+            trackpadDebugMode = .off
+        }
+        waitingForRelativeMouseRelease = false
+        trackpadContactPreview.reset()
         poster.releaseAll()
     }
 
@@ -1222,19 +1269,32 @@ final class AppModel: ObservableObject {
                 guard trackpadEnabled else { return }
                 if id == TouchpadReport.reportID, let pad = TouchpadReport(bytes: base, count: buffer.count) {
                     let actions = trackpadEngine.process(report: pad, timestamp: ProcessInfo.processInfo.systemUptime)
-                    for action in actions {
-                        if nativeTouchActive, case .relativeMove(let delta) = action, delta != .zero {
-                            nativePointerVisibility.pointerDeviceUsed()
+                    if trackpadDebugMode == .off {
+                        for action in actions {
+                            if nativeTouchActive, case .relativeMove(let delta) = action, delta != .zero {
+                                nativePointerVisibility.pointerDeviceUsed()
+                            }
+                            poster.post(action)
                         }
-                        poster.post(action)
                     }
+                    trackpadContactPreview.update(
+                        positions: trackpadEngine.activeContactPositions,
+                        recognizedGesture: trackpadEngine.recognizedGestureThisReport
+                    )
                     // 多指帧诊断：识别器推理的正是这些帧，而触控 dext 接管复合
                     // 接口后探针打不开它，统一日志是观察真机每帧触点数的唯一
                     // 途径（0.5 s 节流）。
                     if let tick = trackpadEngine.lastClosedTickEvent, tick.peakContactCount >= 3 {
                         logMultiFingerTickIfDue(tick)
                     }
+                    if trackpadDebugMode == .waitingForRelease, !trackpadEngine.hasActiveInput {
+                        resumeTrackpadOutput()
+                    }
                 } else if id == RelativeMouseReport.reportID, let mouse = RelativeMouseReport(bytes: base, count: buffer.count) {
+                    if trackpadDebugging || waitingForRelativeMouseRelease {
+                        waitingForRelativeMouseRelease = mouse.buttons != 0
+                        return
+                    }
                     if nativeTouchActive && (mouse.deltaX != 0 || mouse.deltaY != 0) {
                         nativePointerVisibility.pointerDeviceUsed()
                     }
