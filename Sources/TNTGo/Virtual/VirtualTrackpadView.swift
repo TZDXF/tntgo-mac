@@ -20,12 +20,15 @@ final class VirtualTrackpadView: VirtualPanelTouchBlockingView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
 
-    var layout: VirtualTrackpadLayout {
-        VirtualTrackpadLayout(bounds: bounds)
+    private var ringBounds: CGRect {
+        bounds.insetBy(dx: VirtualTrackpadLayout.touchHitSlop, dy: VirtualTrackpadLayout.touchHitSlop)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let ringRect = bounds.insetBy(dx: 5, dy: 5)
+        // WindowServer passes fully transparent pixels through to lower windows.
+        NSColor(white: 0, alpha: 0.01).setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+        let ringRect = ringBounds.insetBy(dx: 5, dy: 5)
         let ring = NSBezierPath(ovalIn: ringRect)
         let holding = interaction == .longPress || interaction == .doubleTapDrag
         let touching = interaction != .idle
@@ -43,7 +46,7 @@ final class VirtualTrackpadView: VirtualPanelTouchBlockingView {
         ring.stroke()
 
         let dotDiameter: CGFloat = holding ? 18 : (touching ? 14 : 10)
-        let indicatorOffset = layout.indicatorOffset(for: contactOffset)
+        let indicatorOffset = VirtualTrackpadLayout(bounds: ringBounds).indicatorOffset(for: contactOffset)
         let dotRect = CGRect(
             x: bounds.midX + indicatorOffset.width - dotDiameter / 2,
             y: bounds.midY + indicatorOffset.height - dotDiameter / 2,

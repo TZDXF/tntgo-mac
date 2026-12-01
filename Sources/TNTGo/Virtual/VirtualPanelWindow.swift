@@ -6,9 +6,8 @@ import TNTCore
 /// Non-activating, borderless floating window used by both virtual panels.
 ///
 /// Touches drive the panels through `TNTGo`'s own HID pipeline. The window also
-/// accepts AppKit hit testing so a loaded native-touch driver cannot deliver a
-/// second copy of the same contact to the app underneath. The content view
-/// swallows those native NSTouch events without turning them into mouse input.
+/// accepts direct touches so the native driver does not deliver a second copy
+/// to the app underneath. The touch origin lets mouse input pass through.
 @MainActor
 final class VirtualPanelWindow {
     let kind: VirtualPanelKind
@@ -33,7 +32,6 @@ final class VirtualPanelWindow {
         // Spotlight 整个挡住）。与弹出的菜单同级，后弹者在上，互不遮挡输入。
         panel.level = .popUpMenu
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        panel.ignoresMouseEvents = false
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .none
@@ -41,12 +39,15 @@ final class VirtualPanelWindow {
         panel.contentView = contentView
         self.panel = panel
         apply()
+        configureTrackpadHitTesting()
     }
 
     func setFrame(_ rect: CGRect) {
         guard rect != frame else { return }
+        let sizeChanged = rect.size != frame.size
         frame = rect
         apply()
+        if sizeChanged { configureTrackpadHitTesting() }
         onFrameChange()
     }
 
@@ -66,13 +67,65 @@ final class VirtualPanelWindow {
         panel.setFrame(flippedFrame, display: true)
     }
 
+    private func configureTrackpadHitTesting() {
+        guard kind == .trackpad else { return }
+        let bounds = CGRect(origin: .zero, size: panel.frame.size)
+        // Keep mouse passthrough available if SkyLight cannot set both regions.
+        panel.ignoresMouseEvents = !WindowServerEventShapes.makeTouchOnly(panel.windowNumber, bounds: bounds)
+    }
+
     /// Quartz global coordinates (y down from the primary display's top) into
     /// the AppKit screen coordinates a window frame needs.
     private var flippedFrame: CGRect {
         ScreenCoordinateSpace.cocoaRect(
-            fromQuartz: frame,
+            fromQuartz: kind == .trackpad ? frame.insetBy(
+                dx: -VirtualTrackpadLayout.touchHitSlop, dy: -VirtualTrackpadLayout.touchHitSlop
+            ) : frame,
             primaryHeight: CGDisplayBounds(CGMainDisplayID()).height
         )
+    }
+}
+
+/// AppKit's ignoresMouseEvents also bypasses direct touch. SkyLight lets the
+/// WindowServer keep a separate hit-test region for each kind of input.
+@MainActor
+private enum WindowServerEventShapes {
+    private typealias MainConnectionID = @convention(c) () -> Int32
+    private typealias CreateTransaction = @convention(c) (Int32) -> Unmanaged<CFTypeRef>?
+    private typealias SetEventShape = @convention(c) (CFTypeRef, UInt32, CGPath) -> Void
+    private typealias CommitTransaction = @convention(c) (CFTypeRef, Bool) -> Void
+
+    private static let setShapes: ((UInt32, CGRect) -> Bool)? = {
+        guard let framework = dlopen(
+            "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight",
+            RTLD_LAZY
+        ), let connectionSymbol = dlsym(framework, "SLSMainConnectionID"),
+           let createSymbol = dlsym(framework, "SLSTransactionCreate"),
+           let mouseSymbol = dlsym(framework, "SLSTransactionSetWindowEventShapePath"),
+           let touchSymbol = dlsym(framework, "SLSTransactionSetWindowDirectTouchEventShapePath"),
+           let commitSymbol = dlsym(framework, "SLSTransactionCommit") else { return nil }
+
+        let mainConnection = unsafeBitCast(connectionSymbol, to: MainConnectionID.self)
+        let create = unsafeBitCast(createSymbol, to: CreateTransaction.self)
+        let setMouseShape = unsafeBitCast(mouseSymbol, to: SetEventShape.self)
+        let setTouchShape = unsafeBitCast(touchSymbol, to: SetEventShape.self)
+        let commit = unsafeBitCast(commitSymbol, to: CommitTransaction.self)
+        // An empty path resets the default region. A zero-area rect instead
+        // defines an explicit region with no hittable points.
+        let mouseShape = CGPath(rect: .zero, transform: nil)
+
+        return { window, bounds in
+            guard let transaction = create(mainConnection())?.takeRetainedValue() else { return false }
+            setTouchShape(transaction, window, CGPath(ellipseIn: bounds, transform: nil))
+            setMouseShape(transaction, window, mouseShape)
+            commit(transaction, true)
+            return true
+        }
+    }()
+
+    static func makeTouchOnly(_ windowNumber: Int, bounds: CGRect) -> Bool {
+        guard windowNumber > 0, let window = UInt32(exactly: windowNumber) else { return false }
+        return setShapes?(window, bounds) ?? false
     }
 }
 

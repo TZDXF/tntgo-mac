@@ -274,15 +274,12 @@ final class VirtualInputController {
         let window = window(for: panel)
         switch panel {
         case .trackpad:
-            if let window {
-                trackpadRestingFrame = window.frame
-                let layout = trackpadView?.layout ?? VirtualTrackpadLayout(
-                    bounds: CGRect(origin: .zero, size: window.frame.size)
-                )
-                window.setFrame(layout.frame(centeredAt: point.cgPoint))
-            }
+            guard let window else { return }
+            let layout = VirtualTrackpadLayout(bounds: CGRect(origin: .zero, size: window.frame.size))
+            trackpadRestingFrame = window.frame
+            window.setFrame(layout.frame(centeredAt: point.cgPoint))
             let local = localPoint(point.cgPoint, in: window)
-            let zone = trackpadView?.layout.zone(at: local) ?? .none
+            let zone = layout.zone(at: local)
             activeTouch = ActiveTouch(panel: panel, id: id, lastPoint: local, lastGlobalPoint: point.cgPoint, zone: zone)
             emitTrackpadActions(trackpadEngine.begin(
                 zone: zone,
@@ -618,6 +615,7 @@ final class VirtualInputController {
         defaults.removeObject(forKey: Keys.trackpadFrame)
         let frame = defaultFrame(for: .trackpad)
         let view = VirtualTrackpadView(frame: CGRect(origin: .zero, size: frame.size))
+        view.allowedTouchTypes = [.direct]
         let window = VirtualPanelWindow(kind: .trackpad, frame: frame, contentView: view)
         trackpadView = view
         trackpadWindow = window
