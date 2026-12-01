@@ -14,9 +14,8 @@ final class TouchHintOverlay {
     /// One hint window per active contact, keyed by the digitizer contact id
     /// so multi-finger reports reposition instead of flickering.
     private var windows: [UInt8: NSPanel] = [:]
-    /// Square window side: the visible circle sits inside with room for the
-    /// ring stroke and its anti-aliased edge.
-    private let windowSide: CGFloat = 64
+    /// Square window side, including the margin around the visible circle.
+    private let windowSide: CGFloat = 48
 
     func update(contacts: [(id: UInt8, point: CGPoint)]) {
         var live = Set<UInt8>()
@@ -65,7 +64,7 @@ final class TouchHintOverlay {
 
     /// Quartz global coordinates (y down from the primary display's top) into
     /// the AppKit screen coordinates a window frame needs, centered on the
-    /// finger so the ring stays under it while the window moves.
+    /// finger so the hint stays under it while the window moves.
     private func flippedFrame(centeredOn point: CGPoint) -> CGRect {
         let quartz = CGRect(
             x: point.x - windowSide / 2,
@@ -80,20 +79,27 @@ final class TouchHintOverlay {
     }
 }
 
-/// Dark translucent disc with a white ring — the same idle look as the touch
-/// origin ring, so the hint reads as belonging to the app on both light and
-/// dark content.
+/// Radial gradient from a transparent center to a translucent edge.
 private final class TouchHintView: NSView {
+    private static let gradient = NSGradient(
+        starting: NSColor(white: 0.5, alpha: 0),
+        ending: NSColor(white: 0.5, alpha: 0.55)
+    )
+
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
 
     override func draw(_ dirtyRect: NSRect) {
-        let ringRect = bounds.insetBy(dx: 8, dy: 8)
-        let ring = NSBezierPath(ovalIn: ringRect)
-        NSColor(srgbRed: 0.11, green: 0.12, blue: 0.14, alpha: 0.5).setFill()
-        ring.fill()
-        NSColor(white: 1, alpha: 0.85).setStroke()
-        ring.lineWidth = 2
-        ring.stroke()
+        let circle = bounds.insetBy(dx: 6, dy: 6)
+        let center = NSPoint(x: circle.midX, y: circle.midY)
+
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(ovalIn: circle).addClip()
+        Self.gradient?.draw(
+            fromCenter: center, radius: 0,
+            toCenter: center, radius: circle.width / 2,
+            options: .drawsAfterEndingLocation
+        )
+        NSGraphicsContext.restoreGraphicsState()
     }
 }
