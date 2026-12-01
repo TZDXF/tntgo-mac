@@ -235,6 +235,15 @@ final class EventPoster {
         }
     }
 
+    func postNativeTouchGesture(_ action: NativeTouchPinchTracker.Action) {
+        switch action {
+        case .magnify(let value, let phase, let location):
+            postMagnify(value: value, phase: phase, location: location)
+        case .system(let action):
+            postSystemAction(action)
+        }
+    }
+
     func post(_ action: TrackpadAction) {
         prepareForPointerInput()
         switch action {

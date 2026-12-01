@@ -121,6 +121,25 @@ final class AppModel: ObservableObject {
         didSet {
             defaults.set(gesturesEnabled, forKey: "gesturesEnabled")
             poster.gesturesEnabled = gesturesEnabled
+            if gesturesEnabled != oldValue {
+                resetNativePinch(suppressUntilRelease: nativeTouchContactActive)
+            }
+        }
+    }
+    @Published var nativeTouchZoomEnabled: Bool {
+        didSet {
+            defaults.set(nativeTouchZoomEnabled, forKey: "nativeTouchZoomEnabled")
+            if nativeTouchZoomEnabled != oldValue {
+                resetNativePinch(suppressUntilRelease: nativeTouchContactActive)
+            }
+        }
+    }
+    @Published var nativeTouchSystemPinchEnabled: Bool {
+        didSet {
+            defaults.set(nativeTouchSystemPinchEnabled, forKey: "nativeTouchSystemPinchEnabled")
+            if nativeTouchSystemPinchEnabled != oldValue {
+                resetNativePinch(suppressUntilRelease: nativeTouchContactActive)
+            }
         }
     }
     @Published var trackpadRotationEnabled: Bool {
@@ -333,6 +352,8 @@ final class AppModel: ObservableObject {
     private var touchEngine = TouchGestureEngine()
     private var nativeEdgeGesture = NativeTouchEdgeGestureTracker()
     private var nativeBottomTouch = NativeBottomTouchTracker()
+    private var nativePinch = NativeTouchPinchTracker()
+    private var touchScreenReportsActive = false
     /// The pointer must remain at the bottom edge until the reveal stroke has
     /// finished. The following touch cancels that edge session before it can
     /// make an auto-hidden Dock reopen after an outside tap.
@@ -454,6 +475,8 @@ final class AppModel: ObservableObject {
         threeFingerTapAction = defaults.string(forKey: "threeFingerTapAction") ?? "none"
         fourFingerTapAction = defaults.string(forKey: "fourFingerTapAction") ?? "none"
         gesturesEnabled = defaults.object(forKey: "gesturesEnabled") as? Bool ?? true
+        nativeTouchZoomEnabled = defaults.bool(forKey: "nativeTouchZoomEnabled")
+        nativeTouchSystemPinchEnabled = defaults.object(forKey: "nativeTouchSystemPinchEnabled") as? Bool ?? true
         pointerSpeed = defaults.object(forKey: "pointerSpeed") as? Double ?? 1.0
         virtualTrackpadSpeed = defaults.object(forKey: "virtualTrackpadSpeed") as? Double ?? 1.0
         scrollSpeed = defaults.object(forKey: "scrollSpeed") as? Double ?? 1.0
@@ -648,7 +671,11 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() {
+        let previousDisplay = mapper.targetDisplay
         mapper.refresh()
+        if mapper.targetDisplay != previousDisplay {
+            resetNativePinch(suppressUntilRelease: nativeTouchContactActive)
+        }
         virtualAudio.refresh()
         refreshExternalKeyboards()
         if autoKeyboardEnabled { autoKeyboard.refreshStatus() }
@@ -661,7 +688,10 @@ final class AppModel: ObservableObject {
         let nextEventPosting = permissions.eventPostingGranted
         if nextInputMonitoring != inputMonitoringGranted { inputMonitoringGranted = nextInputMonitoring }
         if nextEventPosting != eventPostingGranted { eventPostingGranted = nextEventPosting }
-        if wasEventPostingGranted != eventPostingGranted { resetKeyboard() }
+        if wasEventPostingGranted != eventPostingGranted {
+            resetKeyboard()
+            resetNativePinch(suppressUntilRelease: nativeTouchContactActive)
+        }
         hid.keyboardEventPostingGranted = eventPostingGranted && keyboardShortcutsEnabled
         if inputMonitoringGranted { pointerActivityMonitor.start() }
         updateHoverRepair()
@@ -785,8 +815,10 @@ final class AppModel: ObservableObject {
     private func refreshDeviceState() {
         let wasTouchActive = touchActive
         let wasTrackpadActive = trackpadActive
+        let hadTouchScreenReports = touchScreenReportsActive
+        touchScreenReportsActive = hid.isActive(.touchScreen)
         let nextTouchConnected = nativeTouchActive || hid.isConnected(.touchScreen)
-        let nextTouchActive = nativeTouchActive || hid.isActive(.touchScreen)
+        let nextTouchActive = nativeTouchActive || touchScreenReportsActive
         let nextTrackpadConnected = hid.isConnected(.touchpad)
         let nextTrackpadActive = hid.isActive(.touchpad)
         let nextKeyboardExclusive = hid.keyboardShortcutsActive
@@ -800,7 +832,9 @@ final class AppModel: ObservableObject {
         if nextTrackpadActive != trackpadActive { trackpadActive = nextTrackpadActive }
         if nextKeyboardExclusive != keyboardShortcutsExclusive { keyboardShortcutsExclusive = nextKeyboardExclusive }
         if nextKeyboardActive != keyboardShortcutsActive { keyboardShortcutsActive = nextKeyboardActive }
-        if wasTouchActive && !touchActive { resetTouch() }
+        if (wasTouchActive && !touchActive) || (hadTouchScreenReports && !touchScreenReportsActive) {
+            resetTouch()
+        }
         if wasTrackpadActive && !trackpadActive { resetTrackpad() }
         if touchActive && trackpadActive { lastError = nil }
         updateHoverRepair()
@@ -843,6 +877,7 @@ final class AppModel: ObservableObject {
         nativePointerVisibility.restore()
         nativeEdgeGesture.reset()
         nativeBottomTouch.reset()
+        resetNativePinch()
         nativeDockRevealTouchActive = false
         nativeDockRevealAwaitingNextTouch = false
         nativeTouchContactActive = false
@@ -856,6 +891,12 @@ final class AppModel: ObservableObject {
         penStatus.reset()
         touchHint.hideAll()
         poster.releaseAll()
+    }
+
+    private func resetNativePinch(suppressUntilRelease: Bool = false) {
+        if let end = nativePinch.reset(suppressUntilRelease: suppressUntilRelease) {
+            poster.postNativeTouchGesture(end)
+        }
     }
 
     private func updateTouchScreenCapture() {
@@ -996,7 +1037,8 @@ final class AppModel: ObservableObject {
             switch kind {
             case .touchScreen:
                 guard let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
-                let hasActiveContacts = touch.contacts.contains(where: \.isActive)
+                let activeContacts = touch.contacts.filter(\.isActive)
+                let hasActiveContacts = !activeContacts.isEmpty
                 nativeTouchContactActive = hasActiveContacts
                 if hasActiveContacts, nativeDockRevealAwaitingNextTouch {
                     poster.cancelDockReveal()
@@ -1021,7 +1063,7 @@ final class AppModel: ObservableObject {
                 // 2. `touchEnabled` is checked before the native branch: turning
                 //    the touchscreen feature off must silence revealDock even
                 //    while a native driver is still active.
-                let rawContacts = touch.contacts.filter(\.isActive).compactMap { contact -> TouchRouting.Contact? in
+                let rawContacts = activeContacts.compactMap { contact -> TouchRouting.Contact? in
                     guard let point = mapper.point(for: contact) else { return nil }
                     return TouchRouting.Contact(id: contact.id, point: point)
                 }
@@ -1047,7 +1089,6 @@ final class AppModel: ObservableObject {
                 case .ignored:
                     return
                 case .native:
-                    let activeContacts = touch.contacts.filter(\.isActive)
                     let bottomSamples = activeContacts.compactMap { contact -> NativeBottomTouchTracker.Sample? in
                         guard let point = mapper.point(for: contact) else { return nil }
                         return NativeBottomTouchTracker.Sample(contact: contact, point: point)
@@ -1073,6 +1114,20 @@ final class AppModel: ObservableObject {
                         // blocked for the rest of the session.
                         poster.recoverStrandedDigitizerButtons()
                     }
+                    if rawContacts.count != activeContacts.count || nativeBottomTouch.isReserved {
+                        resetNativePinch(suppressUntilRelease: hasActiveContacts)
+                    } else if gesturesEnabled, eventPostingGranted {
+                        for action in nativePinch.process(
+                            contacts: rawContacts,
+                            timestamp: ProcessInfo.processInfo.systemUptime,
+                            zoomEnabled: nativeTouchZoomEnabled,
+                            systemPinchEnabled: nativeTouchSystemPinchEnabled
+                        ) {
+                            poster.postNativeTouchGesture(action)
+                        }
+                    } else if !hasActiveContacts {
+                        resetNativePinch()
+                    }
                     return
                 case .panelContinue(let id):
                     if rawContacts.count > 1 {
@@ -1084,6 +1139,7 @@ final class AppModel: ObservableObject {
                     virtual.continueTouch(id: id, at: contact.point)
                     return
                 case .panelBegin(let id, let panel):
+                    if nativeTouchActive { resetNativePinch(suppressUntilRelease: true) }
                     // Anything the compat pipeline already started (a direct drag,
                     // a pan, inertia) must end before the panel takes over,
                     // otherwise it would be left hanging.
@@ -1107,6 +1163,7 @@ final class AppModel: ObservableObject {
                     if panel == .trackpad, rawContacts.count > 1 { virtual.secondaryTouch() }
                     return
                 case .panelRelease(let id):
+                    if nativeTouchActive, !hasActiveContacts { resetNativePinch() }
                     // Directed cleanup only: end the panel contact and stop
                     // owning the stream. `virtualTouch` is already cleared above
                     // from the routed state, so this ends the panel side directly.
