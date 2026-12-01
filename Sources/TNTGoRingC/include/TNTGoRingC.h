@@ -135,5 +135,6 @@ uint64_t tntgo_ring_producer_session_stamp(void);
  * route, matching how Scripts/build-blackhole.sh compiles the producer. */
 #include "TNTGoAudioOutput.h"
 #include "TNTGoPadRing.h"
+#include "TNTGoTouchPanelRegions.h"
 
 #endif /* TNTGO_RING_C_H */

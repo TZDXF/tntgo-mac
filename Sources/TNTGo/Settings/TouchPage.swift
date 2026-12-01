@@ -33,8 +33,8 @@ struct TouchPage: View {
                         ProgressView().controlSize(.small)
                     }
                     if !model.nativeTouchNeedsApproval {
-                        Button(model.nativeTouchActive ? "停用" : "安装并启用") {
-                            model.setNativeTouchEnabled(!model.nativeTouchActive)
+                        Button(model.nativeTouchActionTitle) {
+                            model.toggleNativeTouchDriver()
                         }
                         .disabled(model.nativeTouchBusy || !model.nativeTouchCanRequest)
                     }

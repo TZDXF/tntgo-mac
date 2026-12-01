@@ -13,11 +13,9 @@ import CoreGraphics
 /// the Dock reveal band, so feeding that contact to the edge-gesture tracker
 /// would drag the Dock out instead of moving the panel.
 ///
-/// Pure by design: the caller owns the real state (`virtualTouch` /
-/// `touchSuppressedUntilRelease` in `AppModel`), passes it in, and stores the
-/// state this call returns. That keeps every ordering rule unit-testable.
+/// The caller passes in its routing state and stores the state this call returns.
 public enum TouchRouting {
-    /// Contact currently owning a panel, mirrored from `AppModel.virtualTouch`.
+    /// Contact currently owning a panel.
     public enum Owner: Equatable, Sendable {
         case none
         case panel(id: UInt8, panel: VirtualPanelKind)
@@ -31,10 +29,12 @@ public enum TouchRouting {
     public struct State: Equatable, Sendable {
         public var owner: Owner
         public var suppressedUntilRelease: Bool
+        public var panelAwaitingRelease: Bool
 
-        public init(owner: Owner = .none, suppressedUntilRelease: Bool = false) {
+        public init(owner: Owner = .none, suppressedUntilRelease: Bool = false, panelAwaitingRelease: Bool = false) {
             self.owner = owner
             self.suppressedUntilRelease = suppressedUntilRelease
+            self.panelAwaitingRelease = panelAwaitingRelease
         }
 
         public static let idle = State()
@@ -60,9 +60,10 @@ public enum TouchRouting {
         case panelContinue(id: UInt8)
         /// A contact started on a visible panel: it now owns the whole stream.
         case panelBegin(id: UInt8, panel: VirtualPanelKind)
-        /// The owning contact lifted or was lost: release it and clean up only
-        /// the panel side (never the compat pipeline's suppression flag).
+        /// The owning contact lifted or was lost: release the panel gesture.
         case panelRelease(id: UInt8)
+        /// Route the remaining fingers of a panel gesture away from direct touch.
+        case panelDrain
         /// No panel contact: the native driver handles this report.
         case native
         /// Compat pipeline is suppressed until release, and the contact is still
@@ -87,6 +88,7 @@ public enum TouchRouting {
         // 1. Touch processing off wins over everything, including the native
         //    driver: turning the touchscreen feature off must silence revealDock.
         guard touchEnabled else {
+            if contacts.isEmpty { state = .idle }
             return (.ignored, state)
         }
 
@@ -96,15 +98,17 @@ public enum TouchRouting {
             if contacts.contains(where: { $0.id == owner }) {
                 return (.panelContinue(id: owner), state)
             }
-            // Owning finger lifted or was lost. Directed cleanup: clear the owner
-            // and the stale suppression flag (the panel contact never entered the
-            // native or compat pipeline, so suppressing the next frame for it
-            // would only swallow a subsequent panel drag). The caller must NOT
-            // run `resetTouch()` here — that would also tear down the native
-            // pointer/edge state a panel contact never touched.
+            // Finish the panel gesture now and consume any remaining fingers
+            // through the end of the same digitizer session.
             state.owner = .none
             state.suppressedUntilRelease = false
+            state.panelAwaitingRelease = !contacts.isEmpty
             return (.panelRelease(id: owner), state)
+        }
+
+        if state.panelAwaitingRelease {
+            state.panelAwaitingRelease = !contacts.isEmpty
+            return (.panelDrain, state)
         }
 
         // 3. A two-finger chord including the touch origin always belongs to the
@@ -116,7 +120,7 @@ public enum TouchRouting {
         }
 
         // 4. A fresh contact on a visible panel takes ownership, ahead of the
-        //    native driver. An in-flight compat gesture keeps its contacts
+        //    native driver. An in-flight direct-touch gesture keeps its contacts
         //    (`pipelineInProgress`): hijacking a pan that already started would
         //    drop its touches mid-gesture. Extra contacts in the same frame are
         //    dropped by the caller, which is what "the panel owns the stream"

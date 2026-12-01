@@ -7,6 +7,7 @@
 
 #include "TNTGoTouchDriver.h"
 #include "TNTGoTouchDriverUserClient.h"
+#include "../../../Sources/TNTGoRingC/include/TNTGoTouchPanelRegions.h"
 
 #ifndef TNTGO_DISPLAY_UUID
 #error "TNTGO_DISPLAY_UUID must be supplied by the build script"
@@ -43,11 +44,34 @@ struct PadReportEntry {
 static_assert(sizeof(PadReportRingHeader) == kPadRingHeaderSize, "ring header layout");
 static_assert(sizeof(PadReportEntry) == kPadRingEntrySize, "ring entry layout");
 
+static bool contains(const TNTGoTouchPanelRect &rect, double x, double y)
+{
+    return x >= rect.minX && x < rect.maxX && y >= rect.minY && y < rect.maxY;
+}
+
+static bool hitsTrackpad(const TNTGoTouchPanelRegions &regions, double x, double y)
+{
+    const auto &ellipse = regions.trackpadHitEllipse;
+    if (contains(regions.trackpad, x, y)) {
+        return true;
+    }
+    if (ellipse.maxX <= ellipse.minX || ellipse.maxY <= ellipse.minY) {
+        return false;
+    }
+    const double dx = (2 * x - ellipse.minX - ellipse.maxX) / (ellipse.maxX - ellipse.minX);
+    const double dy = (2 * y - ellipse.minY - ellipse.maxY) / (ellipse.maxY - ellipse.minY);
+    return dx * dx + dy * dy <= 1;
+}
+
 struct TNTGoTouchDriver_IVars {
     uint64_t eventCount;
     bool touchSessionStarted;
     bool suppressBottomSession;
+    bool suppressPanelSession;
     bool compositeInput;
+    IOLock * panelRegionsLock;
+    OSObject * panelRegionsClient;
+    TNTGoTouchPanelRegions panelRegions;
     uint64_t filteredPointerReports;
     // Last contact frame actually forwarded to WindowServer. If the device goes
     // away mid-contact, Stop replays this frame with every touch flag cleared so
@@ -83,6 +107,9 @@ bool TNTGoTouchDriverUserClient::init()
 
 void TNTGoTouchDriverUserClient::free()
 {
+    if (ivars->driver != nullptr) {
+        ivars->driver->ClearTouchPanelRegions(this);
+    }
     OSSafeReleaseNULL(ivars->clientMemory);
     OSSafeReleaseNULL(ivars->driver);
     IOSafeDeleteNULL(ivars, TNTGoTouchDriverUserClient_IVars, 1);
@@ -98,13 +125,14 @@ kern_return_t TNTGoTouchDriverUserClient::Start_Impl(IOService * provider)
     }
     ivars->driver = OSRequiredCast(TNTGoTouchDriver, provider);
     ivars->driver->retain();
-    Log("Pad user client connected");
     return kIOReturnSuccess;
 }
 
 kern_return_t TNTGoTouchDriverUserClient::Stop_Impl(IOService * provider)
 {
-    Log("Pad user client disconnected");
+    if (ivars->driver != nullptr) {
+        ivars->driver->ClearTouchPanelRegions(this);
+    }
     OSSafeReleaseNULL(ivars->driver);
     return Stop(provider, SUPERDISPATCH);
 }
@@ -131,6 +159,22 @@ kern_return_t TNTGoTouchDriverUserClient::CopyClientMemoryForType_Impl(
     return kIOReturnSuccess;
 }
 
+kern_return_t TNTGoTouchDriverUserClient::ExternalMethod(
+    uint64_t selector,
+    IOUserClientMethodArguments *arguments,
+    const IOUserClientMethodDispatch *dispatch,
+    OSObject *target,
+    void *reference)
+{
+    if (selector != TNTGoSetTouchPanelRegions) {
+        return super::ExternalMethod(selector, arguments, dispatch, target, reference);
+    }
+    if (arguments == nullptr || ivars->driver == nullptr) {
+        return kIOReturnBadArgument;
+    }
+    return ivars->driver->SetTouchPanelRegions(this, arguments->structureInput);
+}
+
 bool TNTGoTouchDriver::init()
 {
     if (!super::init()) {
@@ -142,11 +186,18 @@ bool TNTGoTouchDriver::init()
         super::free();
         return false;
     }
+    ivars->panelRegionsLock = IOLockAlloc();
+    if (ivars->panelRegionsLock == nullptr) {
+        IOSafeDeleteNULL(ivars, TNTGoTouchDriver_IVars, 1);
+        super::free();
+        return false;
+    }
     return true;
 }
 
 void TNTGoTouchDriver::free()
 {
+    IOLockFree(ivars->panelRegionsLock);
     OSSafeReleaseNULL(ivars->reportRing);
     IOSafeDeleteNULL(ivars, TNTGoTouchDriver_IVars, 1);
     super::free();
@@ -297,18 +348,24 @@ kern_return_t TNTGoTouchDriver::Stop_Impl(IOService *provider)
         ivars->reportRingCapacity = 0;
     }
 
-    if (ivars != nullptr && ivars->forwardedContactActive && ivars->lastForwardedCount > 0) {
-        IOHIDDigitizerTouchData release[10];
-        memcpy(release, ivars->lastForwardedTouch, sizeof(release));
-        for (uint32_t index = 0; index < ivars->lastForwardedCount; index++) {
-            release[index].touch = 0;
-        }
-        Log("Release %{public}u forwarded contacts still down at disconnect", ivars->lastForwardedCount);
-        dispatchDigitizerTouchEvent(ivars->lastForwardedTimestamp + 1, release, ivars->lastForwardedCount);
-        ivars->forwardedContactActive = false;
+    if (ivars != nullptr) {
+        ReleaseForwardedTouches(ivars->lastForwardedTimestamp + 1);
     }
 
     return Stop(provider, SUPERDISPATCH);
+}
+
+void TNTGoTouchDriver::ReleaseForwardedTouches(uint64_t timestamp)
+{
+    if (!ivars->forwardedContactActive || ivars->lastForwardedCount == 0) {
+        return;
+    }
+    IOHIDDigitizerTouchData release[10];
+    memcpy(release, ivars->lastForwardedTouch, sizeof(release));
+    for (uint32_t index = 0; index < ivars->lastForwardedCount; index++) {
+        release[index].touch = 0;
+    }
+    dispatchDigitizerTouchEvent(timestamp, release, ivars->lastForwardedCount);
 }
 
 kern_return_t TNTGoTouchDriver::dispatchDigitizerTouchEvent(
@@ -404,29 +461,57 @@ void TNTGoTouchDriver::handleReport(
         && reportID == touchReportID && reportLength >= touchReportLength - 1 && report != nullptr) {
         // HIDDriverKit clients may include or omit the leading report ID byte.
         const uint32_t reportOffset = reportLength >= touchReportLength && report[0] == touchReportID ? 1 : 0;
+        TNTGoTouchPanelRegions regions = {};
+        IOLockLock(ivars->panelRegionsLock);
+        regions = ivars->panelRegions;
+        IOLockUnlock(ivars->panelRegionsLock);
+
         uint32_t active = 0;
-        uint16_t firstY = 0;
+        uint32_t firstY = 0;
+        bool trackpadHit = false;
+        bool keyboardHit = false;
         for (uint32_t slot = 0; slot < 10; slot++) {
             const uint32_t offset = reportOffset + slot * 5;
-            if ((report[offset] & 0x10) == 0) {
+            if ((report[offset] & 0x10) == 0 || (report[offset] & 0x0F) == 0) {
                 continue;
             }
+            const uint32_t rawY = static_cast<uint32_t>(report[offset + 3] | (report[offset + 4] << 8));
             if (active == 0) {
-                firstY = static_cast<uint16_t>(
-                    static_cast<uint16_t>(report[offset + 3])
-                    | (static_cast<uint16_t>(report[offset + 4]) << 8));
+                firstY = rawY;
             }
             active++;
+
+            const uint32_t rawX = static_cast<uint32_t>(report[offset + 1] | (report[offset + 2] << 8));
+            const double x = rawX < 2159 ? rawX / 2159.0 : 1;
+            const double y = rawY < 1439 ? rawY / 1439.0 : 1;
+            double u = x;
+            double v = y;
+            switch (regions.rotation) {
+                case 90: u = y; v = 1 - x; break;
+                case 180: u = 1 - x; v = 1 - y; break;
+                case 270: u = 1 - y; v = x; break;
+            }
+            const bool onKeyboard = contains(regions.keyboard, u, v);
+            keyboardHit |= onKeyboard;
+            trackpadHit |= (!onKeyboard || !regions.keyboardOnTop) && hitsTrackpad(regions, u, v);
         }
 
         if (active == 0) {
-            const bool suppressed = ivars->suppressBottomSession;
+            const bool suppressed = ivars->suppressBottomSession || ivars->suppressPanelSession;
             ivars->touchSessionStarted = false;
             ivars->suppressBottomSession = false;
+            ivars->suppressPanelSession = false;
             if (suppressed) {
                 return;
             }
         } else {
+            // The app applies the same order to its copy of the report. A
+            // two-finger chord may take over a direct touch already in flight.
+            if (!ivars->suppressPanelSession && ((!ivars->touchSessionStarted && (trackpadHit || keyboardHit))
+                || (active > 1 && trackpadHit))) {
+                ReleaseForwardedTouches(timestamp);
+                ivars->suppressPanelSession = true;
+            }
             if (!ivars->touchSessionStarted) {
                 ivars->touchSessionStarted = true;
                 ivars->suppressBottomSession = active == 1
@@ -435,17 +520,40 @@ void TNTGoTouchDriver::handleReport(
                     Log("Reserve bottom touch session for main-app edge handling");
                 }
             }
-            if (ivars->suppressBottomSession) {
-                // IOHIDInterface::processReport has already updated the elements,
-                // but withholding handleReport prevents any digitizer event from
-                // reaching WindowServer. The main app receives the same USB report
-                // and supplies either a Dock reveal or an unmoved tap.
+            if (ivars->suppressBottomSession || ivars->suppressPanelSession) {
+                // The app receives the USB report separately. Withholding it here
+                // keeps that gesture out of WindowServer's direct-touch stream.
                 return;
             }
         }
     }
 
     super::handleReport(timestamp, report, reportLength, type, reportID);
+}
+
+kern_return_t TNTGoTouchDriver::SetTouchPanelRegions(OSObject *client, OSData *regions)
+{
+    if (ivars->compositeInput) {
+        return kIOReturnUnsupported;
+    }
+    if (regions == nullptr || regions->getLength() != sizeof(TNTGoTouchPanelRegions)) {
+        return kIOReturnBadArgument;
+    }
+    IOLockLock(ivars->panelRegionsLock);
+    memcpy(&ivars->panelRegions, regions->getBytesNoCopy(), sizeof(ivars->panelRegions));
+    ivars->panelRegionsClient = client;
+    IOLockUnlock(ivars->panelRegionsLock);
+    return kIOReturnSuccess;
+}
+
+void TNTGoTouchDriver::ClearTouchPanelRegions(OSObject *client)
+{
+    IOLockLock(ivars->panelRegionsLock);
+    if (ivars->panelRegionsClient == client) {
+        ivars->panelRegions = {};
+        ivars->panelRegionsClient = nullptr;
+    }
+    IOLockUnlock(ivars->panelRegionsLock);
 }
 
 kern_return_t TNTGoTouchDriver::CopyPadReportRing(IOMemoryDescriptor ** memory)
@@ -463,7 +571,7 @@ kern_return_t TNTGoTouchDriver::NewUserClient_Impl(uint32_t type, IOUserClient *
     if (type != 0) {
         return kIOReturnUnsupported;
     }
-    if (ivars == nullptr || ivars->reportRing == nullptr) {
+    if (ivars == nullptr || (ivars->compositeInput && ivars->reportRing == nullptr)) {
         return kIOReturnNotReady;
     }
     TNTGoTouchDriverUserClient * client = OSTypeAlloc(TNTGoTouchDriverUserClient);

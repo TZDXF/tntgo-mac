@@ -4,9 +4,7 @@
 #include <Availability.h>
 #include <DriverKit/IOUserClient.iig>
 
-// The main app's connection to the composite interface's pointer report ring.
-// IOServiceOpen(dev.tntgo.mac.touchdriver, type 0) creates one instance per
-// connection; IOConnectMapMemory64(type 0) maps the shared ring.
+// Type 0 maps composite pointer reports or configures touchscreen panel regions.
 class TNTGoTouchDriverUserClient : public IOUserClient
 {
 public:
@@ -19,6 +17,13 @@ public:
         uint64_t type,
         uint64_t * options,
         IOMemoryDescriptor ** memory) override;
+
+    virtual kern_return_t ExternalMethod(
+        uint64_t selector,
+        IOUserClientMethodArguments *arguments,
+        const IOUserClientMethodDispatch *dispatch,
+        OSObject *target,
+        void *reference) override LOCALONLY;
 };
 
 #endif /* ! TNTGoTouchDriverUserClient_h */

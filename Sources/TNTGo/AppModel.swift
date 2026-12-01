@@ -324,7 +324,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var loginItemEnabled = false
     @Published private(set) var batteryStatus: BatteryStatus?
     @Published private(set) var batteryConnected = false
-    @Published private(set) var nativeTouchState: NativeTouchDriverManager.State = .inactive
+    @Published private(set) var nativeTouchState = NativeTouchDriverManager.State()
     @Published private(set) var nativeTouchActive = false
     @Published var lastError: String?
 
@@ -375,14 +375,8 @@ final class AppModel: ObservableObject {
     /// Remember the pointer owner for the whole contact, even if a panel hides
     /// before release. Compat touches beside a panel stay hidden after release.
     private var touchUsesNativePointerVisibility = false
-    /// Contact currently driving a floating virtual panel. While set, every
-    /// other contact is ignored so a second finger cannot interleave with a
-    /// panel drag or key press.
-    private var virtualTouch: (id: UInt8, panel: VirtualPanelKind)?
-    /// Set by the native touch pipeline (a Dock-reveal edge gesture or a
-    /// suppressed contact): the remaining reports of that contact are ignored
-    /// until it lifts, so a gesture is not reinterpreted as a drag.
-    private var touchSuppressedUntilRelease = false
+    /// Tracks panel ownership and contacts waiting for their final lift.
+    private var touchRouting = TouchRouting.State.idle
     private var penInProgress = false
     private var penSampleID: UInt64 = 0
     private var refreshTimer: Timer?
@@ -414,7 +408,8 @@ final class AppModel: ObservableObject {
     var nativeTouchDetailText: String { nativeDriver.detailText }
     var nativeTouchBusy: Bool { nativeDriver.isBusy }
     var nativeTouchNeedsApproval: Bool { nativeDriver.needsUserApproval }
-    var nativeTouchCanRequest: Bool { nativeDriver.canRequestActivation }
+    var nativeTouchCanRequest: Bool { nativeDriver.canManageDriver }
+    var nativeTouchActionTitle: String { nativeDriver.actionTitle }
 
     func openNativeTouchApprovalSettings() {
         nativeDriver.openApprovalSettings()
@@ -511,16 +506,9 @@ final class AppModel: ObservableObject {
         )
         poster.displayBounds = { [weak self] in self?.mapper.unitedBounds ?? .null }
         virtual.onPointerAction = { [weak self] action in
-            guard let self else { return }
-            // The pointer surface is the one panel that needs the cursor visible:
-            // its whole job is to show where the pointer is. That request belongs
-            // to the panel's own path — a real mouse would make the same
-            // `pointerDeviceUsed()` call — so the native pipeline yields instead of
-            // keeping a cursor hidden while the user drags the trackpad. Nothing
-            // else in panel handling touches cursor visibility.
-            if self.nativeTouchActive { self.nativePointerVisibility.pointerDeviceUsed() }
-            self.poster.postVirtualPointer(action)
+            self?.poster.postVirtualPointer(action)
         }
+        virtual.onPanelHitAreasChanged = { [weak self] in self?.updateNativePanelRouting() }
         virtual.onKeyStroke = { [weak self] stroke in self?.poster.postVirtualKey(stroke) }
         virtual.onKeyboardHideRequest = { [weak self] in self?.virtualKeyboardVisible = false }
         virtual.placementBounds = { [weak self] in
@@ -617,7 +605,9 @@ final class AppModel: ObservableObject {
         updateTouchScreenCapture()
         nativeDriver.onChange = { [weak self] state in
             guard let self else { return }
+            let runtimeChanged = self.nativeTouchState.runtime != state.runtime
             self.nativeTouchState = state
+            guard runtimeChanged else { return }
             self.nativeTouchActive = self.nativeDriver.isActive
             self.updateTouchScreenCapture()
             self.resetTouch()
@@ -808,6 +798,10 @@ final class AppModel: ObservableObject {
         resetKeyboard()
     }
 
+    func toggleNativeTouchDriver() {
+        setNativeTouchEnabled(!nativeDriver.hasLoadedDriver)
+    }
+
     func setNativeTouchEnabled(_ enabled: Bool) {
         nativeDriver.setEnabled(enabled)
     }
@@ -837,6 +831,7 @@ final class AppModel: ObservableObject {
         }
         if wasTrackpadActive && !trackpadActive { resetTrackpad() }
         if touchActive && trackpadActive { lastError = nil }
+        updateNativePanelRouting()
         updateHoverRepair()
     }
 
@@ -846,7 +841,7 @@ final class AppModel: ObservableObject {
     /// with AppKit's title-bar tracking in third-party apps. Use the repair filter
     /// only when the native driver is not active and event posting is permitted.
     private func updateHoverRepair() {
-        if nativeTouchActive || nativeTouchState == .hoverFilterActive || !eventPostingGranted {
+        if nativeDriver.hasLoadedDriver || !eventPostingGranted {
             hoverRepair.stop()
         } else {
             hoverRepair.start()
@@ -863,30 +858,27 @@ final class AppModel: ObservableObject {
         switch decision {
         case .native, .pipeline:
             touchHint.update(contacts: contacts.map { (id: $0.id, point: $0.point.cgPoint) })
-        case .ignored, .panelBegin, .panelContinue, .panelRelease, .suppressed, .suppressedRelease:
+        case .ignored, .panelBegin, .panelContinue, .panelRelease, .panelDrain, .suppressed, .suppressedRelease:
             touchHint.hideAll()
         }
     }
 
     private func resetTouch() {
-        // Both owners are released, in this order: end the panel contact first
-        // (it posts its own release), then hand the pointer back to the system
-        // and clear the native edge-gesture state, so the native pipeline never
-        // inherits a cursor the panel was still hiding.
-        endVirtualTouch()
+        let panelOwnsContacts = touchRouting.owner.id != nil || touchRouting.panelAwaitingRelease
+        if let id = touchRouting.owner.id { virtual.endTouch(id: id) }
+        touchRouting = TouchRouting.State(panelAwaitingRelease: panelOwnsContacts && hid.isActive(.touchScreen))
         nativePointerVisibility.restore()
         nativeEdgeGesture.reset()
         nativeBottomTouch.reset()
         resetNativePinch()
         nativeDockRevealTouchActive = false
         nativeDockRevealAwaitingNextTouch = false
-        nativeTouchContactActive = false
+        if !hid.isActive(.touchScreen) { nativeTouchContactActive = false }
         touchEngine.reset()
         touchDragDecision = nil
         touchOffset = .zero
         touchInProgress = false
         touchUsesNativePointerVisibility = false
-        touchSuppressedUntilRelease = false
         penInProgress = false
         penStatus.reset()
         touchHint.hideAll()
@@ -904,6 +896,15 @@ final class AppModel: ObservableObject {
             virtualPanelVisible: virtualTrackpadVisible || virtualKeyboardVisible,
             nativeTouchActive: nativeTouchActive
         )
+        updateNativePanelRouting()
+    }
+
+    private func updateNativePanelRouting() {
+        guard nativeTouchActive, touchEnabled, eventPostingGranted, hid.isActive(.touchScreen) else {
+            nativeDriver.closePanelRouting()
+            return
+        }
+        nativeDriver.updatePanelRouting(panels: virtual.panelFrames, display: mapper.targetDisplay)
     }
 
     private func handleKeyboardReport(reportID: UInt32, report: UnsafePointer<UInt8>, length: Int) {
@@ -950,12 +951,6 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private func endVirtualTouch() {
-        guard let virtualTouch else { return }
-        self.virtualTouch = nil
-        virtual.endTouch(id: virtualTouch.id)
-    }
-
     /// dext 用户客户端转发来的触控板/相对鼠标原始报文，走与 HIDController 完全
     /// 相同的处理管线。
     private func consumeNativePadReports(_ reports: [(UInt32, [UInt8])]) {
@@ -995,7 +990,7 @@ final class AppModel: ObservableObject {
         if touchInProgress {
             // Do not let the old touch session emit a delayed tap or drag-ended
             // event at its stale absolute coordinates after the mouse takes over.
-            touchSuppressedUntilRelease = true
+            touchRouting.suppressedUntilRelease = true
             touchEngine.reset()
             touchDragDecision = nil
             touchOffset = .zero
@@ -1039,6 +1034,7 @@ final class AppModel: ObservableObject {
                 guard let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
                 let activeContacts = touch.contacts.filter(\.isActive)
                 let hasActiveContacts = !activeContacts.isEmpty
+                let nativeTouchInProgress = nativeTouchActive && nativeTouchContactActive
                 nativeTouchContactActive = hasActiveContacts
                 if hasActiveContacts, nativeDockRevealAwaitingNextTouch {
                     poster.cancelDockReveal()
@@ -1072,17 +1068,10 @@ final class AppModel: ObservableObject {
                     panels: virtual.panelFrames,
                     touchEnabled: touchEnabled,
                     nativeTouchActive: nativeTouchActive,
-                    pipelineInProgress: touchInProgress,
-                    state: TouchRouting.State(
-                        owner: virtualTouch.map { .panel(id: $0.id, panel: $0.panel) } ?? .none,
-                        suppressedUntilRelease: touchSuppressedUntilRelease
-                    )
+                    pipelineInProgress: touchInProgress || nativeTouchInProgress,
+                    state: touchRouting
                 )
-                switch routed.state.owner {
-                case .none: virtualTouch = nil
-                case .panel(let id, let panel): virtualTouch = (id, panel)
-                }
-                touchSuppressedUntilRelease = routed.state.suppressedUntilRelease
+                touchRouting = routed.state
                 updateTouchHint(decision: routed.decision, contacts: rawContacts)
 
                 switch routed.decision {
@@ -1139,21 +1128,16 @@ final class AppModel: ObservableObject {
                     virtual.continueTouch(id: id, at: contact.point)
                     return
                 case .panelBegin(let id, let panel):
-                    if nativeTouchActive { resetNativePinch(suppressUntilRelease: true) }
-                    // Anything the compat pipeline already started (a direct drag,
-                    // a pan, inertia) must end before the panel takes over,
-                    // otherwise it would be left hanging.
-                    //
-                    // `releaseInputs()` and not `releaseAll()`: the latter also
-                    // restores the cursor through the compat pipeline's own
-                    // `PointerVisibilityController`, which in native mode would
-                    // show a pointer the native pipeline deliberately keeps
-                    // hidden. A panel contact owns neither cursor: native mode has
-                    // `nativePointerVisibility`, compat mode has `poster`'s
-                    // controller, and the panel leaves both alone. A panel that
-                    // needs a visible pointer (dragging the trackpad) asks for it
-                    // on its own path, not as a side effect of this cleanup.
+                    if nativeTouchActive {
+                        resetNativePinch(suppressUntilRelease: true)
+                        nativeBottomTouch.reset()
+                        nativeEdgeGesture.reset()
+                    }
                     poster.releaseInputs()
+                    if panel == .trackpad {
+                        nativePointerVisibility.touchEnded()
+                        poster.touchEnded()
+                    }
                     touchEngine.reset()
                     touchDragDecision = nil
                     touchOffset = .zero
@@ -1164,14 +1148,10 @@ final class AppModel: ObservableObject {
                     return
                 case .panelRelease(let id):
                     if nativeTouchActive, !hasActiveContacts { resetNativePinch() }
-                    // Directed cleanup only: end the panel contact and stop
-                    // owning the stream. `virtualTouch` is already cleared above
-                    // from the routed state, so this ends the panel side directly.
-                    // Deliberately NOT `resetTouch()`, which would also restore the
-                    // native pointer and reset the edge tracker — state this panel
-                    // contact never touched — and could suppress the next frame on
-                    // the compat path.
                     virtual.endTouch(id: id)
+                    return
+                case .panelDrain:
+                    if nativeTouchActive, !hasActiveContacts { resetNativePinch() }
                     return
                 case .suppressed:
                     return

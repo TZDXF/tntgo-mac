@@ -258,9 +258,9 @@ AppKit 的 `NSTouch` 只在面板内吞掉，避免原生触屏驱动把同一�
 兼容模式下任一虚拟面板显示时，App 会以 `kIOHIDOptionsTypeSeizeDevice` 独占触屏 HID，
 阻止 WindowServer 重复接收同一触点；所有面板关闭后恢复非独占。若设备刚接入时面板已经
 显示，App 会先非独占打开并等待原生驱动匹配，避免登录启动时抢先独占导致 Dext 无法启动；
-原生触屏运行时不独占 HID，macOS 继续接收面板外的直接触摸，避免 App 合成鼠标点击带来
-指针；面板窗口负责吞掉落在面板内的第二份原生触摸。兼容模式若系统拒绝独占，界面会提示
-检查输入监控权限。
+原生触屏运行时不独占 HID。触控原点启用时，驱动会把面板接管的手势留给 App 处理，
+直到所有手指抬起，macOS 继续接收面板外的直接触摸。从触控原点移动指针时，抬手后指针
+会留在当前位置。兼容模式若系统拒绝独占，界面会提示检查输入监控权限。
 
 “通用 → 悬浮触控原点”中的“触控原点速度”可独立调节移动速度，范围为 0.2×–3.0×，
 默认 1.0×，不受实体触控板和普通触屏的“指针速度”设置影响，并会保存到下次启动。
@@ -483,7 +483,7 @@ Dext 14 默认设置 `displayUUID`，向支持的应用提供原生直接触控�
 改写没有点击序列和按键压力、且只读监听器确认没有按键按下的悬停事件；过滤 Tap 不
 监听 down/up，因此不会干扰双击序列。如需暂时回避
 该问题，可用 `TNTGO_HOVER_FILTER_ONLY=1` 构建纯过滤驱动，此时触屏由主 App 的兼容路径
-处理。使用 `TNTGO_NATIVE_TOUCH=1` 构建并启用扩展后，应保持主 App 运行以使用触屏、
+处理。启用驱动扩展后，应保持主 App 运行以使用触屏、
 触控板和相对鼠标输入。
 
 ## 构建与测试
@@ -513,14 +513,15 @@ swift test
 
 ### 原生触屏
 
-macOS 27 可将已验证的 DriverKit 扩展嵌入主 App：
+主 App 的发布版和调试版默认都包含 macOS 27 的 DriverKit 原生触屏驱动。
 
 ```zsh
-TNTGO_NATIVE_TOUCH=1 Scripts/build-app.sh debug
+Scripts/build-app.sh debug
 ```
 
-该命令构建默认启用显示器关联的原生触屏驱动，并在“触屏”设置页显示原生驱动状态及
-安装/停用按钮。旧版纯过滤驱动可以直接从此处更新。
+将 `dist/TNT Go.app` 复制到「应用程序」文件夹并从那里打开，再到「触屏」设置页安装、
+更新或停用驱动。使用 `TNTGO_NATIVE_TOUCH=0 Scripts/build-app.sh` 可构建兼容版。兼容版的
+「在系统设置中停用」按钮会打开「通用 → 登录项与扩展 → 驱动程序扩展」。
 原生直接触控活动时，触控板报文由 dext 从 WindowServer 路径过滤并经其用户客户端
 （共享环）转发给本 App——这是原生模式下触控板手势的唯一输入通道；dext 未启用时
 仍走 IOHIDManager 直读路径。原生直接触控活动时，macOS 直接向
@@ -572,8 +573,8 @@ App 分发 `.direct` 触摸；触屏兼容模式的鼠标、滚轮与手势输�
 
 无付费开发者账号的本机实验需要临时关闭 SIP、执行
 `sudo systemextensionsctl developer on`，并在系统设置中批准驱动扩展。显示器关联
-使用私有 `displayUUID`，构建时写入目标显示器 UUID。普通构建仍默认使用用户态
-HID + CGEvent，不嵌入 Dext，也不需要关闭 SIP。详细验证记录见
+使用私有 `displayUUID`，构建时写入目标显示器 UUID。兼容版使用用户态 HID + CGEvent，
+可在 SIP 开启时运行。详细验证记录见
 `Experiments/DriverKitTouch/README.md`。
 
 默认使用 ad-hoc 签名，其 Designated Requirement 是二进制 cdhash。**重新构建后

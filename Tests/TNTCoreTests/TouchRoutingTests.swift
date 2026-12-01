@@ -100,6 +100,34 @@ final class TouchRoutingTests: XCTestCase {
         XCTAssertEqual(routed.state.owner, .panel(id: 2, panel: .trackpad))
     }
 
+    func testNativeTouchKeepsItsRouteWhenItSlidesOntoTheOrigin() {
+        let origin = VirtualPanelFrame(kind: .trackpad, frame: CGRect(x: 944, y: 544, width: 88, height: 88))
+        let contact = TouchRouting.Contact(id: 1, point: InputPoint(x: 988, y: 588))
+        let routed = decide(
+            contacts: [contact], panels: [origin], nativeTouchActive: true, pipelineInProgress: true
+        )
+
+        XCTAssertEqual(routed.decision, .native)
+    }
+
+    func testOriginRetainsTheWholeChordUntilAllFingersLift() {
+        let origin = VirtualPanelFrame(kind: .trackpad, frame: CGRect(x: 944, y: 544, width: 88, height: 88))
+        let remaining = TouchRouting.Contact(id: 2, point: InputPoint(x: 500, y: 300))
+        let owner = TouchRouting.State(owner: .panel(id: 1, panel: .trackpad))
+
+        for native in [true, false] {
+            let released = decide(contacts: [remaining], panels: [origin], nativeTouchActive: native, state: owner)
+            XCTAssertEqual(released.decision, .panelRelease(id: 1))
+            let held = decide(contacts: [remaining], panels: [origin], nativeTouchActive: native, state: released.state)
+            XCTAssertEqual(held.decision, .panelDrain)
+            let lifted = decide(contacts: [], panels: [origin], nativeTouchActive: native, state: held.state)
+            XCTAssertEqual(lifted.decision, .panelDrain)
+            XCTAssertEqual(lifted.state, .idle)
+            let next = decide(contacts: [remaining], panels: [origin], nativeTouchActive: native, state: lifted.state)
+            XCTAssertEqual(next.decision, native ? .native : .pipeline)
+        }
+    }
+
     func testTwoFingerChordWithOriginWinsEvenDuringAnotherTouchGesture() {
         let origin = VirtualPanelFrame(
             kind: .trackpad,

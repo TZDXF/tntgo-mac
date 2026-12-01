@@ -25,6 +25,7 @@ final class VirtualInputController {
     /// The keyboard's own hide button goes through `AppModel` so the menu,
     /// settings toggle, auto-show suppression and touch capture stay in sync.
     var onKeyboardHideRequest: () -> Void = {}
+    var onPanelHitAreasChanged: () -> Void = {}
 
     private(set) var trackpadVisible = false
     private(set) var keyboardVisible = false
@@ -82,6 +83,7 @@ final class VirtualInputController {
             trackpadView?.interaction = .idle
             trackpadView?.contactOffset = .zero
             trackpadWindow?.hide()
+            onPanelHitAreasChanged()
         }
         saveVisibility()
     }
@@ -118,6 +120,7 @@ final class VirtualInputController {
         } else {
             endActiveTouch()
             keyboardWindow?.hide()
+            onPanelHitAreasChanged()
             // Put the window back to the user's own frame while it is hidden:
             // a solver-shrunk frame must never survive a hide, or the next
             // manual open / relaunch could inherit a size the user never chose.
@@ -204,6 +207,7 @@ final class VirtualInputController {
         // solver-shrunk one (the window survives, so clearing the flag alone
         // would leave the shrunk frame on screen next time).
         dropAutoPlacedKeyboardFrame()
+        onPanelHitAreasChanged()
     }
 
     // MARK: - Hit testing
@@ -269,6 +273,7 @@ final class VirtualInputController {
         if trackpadVisible { makeTrackpadWindow(); trackpadWindow?.show() }
         if keyboardVisible { makeKeyboardWindow(); keyboardWindow?.show() }
         zOrder = [.trackpad, .keyboard]
+        onPanelHitAreasChanged()
     }
 
     // MARK: - Touch driving
@@ -422,6 +427,7 @@ final class VirtualInputController {
         }
         trackpadPlacementFrame = nil
         trackpadRestingFrame = nil
+        onPanelHitAreasChanged()
     }
 
     private func emitTrackpadActions(_ actions: [VirtualPointerAction]) {
@@ -633,6 +639,10 @@ final class VirtualInputController {
         let view = VirtualTrackpadView(frame: CGRect(origin: .zero, size: frame.size))
         view.allowedTouchTypes = [.direct]
         let window = VirtualPanelWindow(kind: .trackpad, frame: frame, contentView: view)
+        window.onFrameChange = { [weak self] in
+            guard let self, self.trackpadRestingFrame == nil else { return }
+            self.onPanelHitAreasChanged()
+        }
         trackpadView = view
         trackpadWindow = window
         window.show()
@@ -651,6 +661,7 @@ final class VirtualInputController {
         view.onDrag = { [weak self] delta in self?.moveKeyboard(by: delta) }
         view.onDragEnd = { [weak self] in self?.persistKeyboardFrame() }
         let window = VirtualPanelWindow(kind: .keyboard, frame: frame, contentView: view)
+        window.onFrameChange = { [weak self] in self?.onPanelHitAreasChanged() }
         keyboardView = view
         keyboardWindow = window
         window.show()
@@ -666,6 +677,7 @@ final class VirtualInputController {
         zOrder.removeAll { $0 == panel }
         zOrder.append(panel)
         window(for: panel)?.bringToFront()
+        onPanelHitAreasChanged()
     }
 
     private func localPoint(_ point: CGPoint, in window: VirtualPanelWindow?) -> CGPoint {

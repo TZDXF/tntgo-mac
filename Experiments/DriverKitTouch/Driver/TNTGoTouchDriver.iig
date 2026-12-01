@@ -32,6 +32,10 @@ public:
 
     // The shared ring the user client maps into the app's task.
     virtual kern_return_t CopyPadReportRing(IOMemoryDescriptor ** memory) LOCALONLY;
+
+    virtual kern_return_t SetTouchPanelRegions(OSObject *client, OSData *regions) LOCALONLY;
+    virtual void ClearTouchPanelRegions(OSObject *client) LOCALONLY;
+    virtual void ReleaseForwardedTouches(uint64_t timestamp) LOCALONLY;
 };
 
 #endif /* ! TNTGoTouchDriver_h */

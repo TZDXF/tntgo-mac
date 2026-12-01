@@ -1,7 +1,7 @@
 # TNT go DriverKit 原生触控实现与诊断
 
-这里保留独立验证 Host、驱动源码和诊断脚本。主 App 使用同一驱动实现原生触屏；使用
-`TNTGO_NATIVE_TOUCH=1` 构建时会嵌入主 App。HIDDriverKit 创建的触屏 Event Service
+这里保留独立验证 Host、驱动源码和诊断脚本。主 App 默认嵌入同一驱动实现原生触屏，
+可用 `TNTGO_NATIVE_TOUCH=0` 构建兼容版。HIDDriverKit 创建的触屏 Event Service
 通过 `displayUUID` 与显示器关联，让 AppKit 收到真正的 `NSTouchType.direct`。
 
 ## 触控板报文转发通道

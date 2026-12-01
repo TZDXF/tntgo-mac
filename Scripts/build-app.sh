@@ -51,7 +51,7 @@ else
     SIGN_IDENTITY='-'
 fi
 
-if [[ "${TNTGO_NATIVE_TOUCH:-0}" == "1" ]]; then
+if [[ "${TNTGO_NATIVE_TOUCH:-1}" == "1" ]]; then
     # An automatically discovered local self-signed certificate is useful for
     # preserving main-app TCC grants, but DriverKit developer mode expects the
     # same Sign to Run Locally / ad-hoc form used by the validated Dext.
