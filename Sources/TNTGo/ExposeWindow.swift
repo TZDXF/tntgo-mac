@@ -1,7 +1,7 @@
 import AppKit
 import CoreGraphics
 
-struct MissionControlWindow: Equatable, Sendable {
+struct ExposeWindow: Equatable, Sendable {
     let shieldID: CGWindowID
     let processID: pid_t
 
@@ -11,15 +11,12 @@ struct MissionControlWindow: Equatable, Sendable {
             return nil
         }
 
-        // On macOS 27, Mission Control shows the Spaces bar (layer 14)
-        // and a per-display Exposé shield (layer 19). These fields are
-        // available without screen recording access, unlike window titles.
-        let managerWindows = windows.filter {
-            ($0[kCGWindowOwnerPID as String] as? pid_t) == windowManager.processIdentifier
-        }
-        guard managerWindows.contains(where: { ($0[kCGWindowLayer as String] as? Int) == 14 }) else { return nil }
-        let shield = managerWindows.first {
-            guard ($0[kCGWindowLayer as String] as? Int) == 19,
+        // On macOS 27.3, Mission Control and App Exposé both have a
+        // full-display WindowManager shield at layer 19. Show Desktop's
+        // overlay is at layer 18. Window titles need screen recording access.
+        let shield = windows.first {
+            guard ($0[kCGWindowOwnerPID as String] as? pid_t) == windowManager.processIdentifier,
+                  ($0[kCGWindowLayer as String] as? Int) == 19,
                   let bounds = $0[kCGWindowBounds as String] as? NSDictionary else { return false }
             return CGRect(dictionaryRepresentation: bounds) == displayBounds
         }

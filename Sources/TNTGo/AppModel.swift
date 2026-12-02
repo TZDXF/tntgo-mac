@@ -343,7 +343,7 @@ final class AppModel: ObservableObject {
     private var nativeEdgeGesture = NativeTouchEdgeGestureTracker()
     private enum NativeTouchTarget: Sendable {
         case bottomEdge
-        case missionControl(MissionControlWindow)
+        case expose(ExposeWindow)
     }
 
     private var nativeTouchPointer = NativeTouchPointerTracker<NativeTouchTarget>()
@@ -669,7 +669,7 @@ final class AppModel: ObservableObject {
         if nextEventPosting != eventPostingGranted { eventPostingGranted = nextEventPosting }
         if wasEventPostingGranted != eventPostingGranted {
             resetKeyboard()
-            cancelMissionControlTouch()
+            cancelExposeTouch()
         }
         hid.keyboardEventPostingGranted = eventPostingGranted && keyboardShortcutsEnabled
         if inputMonitoringGranted { pointerActivityMonitor.start() }
@@ -995,7 +995,7 @@ final class AppModel: ObservableObject {
 
     private func handleExternalPointerActivity(kind: PointerActivityKind) {
         if nativeTouchActive {
-            cancelMissionControlTouch()
+            cancelExposeTouch()
             // The dext bypasses the app's mouse-event bookkeeping. If its last
             // contact ended without a matching WindowServer button-up, using a
             // real mouse/trackpad is a safe point to clear that stranded bit.
@@ -1030,26 +1030,26 @@ final class AppModel: ObservableObject {
         poster.externalPointerActivity()
     }
 
-    private func cancelMissionControlTouch() {
-        if case .missionControl? = nativeTouchPointer.activeTarget {
+    private func cancelExposeTouch() {
+        if case .expose? = nativeTouchPointer.activeTarget {
             nativeTouchPointer.reset()
         }
-        poster.cancelMissionControlPointer()
+        poster.cancelExposePointer()
     }
 
     private func postNativeTouchPointer(_ output: NativeTouchPointerTracker<NativeTouchTarget>.Output) {
         switch output.target {
         case .bottomEdge:
             for action in output.actions { poster.post(action) }
-        case .missionControl(let window):
+        case .expose(let window):
             switch output.actions.first {
             case .tap?, .directDragStarted?:
                 guard eventPostingGranted, let display = mapper.targetDisplay,
-                      MissionControlWindow.onDisplay(display.bounds) == window else { return }
+                      ExposeWindow.onDisplay(display.bounds) == window else { return }
             default:
                 break
             }
-            for action in output.actions { poster.post(action, missionControlPID: window.processID) }
+            for action in output.actions { poster.post(action, exposePID: window.processID) }
         }
     }
 
@@ -1130,8 +1130,8 @@ final class AppModel: ObservableObject {
                     ) { sample in
                         guard !nativeTouchInProgress else { return nil }
                         if eventPostingGranted, let display = mapper.targetDisplay,
-                           let window = MissionControlWindow.onDisplay(display.bounds) {
-                            return (.missionControl(window), .tapAndDrag(maximumTapDuration: 0.5))
+                           let window = ExposeWindow.onDisplay(display.bounds) {
+                            return (.expose(window), .tapAndDrag(maximumTapDuration: 0.5))
                         }
                         // The dext reserves bottom-edge sessions for Dock reveal.
                         if Double(sample.contact.y) / TouchScreenReport.maximumY >= 0.94 {
@@ -1139,7 +1139,7 @@ final class AppModel: ObservableObject {
                         }
                         return nil
                     }
-                    if case .missionControl? = nativeTouchPointer.activeTarget {
+                    if case .expose? = nativeTouchPointer.activeTarget {
                         nativeEdgeGesture.reset()
                     } else if nativeEdgeGesture.process(contacts: activeContacts) {
                         NSLog("TNT go native bottom-edge swipe recognized")
@@ -1265,7 +1265,7 @@ final class AppModel: ObservableObject {
                     if trackpadDebugMode == .off {
                         for action in actions {
                             if nativeTouchActive, case .relativeMove(let delta) = action, delta != .zero {
-                                cancelMissionControlTouch()
+                                cancelExposeTouch()
                                 nativePointerVisibility.pointerDeviceUsed()
                             }
                             poster.post(action)
@@ -1290,7 +1290,7 @@ final class AppModel: ObservableObject {
                         return
                     }
                     if nativeTouchActive && (mouse.deltaX != 0 || mouse.deltaY != 0) {
-                        cancelMissionControlTouch()
+                        cancelExposeTouch()
                         nativePointerVisibility.pointerDeviceUsed()
                     }
                     poster.post(mouse: mouse)

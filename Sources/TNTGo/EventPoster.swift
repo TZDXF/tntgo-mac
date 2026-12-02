@@ -49,7 +49,7 @@ final class EventPoster {
     private var dockRevealGeneration: UInt64 = 0
     private var dockRevealOriginalPointer: CGPoint?
     private var pendingTouchClick: (point: InputPoint, clickCount: Int, owner: ButtonOwner, up: DispatchWorkItem)?
-    private var missionControlPointerLocation = InputPoint.zero
+    private var exposePointerLocation = InputPoint.zero
 
     private var penLocation = InputPoint.zero
     private var penTabletX: Int64 = 0
@@ -203,9 +203,9 @@ final class EventPoster {
         event.post(tap: .cghidEventTap)
     }
 
-    func post(_ action: TouchAction, missionControlPID: pid_t? = nil) {
+    func post(_ action: TouchAction, exposePID: pid_t? = nil) {
         completePendingTouchClick()
-        let owner = missionControlPID.map(ButtonOwner.missionControl) ?? .touch
+        let owner = exposePID.map(ButtonOwner.expose) ?? .touch
         switch action {
         case .tap(let point, let clickCount):
             cancelMomentum()
@@ -237,12 +237,12 @@ final class EventPoster {
         }
     }
 
-    func cancelMissionControlPointer() {
-        if pendingTouchClick?.owner.missionControlPID != nil {
+    func cancelExposePointer() {
+        if pendingTouchClick?.owner.exposePID != nil {
             completePendingTouchClick()
         }
-        if let leftButtonOwner, leftButtonOwner.missionControlPID != nil {
-            postLeft(down: false, at: missionControlPointerLocation, owner: leftButtonOwner)
+        if let leftButtonOwner, leftButtonOwner.exposePID != nil {
+            postLeft(down: false, at: exposePointerLocation, owner: leftButtonOwner)
         }
     }
 
@@ -466,8 +466,8 @@ final class EventPoster {
         let point = cursorLocation()
         if leftButtonOwner == .pen {
             penEnded(at: penLocation)
-        } else if let leftButtonOwner, leftButtonOwner.missionControlPID != nil {
-            postLeft(down: false, at: missionControlPointerLocation, owner: leftButtonOwner)
+        } else if let leftButtonOwner, leftButtonOwner.exposePID != nil {
+            postLeft(down: false, at: exposePointerLocation, owner: leftButtonOwner)
         } else if let leftButtonOwner {
             postLeft(down: false, at: point, owner: leftButtonOwner)
         }
@@ -587,10 +587,10 @@ final class EventPoster {
         event.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
         event.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
         InputEventTag.mark(event)
-        if let processID = owner?.missionControlPID {
+        if let processID = owner?.exposePID {
             // WindowManager consumes the event's coordinates directly. The
             // shared pointer position stays put throughout the touch gesture.
-            missionControlPointerLocation = point
+            exposePointerLocation = point
             event.postToPid(processID)
         } else {
             event.post(tap: .cghidEventTap)
@@ -629,7 +629,7 @@ final class EventPoster {
         if down {
             if let previous = leftButtonOwner {
                 guard previous != owner else { return }
-                let releasePoint = previous.missionControlPID == nil ? point : missionControlPointerLocation
+                let releasePoint = previous.exposePID == nil ? point : exposePointerLocation
                 postMouse(type: .leftMouseUp, button: .left, at: releasePoint, owner: previous)
             }
             leftButtonOwner = owner
@@ -1095,14 +1095,14 @@ final class EventPoster {
 
     private enum ButtonOwner: Equatable {
         case touch
-        case missionControl(pid_t)
+        case expose(pid_t)
         case pen
         case trackpad
         case mouse
         case virtual
 
-        var missionControlPID: pid_t? {
-            if case .missionControl(let processID) = self { return processID }
+        var exposePID: pid_t? {
+            if case .expose(let processID) = self { return processID }
             return nil
         }
     }
