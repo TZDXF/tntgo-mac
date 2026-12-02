@@ -9,7 +9,7 @@ import TNTCore
 /// Panel keys and pointer gestures are driven by TNT go touches; keyboard
 /// chrome additionally accepts mouse hide/drag events. `AppModel` maps each
 /// touchscreen contact into global Quartz coordinates and hands the ones that
-/// land on a panel to this controller instead of the touch gesture engine.
+/// land on a panel to this controller.
 @MainActor
 final class VirtualInputController {
     var onPointerAction: (VirtualPointerAction) -> Void = { _ in }
@@ -23,7 +23,7 @@ final class VirtualInputController {
     /// and the frame is then theirs to persist.
     var onUserMovedPanels: (VirtualPanelKind) -> Void = { _ in }
     /// The keyboard's own hide button goes through `AppModel` so the menu,
-    /// settings toggle, auto-show suppression and touch capture stay in sync.
+    /// settings toggle, auto-show suppression and panel routing stay in sync.
     var onKeyboardHideRequest: () -> Void = {}
     var onPanelHitAreasChanged: () -> Void = {}
 

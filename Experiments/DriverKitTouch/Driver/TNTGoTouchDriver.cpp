@@ -265,32 +265,19 @@ kern_return_t TNTGoTouchDriver::Start_Impl(IOService *provider)
     // Associating the service with the TNT go panel through displayUUID is what
     // makes WindowServer deliver real .direct touches to apps. The association
     // also makes AppKit retain help tags at stale pointer locations on macOS
-    // 27.2.1. The optional filter-only build omits displayUUID from both these
-    // properties and the generated IOKit personality; the main app then supplies
-    // compatibility touch. Normal builds associate the panel for native touch.
-    OSDictionary *properties = OSDictionary::withCapacity(2);
-#ifdef TNTGO_HOVER_FILTER_ONLY
-    OSString *marker = OSString::withCString("DriverKitTouch hover-safe input filter");
-#else
+    // 27.2.1.
+    OSDictionary *properties = OSDictionary::withCapacity(4);
     OSString *uuid = OSString::withCString(TNTGO_DISPLAY_UUID);
     OSString *marker = OSString::withCString("DriverKitTouch direct touch");
-#endif
-    if (properties == nullptr || marker == nullptr
-#ifndef TNTGO_HOVER_FILTER_ONLY
-        || uuid == nullptr
-#endif
-    ) {
+    if (properties == nullptr || marker == nullptr || uuid == nullptr) {
         Log("Failed to allocate service properties");
         OSSafeReleaseNULL(properties);
-#ifndef TNTGO_HOVER_FILTER_ONLY
         OSSafeReleaseNULL(uuid);
-#endif
         OSSafeReleaseNULL(marker);
         Stop(provider);
         return kIOReturnNoMemory;
     }
 
-#ifndef TNTGO_HOVER_FILTER_ONLY
     properties->setObject("displayUUID", uuid);
     // displayUUID makes WindowServer treat the panel as a built-in ink
     // touchscreen, which suppresses hover tracking for real mice while the
@@ -298,13 +285,10 @@ kern_return_t TNTGoTouchDriver::Start_Impl(IOService *provider)
     // non-ink digitizer so mouse hover keeps being dispatched to apps.
     properties->setObject("DisplayIntegrated", kOSBooleanFalse);
     properties->setObject("SupportsInk", kOSBooleanFalse);
-#endif
     properties->setObject("TNTGoTouchValidation", marker);
     result = SetProperties(properties);
     properties->release();
-#ifndef TNTGO_HOVER_FILTER_ONLY
     uuid->release();
-#endif
     marker->release();
     if (result != kIOReturnSuccess) {
         Log("SetProperties for touch service failed: 0x%08x", result);
@@ -319,11 +303,7 @@ kern_return_t TNTGoTouchDriver::Start_Impl(IOService *provider)
         return result;
     }
 
-#ifdef TNTGO_HOVER_FILTER_ONLY
-    Log("Registered touch filter without displayUUID");
-#else
     Log("Registered direct touch with displayUUID=%{public}s", TNTGO_DISPLAY_UUID);
-#endif
     return kIOReturnSuccess;
 }
 

@@ -36,7 +36,6 @@ enum InputCommand: String, CaseIterable {
 
 enum InputTrigger: String {
     case back, search, apps, capture
-    case threeUp, threeDown, threeLeft, threeRight, fourLeft, fourRight
 
     var label: String {
         switch self {
@@ -44,12 +43,6 @@ enum InputTrigger: String {
         case .search: "F1"
         case .apps: "F2"
         case .capture: "F12"
-        case .threeUp: "三指上滑"
-        case .threeDown: "三指下滑"
-        case .threeLeft: "三指左滑"
-        case .threeRight: "三指右滑"
-        case .fourLeft: "四指左滑"
-        case .fourRight: "四指右滑"
         }
     }
 
@@ -59,12 +52,6 @@ enum InputTrigger: String {
         case .search: "Spotlight"
         case .apps: "切换应用"
         case .capture: "截图"
-        case .threeUp: "调度中心"
-        case .threeDown: "显示桌面"
-        case .threeLeft: "上一个应用"
-        case .threeRight: "下一个应用"
-        case .fourLeft: "左侧桌面"
-        case .fourRight: "右侧桌面"
         }
     }
 
@@ -74,18 +61,6 @@ enum InputTrigger: String {
         case .spotlight: self = .search
         case .applicationSwitcher: self = .apps
         case .screenshot: self = .capture
-        default: return nil
-        }
-    }
-
-    init?(touch: SystemAction) {
-        switch touch {
-        case .missionControl: self = .threeUp
-        case .showDesktop: self = .threeDown
-        case .switchApplication(.left): self = .threeLeft
-        case .switchApplication(.right): self = .threeRight
-        case .switchDesktop(.left): self = .fourLeft
-        case .switchDesktop(.right): self = .fourRight
         default: return nil
         }
     }

@@ -48,6 +48,11 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         return false
     }
 
+    var displayUUID: String? {
+        guard case .active(let uuid) = state.runtime else { return nil }
+        return uuid
+    }
+
     var hasLoadedDriver: Bool { isActive || state.runtime == .hoverFilterActive }
     var isBusy: Bool { pendingRequest != nil }
     var needsUserApproval: Bool {
@@ -59,7 +64,8 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
 
     var actionTitle: String {
         guard hasLoadedDriver else { return "安装并启用" }
-        return embeddedExtensionURL == nil ? "在系统设置中停用" : "停用"
+        guard embeddedExtensionURL != nil else { return "在系统设置中停用" }
+        return state.runtime == .hoverFilterActive ? "更新驱动" : "停用"
     }
 
     var statusText: String {
@@ -73,7 +79,7 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         switch state.runtime {
         case .unavailable: return "不可用"
         case .inactive: return "未启用"
-        case .hoverFilterActive: return "兼容驱动运行中"
+        case .hoverFilterActive: return "原生触屏未运行"
         case .active: return "原生运行中"
         }
     }
@@ -97,7 +103,7 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         case .unavailable(let reason):
             return reason
         case .inactive:
-            return "由 macOS 直接处理触屏"
+            return "安装并启用驱动后可使用原生触屏"
         case .hoverFilterActive:
             return "更新驱动并重新连接后可启用原生触屏"
         case .active:
@@ -217,6 +223,10 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         if panelConnection != IO_OBJECT_NULL { IOServiceClose(panelConnection) }
         panelConnection = IO_OBJECT_NULL
         lastPanelRegions = nil
+    }
+
+    func performAction() {
+        setEnabled(!isActive && embeddedExtensionURL != nil)
     }
 
     func setEnabled(_ enabled: Bool) {

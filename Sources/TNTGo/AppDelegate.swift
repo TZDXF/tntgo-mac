@@ -87,7 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settings = NSMenuItem(title: "设置与权限…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
-        let touch = NSMenuItem(title: "启用触屏", action: #selector(toggleTouch), keyEquivalent: "")
+        let touch = NSMenuItem(title: "原生触屏驱动", action: #selector(toggleTouch), keyEquivalent: "")
         touch.target = self
         touch.tag = 10
         menu.addItem(touch)
@@ -136,10 +136,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         guard let menu else { return }
-        menu.item(withTag: 10)?.state = model.nativeTouchActive || model.touchEnabled ? .on : .off
+        menu.item(withTag: 10)?.state = model.nativeTouchActive ? .on : .off
+        menu.item(withTag: 10)?.isEnabled = model.nativeTouchCanRequest && !model.nativeTouchBusy
         menu.item(withTag: 11)?.state = model.trackpadEnabled ? .on : .off
         menu.item(withTag: 12)?.state = model.virtualTrackpadVisible ? .on : .off
         menu.item(withTag: 13)?.state = model.virtualKeyboardVisible ? .on : .off
+        menu.item(withTag: 12)?.isEnabled = model.touchPanelsAvailable
+        menu.item(withTag: 13)?.isEnabled = model.touchPanelsAvailable
     }
 
     private func updateStatusIcon() {
@@ -201,12 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleTouch() {
-        guard let model else { return }
-        if model.nativeTouchActive {
-            model.setNativeTouchEnabled(false)
-        } else {
-            model.touchEnabled.toggle()
-        }
+        model?.toggleNativeTouchDriver()
     }
 
     @objc private func toggleTrackpad() {

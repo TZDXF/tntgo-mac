@@ -94,12 +94,6 @@ final class AutoKeyboardCoordinator {
         NotificationCenter.default.removeObserver(self)
     }
 
-    func applyStoredSettings(touchEnabled: Bool) {
-        // The panels need the touchscreen to be usable at all.
-        guard touchEnabled, isEnabled else { return }
-        start()
-    }
-
     /// Called whenever the user toggles the keyboard by hand, so the auto logic
     /// stops fighting them.
     func noteManualKeyboardToggle(visible: Bool) {

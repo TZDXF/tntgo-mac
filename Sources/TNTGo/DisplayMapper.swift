@@ -1,25 +1,22 @@
 import AppKit
+import ColorSync
 import CoreGraphics
 import Foundation
 import TNTCore
 
 struct DisplayInfo: Hashable, Identifiable {
     let id: CGDirectDisplayID
-    let name: String
     let bounds: CGRect
     let pixelWidth: Int
     let pixelHeight: Int
     let rotation: Double
     let supportsMultiTouch: Bool
-
-    var description: String {
-        "\(name) · \(Int(bounds.width))×\(Int(bounds.height))"
-    }
+    let uuid: String?
 }
 
 final class DisplayMapper {
     private(set) var displays: [DisplayInfo] = []
-    var selectedDisplayID: CGDirectDisplayID = 0
+    var nativeDisplayUUID: String?
 
     func refresh() {
         var ids = [CGDirectDisplayID](repeating: 0, count: 32)
@@ -34,7 +31,6 @@ final class DisplayMapper {
             let screen = screens.first {
                 ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
             }
-            let fallback = id == CGMainDisplayID() ? "主显示器" : "显示器 \(id)"
             // CGDisplayPixelsWide/High follow the current HiDPI point mode
             // (TNT go can report 1080×720 here). The display mode's pixel size
             // remains the panel's native 2160×1440 and matches the digitizer.
@@ -47,19 +43,23 @@ final class DisplayMapper {
             }
             return DisplayInfo(
                 id: id,
-                name: screen?.localizedName ?? fallback,
                 bounds: CGDisplayBounds(id),
                 pixelWidth: mode?.pixelWidth ?? CGDisplayPixelsWide(id),
                 pixelHeight: mode?.pixelHeight ?? CGDisplayPixelsHigh(id),
                 rotation: CGDisplayRotation(id),
-                supportsMultiTouch: supportsMultiTouch
+                supportsMultiTouch: supportsMultiTouch,
+                uuid: CGDisplayCreateUUIDFromDisplayID(id).flatMap {
+                    CFUUIDCreateString(nil, $0.takeRetainedValue()) as String?
+                }
             )
         }
     }
 
     var targetDisplay: DisplayInfo? {
-        if selectedDisplayID != 0, let selected = displays.first(where: { $0.id == selectedDisplayID }) {
-            return selected
+        if let nativeDisplayUUID, let matched = displays.first(where: {
+            $0.uuid?.caseInsensitiveCompare(nativeDisplayUUID) == .orderedSame
+        }) {
+            return matched
         }
         if displays.count == 1 { return displays[0] }
         // Identify TNT go by its native panel size before considering the main

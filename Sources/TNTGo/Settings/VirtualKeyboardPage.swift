@@ -11,9 +11,10 @@ struct VirtualKeyboardPage: View {
             SettingsCard("虚拟键盘") {
                 SettingsRows.settingsToggle(
                     "显示虚拟键盘",
-                    detail: "iPhone 26 键布局（字母 / 123 / #+=），支持长按变体字符",
+                    detail: model.touchPanelsAvailable ? "iPhone 26 键布局（字母 / 123 / #+=），支持长按变体字符" : "需要已连接的原生触屏",
                     isOn: $model.virtualKeyboardVisible
                 )
+                .disabled(!model.touchPanelsAvailable)
                 Divider()
                 HStack(alignment: .center, spacing: 16) {
                     SettingsRows.settingsLabel("重置悬浮面板", detail: "恢复默认位置和大小")

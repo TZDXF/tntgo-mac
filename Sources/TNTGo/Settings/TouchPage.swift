@@ -1,5 +1,4 @@
 import SwiftUI
-import TNTCore
 
 struct TouchPage: View {
     @ObservedObject var model: AppModel
@@ -48,62 +47,17 @@ struct TouchPage: View {
                 }
             }
 
-            SettingsCard("兼容模式") {
-                SettingsRows.settingsToggle("启用触屏", isOn: $model.touchEnabled)
-                Divider()
+            SettingsCard("手写笔") {
                 SettingsRows.settingsToggle("启用手写笔", detail: "支持压感和倾角", isOn: $model.penEnabled)
-                Divider()
-                HStack(alignment: .center, spacing: 16) {
-                    SettingsRows.settingsLabel("目标显示器")
-                    Spacer(minLength: 16)
-                    Picker("目标显示器", selection: $model.selectedDisplayID) {
-                        Text("自动选择").tag(CGDirectDisplayID(0))
-                        ForEach(model.displays) { display in
-                            Text(display.description).tag(display.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 220, alignment: .trailing)
-                }
-                Divider()
-                HStack(alignment: .center, spacing: 16) {
-                    SettingsRows.settingsLabel("单指移动")
-                    Spacer(minLength: 16)
-                    Picker("单指移动", selection: $model.touchDragMode) {
-                        Text("智能识别拖拽或平移").tag(0)
-                        Text("始终平移页面").tag(1)
-                        Text("始终拖动物体").tag(2)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 220, alignment: .trailing)
-                }
-                Divider()
-                SettingsRows.settingsToggle("反转滚动方向", isOn: $model.touchReverseScroll)
             }
-            .disabled(model.nativeTouchActive)
 
             SettingsCard("触摸提示") {
                 SettingsRows.settingsToggle(
                     "显示触摸提示",
-                    detail: "触摸时在指尖位置显示圆点；兼容模式与原生直接触控都生效，适合演示与录屏",
+                    detail: "触摸时在指尖显示圆点",
                     isOn: $model.touchHintEnabled
                 )
             }
-
-            SettingsCard("触屏手势") {
-                SettingsRows.gestureRow("单指轻点", detail: "点击或选择", systemImage: "hand.tap")
-                Divider()
-                SettingsRows.gestureRow("长按", detail: "显示右键菜单", systemImage: "hand.point.up.left")
-                Divider()
-                SettingsRows.gestureRow("双指移动或捏合", detail: "滚动页面或缩放内容", systemImage: "arrow.up.left.and.arrow.down.right")
-                Divider()
-                ForEach([InputTrigger.threeUp, .threeDown, .threeLeft, .threeRight, .fourLeft, .fourRight], id: \.self) { trigger in
-                    InputBindingRow(model: model, trigger: trigger)
-                }
-            }
-            .disabled(model.nativeTouchActive)
         }
     }
 }

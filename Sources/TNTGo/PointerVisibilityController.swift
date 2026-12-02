@@ -12,7 +12,7 @@ final class PointerVisibilityController {
     private var touchActive = false
     private var pointerDeviceOverride = false
 
-    init(scope: String = "compatibility", enableBackgroundCursorChanges: Bool = false) {
+    init(scope: String = "pen", enableBackgroundCursorChanges: Bool = false) {
         self.scope = scope
         if enableBackgroundCursorChanges {
             WindowServerCursorBridge.enableBackgroundCursorChanges()
@@ -64,18 +64,6 @@ final class PointerVisibilityController {
             hideCount -= 1
         }
     }
-
-    /// Synthetic mouse clicks can make WindowServer show the cursor again even
-    /// after a touch hid it. Reassert without restoring or starting a new touch.
-    func reassertHiddenForTouch() {
-        guard hiddenForTouch, !pointerDeviceOverride else { return }
-        hideCursor()
-    }
-
-    /// Whether this controller is currently holding the cursor hidden. Read-only:
-    /// the counter must only be changed through the methods above, so a caller
-    /// (or a probe) can verify that some unrelated code path did not touch it.
-    var isHiddenForTouch: Bool { hiddenForTouch }
 
     private var hiddenForTouch: Bool { hideCount > 0 }
 

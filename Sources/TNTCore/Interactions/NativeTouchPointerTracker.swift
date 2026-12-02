@@ -1,5 +1,13 @@
 import Foundation
 
+/// Pointer events for system surfaces that need mouse input alongside native touch.
+public enum TouchAction: Equatable, Sendable {
+    case tap(InputPoint, clickCount: Int)
+    case directDragStarted(InputPoint)
+    case directDragChanged(InputPoint)
+    case directDragEnded(InputPoint)
+}
+
 /// Emits mouse actions for a single native contact where the caller supplies
 /// a compatibility route. The route is fixed at the start of the session.
 public struct NativeTouchPointerTracker<Target: Sendable>: Sendable {

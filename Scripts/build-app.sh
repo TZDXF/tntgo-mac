@@ -34,7 +34,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>NSBluetoothAlwaysUsageDescription</key><string>直接扫描并连接 Smartisan Pencil 蓝牙手写笔，读取电量、按键、压力与原始输入报告。</string>
     <key>NSBluetoothPeripheralUsageDescription</key><string>直接扫描并连接 Smartisan Pencil 蓝牙手写笔。</string>
     <key>NSInputMonitoringUsageDescription</key><string>读取并转发 TNT go 实体键盘与触控板报告，用于 Fn 快捷键和指针操作，不记录输入内容。</string>
-    <key>NSAccessibilityUsageDescription</key><string>将 TNT go 键盘、触屏和触控板输入转换为 Mac 的按键、指针、点击、滚动与手势事件。</string>
+    <key>NSAccessibilityUsageDescription</key><string>为 TNT go 键盘、触控板、浮动面板和手写笔发送 Mac 输入事件。</string>
     <key>NSCameraUsageDescription</key><string>仅在手动开启的音视频测试中预览 TNT go 摄像头，不保存或上传画面。</string>
     <key>NSMicrophoneUsageDescription</key><string>仅在手动开启的音频测试中检测 TNT go 麦克风电平。软件音量使用输出共享环，不读取麦克风。不保存或上传录音。</string>
     <key>NSAppleEventsUsageDescription</key><string>键盘 Fn 快捷键与三指轻扫手势需要通过 System Events 发送 Spotlight、截图、调度中心和切换桌面的系统快捷键。</string>
@@ -51,24 +51,20 @@ else
     SIGN_IDENTITY='-'
 fi
 
-if [[ "${TNTGO_NATIVE_TOUCH:-1}" == "1" ]]; then
-    # An automatically discovered local self-signed certificate is useful for
-    # preserving main-app TCC grants, but DriverKit developer mode expects the
-    # same Sign to Run Locally / ad-hoc form used by the validated Dext.
-    DEXT_SIGN_IDENTITY="-"
-    if [[ -n "${TNTGO_SIGN_IDENTITY:-}" ]]; then
-        DEXT_SIGN_IDENTITY="$SIGN_IDENTITY"
-    fi
-    TNTGO_LOCAL_DEXT=1 TNTGO_SIGN_IDENTITY="$DEXT_SIGN_IDENTITY" \
-        Experiments/DriverKitTouch/Scripts/build.sh "$CONFIGURATION"
-    DEXT_ID="dev.tntgo.mac.touchdriver"
-    DEXT_SOURCE="dist/DriverKitTouch/TNT Touch Validation.app/Contents/Library/SystemExtensions/$DEXT_ID.dext"
-    mkdir -p "$APP/Contents/Library/SystemExtensions"
-    ditto "$DEXT_SOURCE" "$APP/Contents/Library/SystemExtensions/$DEXT_ID.dext"
-    codesign --force --sign "$SIGN_IDENTITY" --identifier dev.tntgo.mac \
-        --entitlements Experiments/DriverKitTouch/Host/Host.entitlements "$APP"
-else
-    codesign --force --sign "$SIGN_IDENTITY" --identifier dev.tntgo.mac "$APP"
+# An automatically discovered local self-signed certificate is useful for
+# preserving main-app TCC grants, but DriverKit developer mode expects the
+# same Sign to Run Locally / ad-hoc form used by the validated Dext.
+DEXT_SIGN_IDENTITY="-"
+if [[ -n "${TNTGO_SIGN_IDENTITY:-}" ]]; then
+    DEXT_SIGN_IDENTITY="$SIGN_IDENTITY"
 fi
+TNTGO_LOCAL_DEXT=1 TNTGO_SIGN_IDENTITY="$DEXT_SIGN_IDENTITY" \
+    Experiments/DriverKitTouch/Scripts/build.sh "$CONFIGURATION"
+DEXT_ID="dev.tntgo.mac.touchdriver"
+DEXT_SOURCE="dist/DriverKitTouch/TNT Touch Validation.app/Contents/Library/SystemExtensions/$DEXT_ID.dext"
+mkdir -p "$APP/Contents/Library/SystemExtensions"
+ditto "$DEXT_SOURCE" "$APP/Contents/Library/SystemExtensions/$DEXT_ID.dext"
+codesign --force --sign "$SIGN_IDENTITY" --identifier dev.tntgo.mac \
+    --entitlements Experiments/DriverKitTouch/Host/Host.entitlements "$APP"
 codesign --verify --deep --strict "$APP"
 printf '\nBuilt: %s\n' "${PWD}/$APP"

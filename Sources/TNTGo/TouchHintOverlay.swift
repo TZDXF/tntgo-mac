@@ -4,11 +4,8 @@ import Foundation
 import TNTCore
 
 /// Translucent circles marking every finger position while a touch is down
-/// (the「触摸提示」setting). Purely visual: the windows ignore all mouse and
-/// touch events, so a hint never intercepts the contact it describes — both
-/// the compat pipeline's synthetic clicks and the native driver's direct
-/// touches land underneath. Panel contacts get no hints: the keyboard and the
-/// touch origin show their own contact feedback.
+/// (the「触摸提示」setting). The hint windows ignore mouse and touch events.
+/// The keyboard and touch origin display their own contact feedback.
 @MainActor
 final class TouchHintOverlay {
     /// One hint window per active contact, keyed by the digitizer contact id

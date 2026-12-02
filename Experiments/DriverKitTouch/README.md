@@ -1,7 +1,7 @@
 # TNT go DriverKit 原生触控实现与诊断
 
-这里保留独立验证 Host、驱动源码和诊断脚本。主 App 默认嵌入同一驱动实现原生触屏，
-可用 `TNTGO_NATIVE_TOUCH=0` 构建兼容版。HIDDriverKit 创建的触屏 Event Service
+这里保留独立验证 Host、驱动源码和诊断脚本。主 App 嵌入同一驱动。
+HIDDriverKit 创建的触屏 Event Service
 通过 `displayUUID` 与显示器关联，让 AppKit 收到真正的 `NSTouchType.direct`。
 
 ## 触控板报文转发通道
@@ -57,11 +57,8 @@ Dext 因此增加 `PrimaryUsagePage=1`、`PrimaryUsage=6` 的复合输入匹配�
 被过滤，键盘报告保持不变。主 App 继续从原始 HID 接口读取并转换这些报告，所以
 启用驱动后应保持主 App 运行，才能使用 TNT go 触控板和相对鼠标输入。
 
-两个接口均由本驱动接管。Dext 12 重新启用关联后，已在实机再次复现：鼠标移走后，
-`NSStatusItem` 的电池 Help Tag 仍停留在旧位置。`TNTGO_HOVER_FILTER_ONLY=1` 可构建
-不设置 `displayUUID` 的回退版本，从产物中同时删除 `displayUUID` 和 `DisplayIntegrated`；
-普通鼠标移动恢复为 `mouseMoved`，菜单栏 hover 与提示保留。此回退模式使用主 App 的
-兼容触屏，不提供原生直接触控。Dext 14 起默认构建恢复原生直接触控。
+Dext 12 重新启用显示器关联后，已在 macOS 27.2.1 实机再次复现菜单栏问题：
+鼠标移走后，`NSStatusItem` 的电池 Help Tag 仍停留在旧位置。
 
 可用以下命令确认两个接口均已由本驱动接管：
 

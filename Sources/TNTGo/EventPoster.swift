@@ -9,7 +9,6 @@ final class EventPoster {
     var virtualTrackpadSpeed = 1.0
     var scrollSpeed = 1.0
     var reverseScroll = false
-    var touchReverseScroll = false
     var tapToClick = true
     var gesturesEnabled = true
     /// Two-finger rotation, off until the pad geometry and the rotation field
@@ -218,22 +217,6 @@ final class EventPoster {
             postMouse(type: .leftMouseDragged, button: .left, at: point, owner: owner)
         case .directDragEnded(let point):
             postLeft(down: false, at: point, owner: owner)
-        case .rightClick(let point):
-            cancelMomentum()
-            postClick(right: true, at: point)
-        case .pan(let delta, let location, let phase):
-            handleScroll(
-                delta: delta,
-                phase: phase,
-                baseGain: 1.0,
-                reversed: touchReverseScroll,
-                location: location
-            )
-        case .magnify(let value, let phase, let location):
-            guard gesturesEnabled else { return }
-            postMagnify(value: value, phase: phase, location: location)
-        case .system(let action):
-            if gesturesEnabled, !performOverride(for: InputTrigger(touch: action)) { postSystemAction(action) }
         }
     }
 
@@ -452,13 +435,7 @@ final class EventPoster {
         }
     }
 
-    /// Ends everything the compat input pipeline still has in flight: a held left
-    /// or right button, momentum from a finished scroll/drag, and the scroll
-    /// accumulator. Deliberately **not** pointer visibility — see `releaseAll`.
-    ///
-    /// Used when a virtual panel takes over the touch stream: the panel is neither
-    /// the compat pipeline nor the native one, so it must not change the cursor
-    /// state either side owns.
+    /// Releases in-flight synthetic input when a floating panel takes over.
     func releaseInputs() {
         completePendingTouchClick()
         cancelDockReveal()
@@ -481,16 +458,9 @@ final class EventPoster {
         scrollSamples.removeAll()
     }
 
-    /// Full teardown for the compat pipeline: the in-flight inputs above plus
-    /// handing the cursor back to the system.
-    ///
-    /// The pointer restore belongs here and only here, because this controller is
-    /// the one that hid it (`scope = compatibility`). In native mode the cursor is
-    /// owned by `nativePointerVisibility`, so calling this there would show a
-    /// cursor the native pipeline deliberately keeps hidden.
     func releaseAll() {
         releaseInputs()
-        restorePointer()
+        pointerVisibility.restore()
         recoverStrandedDigitizerButtons()
     }
 
@@ -521,24 +491,6 @@ final class EventPoster {
             up.post(tap: .cghidEventTap)
         }
     }
-
-    /// Hands the cursor back to the system, undoing this pipeline's own hide.
-    /// Only the compat pipeline may call this: it is the controller that hid it.
-    func restorePointer() {
-        pointerVisibility.restore()
-    }
-
-    /// Whether this (compat) pipeline is currently hiding the cursor. Exposed so a
-    /// probe can assert that a panel contact leaves the state untouched.
-    var isHidingPointer: Bool { pointerVisibility.isHiddenForTouch }
-
-    /// Whether the compat pipeline still has a button or drag in flight. Exposed so
-    /// a probe can assert that `releaseInputs()` really ends it.
-    var hasPendingInputs: Bool { leftButtonOwner != nil || rightButtonDown || mouseButtons != 0 }
-
-    /// Sub-pixel scroll carry-over left by the last scroll gesture, exposed for the
-    /// same reason: `releaseInputs()` has to zero it.
-    var pendingScrollResidual: InputPoint { scrollResidual }
 
     private func prepareForPointerInput() {
         completePendingTouchClick()

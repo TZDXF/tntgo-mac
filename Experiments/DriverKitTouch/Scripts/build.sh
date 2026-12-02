@@ -57,12 +57,6 @@ COMMON_FLAGS=(
     -I"$DERIVED"
     "-DTNTGO_DISPLAY_UUID=\"$DISPLAY_UUID\""
 )
-# Native direct touch is the normal driver mode. The filter-only build remains
-# available as a compatibility fallback for the macOS Help Tag retention issue.
-HOVER_FILTER_ONLY="${TNTGO_HOVER_FILTER_ONLY:-0}"
-if [[ "$HOVER_FILTER_ONLY" == "1" ]]; then
-    COMMON_FLAGS+=(-DTNTGO_HOVER_FILTER_ONLY=1)
-fi
 if [[ "$CONFIGURATION" == "release" ]]; then
     COMMON_FLAGS+=(-O2)
 else
@@ -81,15 +75,6 @@ fi
     -o "$DEXT/$DEXT_ID"
 
 sed "s/__DISPLAY_UUID__/$DISPLAY_UUID/g" "$ROOT/Driver/Info.plist" > "$DEXT/Info.plist"
-if [[ "$HOVER_FILTER_ONLY" == "1" ]]; then
-    # A matching property is copied to the event service by Apple's superclass
-    # before Start_Impl runs. Removing only the SetProperties call is therefore
-    # insufficient: the generated personality must not contain displayUUID.
-    plutil -remove \
-        'IOKitPersonalities.TNT go 31CE:5101 Touch Screen.displayUUID' "$DEXT/Info.plist"
-    plutil -remove \
-        'IOKitPersonalities.TNT go 31CE:5101 Touch Screen.DisplayIntegrated' "$DEXT/Info.plist"
-fi
 cp "$ROOT/Host/Info.plist" "$APP/Contents/Info.plist"
 plutil -lint "$DEXT/Info.plist" "$APP/Contents/Info.plist"
 
@@ -123,9 +108,5 @@ codesign --verify --strict "$DEXT"
 codesign --verify --strict "$APP"
 
 printf '\nBuilt: %s\n' "$APP"
-if [[ "$HOVER_FILTER_ONLY" == "1" ]]; then
-    printf 'Dext mode: hover-safe input filter (no displayUUID)\n'
-else
-    printf 'Dext mode: native direct touch\ndisplayUUID: %s\n' "$DISPLAY_UUID"
-fi
+printf 'displayUUID: %s\n' "$DISPLAY_UUID"
 printf 'Embedded extension: %s\n' "$DEXT"

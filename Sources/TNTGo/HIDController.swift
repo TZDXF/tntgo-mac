@@ -19,9 +19,6 @@ final class HIDController {
         let capacity: Int
         var isOpen = false
         var isKeyboardExclusive = false
-        var isTouchScreenExclusive = false
-        var hasCompletedInitialOpen = false
-        var deferredTouchScreenSeize: DispatchWorkItem?
 
         init(device: IOHIDDevice, kind: InterfaceKind) {
             self.device = device
@@ -51,18 +48,6 @@ final class HIDController {
             reconfigureKeyboardCapture()
         }
     }
-
-    /// Floating panels must stop the WindowServer from receiving the same HID
-    /// contacts. Dropping events in `AppModel` is not sufficient: a nonexclusive
-    /// IOHIDDevice still delivers them to macOS's own digitizer pipeline.
-    var touchScreenExclusive = false {
-        didSet {
-            guard touchScreenExclusive != oldValue else { return }
-            reconfigureTouchScreenCapture()
-        }
-    }
-
-    private static let initialTouchScreenSeizeDelay: TimeInterval = 3
 
     private var manager: IOHIDManager?
     private var peers: [ObjectIdentifier: Peer] = [:]
@@ -164,29 +149,14 @@ final class HIDController {
     private func open(_ peer: Peer) {
         guard !peer.isOpen else { return }
         peer.isKeyboardExclusive = false
-        peer.isTouchScreenExclusive = false
-        // At login the auto keyboard may already be visible when the USB touch
-        // interface appears. Seizing it immediately prevents the native Dext
-        // (and even Apple's fallback event driver) from opening the interface.
-        // Open the first touch client nonexclusively so DriverKit can match;
-        // AppModel's refresh observes native mode before this delay expires and
-        // cancels the seize. Compat-only setups still seize after the delay.
-        let deferTouchScreenSeize = peer.kind == .touchScreen
-            && touchScreenExclusive && !peer.hasCompletedInitialOpen
         var status = kIOReturnError
         var seizeStatus = kIOReturnSuccess
         if peer.kind == .touchpad && keyboardEventPostingGranted {
             status = IOHIDDeviceOpen(peer.device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
             seizeStatus = status
             peer.isKeyboardExclusive = status == kIOReturnSuccess
-        } else if peer.kind == .touchScreen && touchScreenExclusive && !deferTouchScreenSeize {
-            status = IOHIDDeviceOpen(peer.device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
-            seizeStatus = status
-            peer.isTouchScreenExclusive = status == kIOReturnSuccess
         }
-        // Seizing is optional for the keyboard. For a visible floating panel,
-        // the nonexclusive fallback keeps the panel usable but macOS may still
-        // deliver direct touches underneath it; surface that degraded state.
+        // The touch digitizer stays shared with DriverKit and WindowServer.
         if status != kIOReturnSuccess {
             status = IOHIDDeviceOpen(peer.device, IOOptionBits(kIOHIDOptionsTypeNone))
         }
@@ -206,20 +176,7 @@ final class HIDController {
                 os_log("TNT go keyboard capture unavailable: 0x%x; using non-exclusive shortcut fallback", code)
             }
         }
-        if peer.kind == .touchScreen && touchScreenExclusive {
-            if deferTouchScreenSeize {
-                os_log("TNT go deferring initial touchscreen exclusive capture for native driver matching")
-            } else if peer.isTouchScreenExclusive {
-                os_log("TNT go touchscreen exclusive capture enabled for virtual panels")
-            } else {
-                let code = UInt32(bitPattern: seizeStatus)
-                os_log("TNT go touchscreen capture unavailable: 0x%x; virtual panels may pass through", code)
-                onError("无法独占触屏接口（0x\(String(code, radix: 16))），虚拟面板可能出现触控穿透。请检查输入监控权限后重试。")
-            }
-        }
-
         peer.isOpen = true
-        peer.hasCompletedInitialOpen = true
         let context = Unmanaged.passUnretained(peer).toOpaque()
         IOHIDDeviceRegisterInputReportCallback(peer.device, peer.buffer, peer.capacity, { context, result, _, _, reportID, report, length in
             guard let context, result == kIOReturnSuccess else { return }
@@ -231,31 +188,10 @@ final class HIDController {
             owner.onReport(peer.kind, reportID, UnsafePointer(report), length)
         }, context)
         IOHIDDeviceScheduleWithRunLoop(peer.device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue as CFString)
-        if deferTouchScreenSeize { scheduleInitialTouchScreenSeize(peer) }
         onChange()
     }
 
-    private func scheduleInitialTouchScreenSeize(_ peer: Peer) {
-        peer.deferredTouchScreenSeize?.cancel()
-        let key = ObjectIdentifier(peer)
-        let work = DispatchWorkItem { [weak self, weak peer] in
-            guard let self, let peer, self.peers[key] === peer else { return }
-            peer.deferredTouchScreenSeize = nil
-            guard peer.isOpen, self.touchScreenExclusive, !peer.isTouchScreenExclusive else { return }
-            self.close(peer)
-            self.open(peer)
-            self.onChange()
-        }
-        peer.deferredTouchScreenSeize = work
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + Self.initialTouchScreenSeizeDelay,
-            execute: work
-        )
-    }
-
     private func close(_ peer: Peer) {
-        peer.deferredTouchScreenSeize?.cancel()
-        peer.deferredTouchScreenSeize = nil
         guard peer.isOpen else { return }
         let hadKeyboard = peer.kind == .touchpad
         IOHIDDeviceRegisterInputReportCallback(peer.device, peer.buffer, peer.capacity, nil, nil)
@@ -263,7 +199,6 @@ final class HIDController {
         IOHIDDeviceClose(peer.device, IOOptionBits(kIOHIDOptionsTypeNone))
         peer.isOpen = false
         peer.isKeyboardExclusive = false
-        peer.isTouchScreenExclusive = false
         if hadKeyboard { onKeyboardReset() }
     }
 
@@ -275,14 +210,6 @@ final class HIDController {
         for peer in peers.values where peer.kind == .touchpad {
             let shouldCapture = keyboardEventPostingGranted
             guard peer.isOpen, peer.isKeyboardExclusive != shouldCapture else { continue }
-            close(peer)
-            open(peer)
-        }
-        onChange()
-    }
-
-    private func reconfigureTouchScreenCapture() {
-        for peer in peers.values where peer.kind == .touchScreen {
             close(peer)
             open(peer)
         }

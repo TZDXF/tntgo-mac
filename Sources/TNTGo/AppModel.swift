@@ -37,25 +37,6 @@ final class AppModel: ObservableObject {
     let penStatus = PenStatusModel()
     let trackpadContactPreview = TrackpadContactPreviewModel()
 
-    @Published var touchEnabled: Bool {
-        didSet {
-            defaults.set(touchEnabled, forKey: "touchEnabled")
-            // The panels are touch-driven, so the auto-show logic is inert
-            // without the touchscreen.
-            autoKeyboard.isEnabled = autoKeyboardEnabled && touchEnabled
-            if !touchEnabled, virtualKeyboardVisible {
-                autoKeyboard.noteManualKeyboardToggle(visible: false)
-            }
-            if !touchEnabled {
-                // Floating panels are driven by the touchscreen, so they are
-                // useless while touch processing is off; hide them instead of
-                // leaving an inert panel on screen.
-                virtualTrackpadVisible = false
-                virtualKeyboardVisible = false
-                resetTouch()
-            }
-        }
-    }
     @Published var penEnabled: Bool {
         didSet {
             defaults.set(penEnabled, forKey: "penEnabled")
@@ -213,29 +194,7 @@ final class AppModel: ObservableObject {
             poster.reverseScroll = reverseScroll
         }
     }
-    @Published var touchReverseScroll: Bool {
-        didSet {
-            defaults.set(touchReverseScroll, forKey: "touchReverseScroll")
-            poster.touchReverseScroll = touchReverseScroll
-        }
-    }
-    @Published var selectedDisplayID: CGDirectDisplayID {
-        didSet {
-            defaults.set(selectedDisplayID, forKey: "selectedDisplayID")
-            mapper.selectedDisplayID = selectedDisplayID
-            resetTouch()
-            virtual.clampToVisibleBounds()
-        }
-    }
-    @Published var touchDragMode: Int {
-        didSet {
-            defaults.set(touchDragMode, forKey: "touchDragMode")
-            resetTouch()
-        }
-    }
-
-    /// 触摸时在指尖位置显示圆点提示。兼容模式与原生直接触控都生效；悬浮
-    /// 面板触控自带反馈，不显示。默认关闭。
+    /// 触摸时在指尖显示圆点。悬浮面板使用自己的触控反馈。
     @Published var touchHintEnabled: Bool {
         didSet {
             defaults.set(touchHintEnabled, forKey: "touchHintEnabled")
@@ -245,17 +204,15 @@ final class AppModel: ObservableObject {
 
     @Published var virtualTrackpadVisible: Bool {
         didSet {
-            guard virtualTrackpadVisible != oldValue else { return }
+            guard touchPanelsAvailable, virtualTrackpadVisible != oldValue else { return }
             virtual.setTrackpadVisible(virtualTrackpadVisible)
-            updateTouchScreenCapture()
             resetTouch()
         }
     }
     @Published var virtualKeyboardVisible: Bool {
         didSet {
-            guard virtualKeyboardVisible != oldValue else { return }
+            guard touchPanelsAvailable, virtualKeyboardVisible != oldValue else { return }
             virtual.setKeyboardVisible(virtualKeyboardVisible)
-            updateTouchScreenCapture()
             resetTouch()
             if !isApplyingAutoKeyboard {
                 autoKeyboard.noteManualKeyboardToggle(visible: virtualKeyboardVisible)
@@ -270,7 +227,7 @@ final class AppModel: ObservableObject {
     @Published var autoKeyboardEnabled: Bool {
         didSet {
             defaults.set(autoKeyboardEnabled, forKey: "autoKeyboardEnabled")
-            autoKeyboard.isEnabled = autoKeyboardEnabled && touchEnabled
+            autoKeyboard.isEnabled = autoKeyboardEnabled && touchPanelsAvailable
             if !autoKeyboardEnabled { autoKeyboardStatus = nil }
         }
     }
@@ -301,7 +258,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var externalKeyboards: [KeyboardDeviceInfo] = []
 
     @Published private(set) var touchConnected = false
-    @Published private(set) var touchActive = false
     @Published private(set) var trackpadConnected = false
     @Published private(set) var trackpadActive = false
     @Published private var trackpadDebugMode = TrackpadDebugMode.off
@@ -310,12 +266,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var keyboardShortcutsExclusive = false
     @Published private(set) var inputMonitoringGranted = false
     @Published private(set) var eventPostingGranted = false
-    @Published private(set) var displays: [DisplayInfo] = []
     @Published private(set) var loginItemEnabled = false
     @Published private(set) var batteryStatus: BatteryStatus?
     @Published private(set) var batteryConnected = false
     @Published private(set) var nativeTouchState = NativeTouchDriverManager.State()
     @Published private(set) var nativeTouchActive = false
+    @Published private(set) var touchPanelsAvailable = false
     @Published var lastError: String?
 
     private let defaults = UserDefaults.standard
@@ -330,7 +286,6 @@ final class AppModel: ObservableObject {
     private lazy var pointerActivityMonitor = PointerActivityMonitor(buttonLatch: pointerButtonLatch)
     private lazy var hoverRepair = PointerHoverRepair(buttonLatch: pointerButtonLatch)
     private let mapper = DisplayMapper()
-    private let touchClassifier = TouchInteractionClassifier()
     private let touchHint = TouchHintOverlay()
     private let virtual = VirtualInputController()
     private let autoKeyboard = AutoKeyboardCoordinator()
@@ -339,7 +294,6 @@ final class AppModel: ObservableObject {
     private var isApplyingAutoKeyboard = false
     private var autoKeyboardHideSuppression = false
     private var autoKeyboardIgnoredExternalKeyboardIdentifiers: Set<String> = []
-    private var touchEngine = TouchGestureEngine()
     private var nativeEdgeGesture = NativeTouchEdgeGestureTracker()
     private enum NativeTouchTarget: Sendable {
         case bottomEdge
@@ -361,15 +315,9 @@ final class AppModel: ObservableObject {
     /// 路径过滤掉并转发到共享环，本 App 通过它的用户客户端取回后走原有管线。
     private let padChannel = NativePadReportChannel()
     private var keyboardTranslator = TNTGoKeyboardTranslator()
-    private var touchDragDecision: Bool?
-    private var touchOffset = InputPoint.zero
-    private var touchInProgress = false
     /// Whether the last native touchscreen report still had a finger down.
     /// Used to avoid clearing digitizer buttons during a live direct-touch drag.
     private var nativeTouchContactActive = false
-    /// Remember the pointer owner for the whole contact, even if a panel hides
-    /// before release. Compat touches beside a panel stay hidden after release.
-    private var touchUsesNativePointerVisibility = false
     /// Tracks panel ownership and contacts waiting for their final lift.
     private var touchRouting = TouchRouting.State.idle
     private var penInProgress = false
@@ -401,6 +349,7 @@ final class AppModel: ObservableObject {
 
     var nativeTouchStatusText: String { nativeDriver.statusText }
     var nativeTouchDetailText: String { nativeDriver.detailText }
+    var touchActive: Bool { nativeTouchActive }
     var nativeTouchBusy: Bool { nativeDriver.isBusy }
     var nativeTouchNeedsApproval: Bool { nativeDriver.needsUserApproval }
     var nativeTouchCanRequest: Bool { nativeDriver.canManageDriver }
@@ -439,7 +388,6 @@ final class AppModel: ObservableObject {
         } else {
             autoKeyboardIgnoredExternalKeyboardIdentifiers = storedIgnoredKeyboardIdentifiers
         }
-        touchEnabled = defaults.object(forKey: "touchEnabled") as? Bool ?? true
         penEnabled = defaults.object(forKey: "penEnabled") as? Bool ?? true
         pencilBarrelClickAction = Self.pencilAction(forKey: "pencilBarrelClickAction", defaults: defaults)
         pencilBarrelDoubleClickAction = Self.pencilAction(forKey: "pencilBarrelDoubleClickAction", defaults: defaults)
@@ -469,23 +417,15 @@ final class AppModel: ObservableObject {
         virtualTrackpadSpeed = defaults.object(forKey: "virtualTrackpadSpeed") as? Double ?? 1.0
         scrollSpeed = defaults.object(forKey: "scrollSpeed") as? Double ?? 1.0
         reverseScroll = defaults.bool(forKey: "reverseScroll")
-        touchReverseScroll = defaults.bool(forKey: "touchReverseScroll")
-        selectedDisplayID = CGDirectDisplayID(defaults.integer(forKey: "selectedDisplayID"))
-        touchDragMode = defaults.integer(forKey: "touchDragMode")
         touchHintEnabled = defaults.object(forKey: "touchHintEnabled") as? Bool ?? false
-        // The panels are driven by the touchscreen only, so they stay hidden
-        // while touch processing is disabled.
-        let touchOn = defaults.object(forKey: "touchEnabled") as? Bool ?? true
-        virtualTrackpadVisible = touchOn && defaults.bool(forKey: "virtualTrackpadVisible")
-        virtualKeyboardVisible = touchOn && defaults.bool(forKey: "virtualKeyboardVisible")
+        virtualTrackpadVisible = defaults.bool(forKey: "virtualTrackpadVisible")
+        virtualKeyboardVisible = defaults.bool(forKey: "virtualKeyboardVisible")
         loginItemEnabled = SMAppService.mainApp.status == .enabled
 
-        mapper.selectedDisplayID = selectedDisplayID
         poster.pointerSpeed = pointerSpeed
         poster.virtualTrackpadSpeed = virtualTrackpadSpeed
         poster.scrollSpeed = scrollSpeed
         poster.reverseScroll = reverseScroll
-        poster.touchReverseScroll = touchReverseScroll
         poster.tapToClick = tapToClick
         poster.gesturesEnabled = gesturesEnabled
         applyTwoFingerOptions()
@@ -493,10 +433,6 @@ final class AppModel: ObservableObject {
         poster.keyboardDictationHoldToTalk = keyboardDictationHoldToTalk
         poster.inputBindings = inputBindings
         poster.screenshotMode = screenshotMode
-        hid.touchScreenExclusive = TouchRouting.shouldSeizeTouchScreen(
-            virtualPanelVisible: virtualTrackpadVisible || virtualKeyboardVisible,
-            nativeTouchActive: nativeTouchActive
-        )
         poster.displayBounds = { [weak self] in self?.mapper.unitedBounds ?? .null }
         virtual.onPointerAction = { [weak self] action in
             self?.poster.postVirtualPointer(action)
@@ -512,7 +448,7 @@ final class AppModel: ObservableObject {
         }
 
         autoKeyboard.onShow = { [weak self] frame in
-            guard let self else { return }
+            guard let self, self.touchPanelsAvailable else { return }
             // Only a frame that actually moved the panel may drop the user's
             // in-flight touch. Without this guard every 0.5 s probe on a field
             // with no AX frame released a drag mid-gesture.
@@ -524,7 +460,7 @@ final class AppModel: ObservableObject {
             if moved { self.resetTouch() }
         }
         autoKeyboard.onHide = { [weak self] in
-            guard let self, self.virtualKeyboardVisible else { return }
+            guard let self, self.touchPanelsAvailable, self.virtualKeyboardVisible else { return }
             self.isApplyingAutoKeyboard = true
             self.virtualKeyboardVisible = false
             self.isApplyingAutoKeyboard = false
@@ -557,7 +493,6 @@ final class AppModel: ObservableObject {
             guard panel == .keyboard else { return }
             self?.autoKeyboard.noteUserMovedKeyboard()
         }
-        autoKeyboard.isEnabled = autoKeyboardEnabled
         autoKeyboard.hidesOnFocusLoss = autoKeyboardHideOnFocusLoss
         autoKeyboard.ignoresExternalKeyboards = autoKeyboardIgnoresExternalKeyboards
         autoKeyboard.ignoredExternalKeyboardIdentifiers = autoKeyboardIgnoredExternalKeyboardIdentifiers
@@ -594,15 +529,15 @@ final class AppModel: ObservableObject {
         }
         padChannel.start()
         nativeTouchState = nativeDriver.state
+        mapper.nativeDisplayUUID = nativeDriver.displayUUID
         nativeTouchActive = nativeDriver.isActive
-        updateTouchScreenCapture()
         nativeDriver.onChange = { [weak self] state in
             guard let self else { return }
             let runtimeChanged = self.nativeTouchState.runtime != state.runtime
             self.nativeTouchState = state
             guard runtimeChanged else { return }
+            self.mapper.nativeDisplayUUID = self.nativeDriver.displayUUID
             self.nativeTouchActive = self.nativeDriver.isActive
-            self.updateTouchScreenCapture()
             self.resetTouch()
             self.refreshDeviceState()
             self.updateHoverRepair()
@@ -625,8 +560,6 @@ final class AppModel: ObservableObject {
         pointerActivityMonitor.start()
         updateHoverRepair()
         battery.start()
-        if touchEnabled { virtual.restoreVisibility() }
-        autoKeyboard.applyStoredSettings(touchEnabled: touchEnabled)
         if PencilBluetoothModel.hasRememberedPeripheral { pencil.start() }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
@@ -661,7 +594,6 @@ final class AppModel: ObservableObject {
         // Only publish what actually changed: the 2 s poll runs even when the
         // machine is idle, and unconditional writes to @Published properties
         // re-render the settings window on every tick.
-        if displays != mapper.displays { displays = mapper.displays }
         let wasEventPostingGranted = eventPostingGranted
         let nextInputMonitoring = permissions.inputMonitoringGranted
         let nextEventPosting = permissions.eventPostingGranted
@@ -811,7 +743,7 @@ final class AppModel: ObservableObject {
     }
 
     func toggleNativeTouchDriver() {
-        setNativeTouchEnabled(!nativeDriver.hasLoadedDriver)
+        nativeDriver.performAction()
     }
 
     func setNativeTouchEnabled(_ enabled: Bool) {
@@ -819,13 +751,11 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshDeviceState() {
-        let wasTouchActive = touchActive
         let wasTrackpadConnected = trackpadConnected
         let wasTrackpadActive = trackpadActive
         let hadTouchScreenReports = touchScreenReportsActive
         touchScreenReportsActive = hid.isActive(.touchScreen)
         let nextTouchConnected = nativeTouchActive || hid.isConnected(.touchScreen)
-        let nextTouchActive = nativeTouchActive || touchScreenReportsActive
         let nextTrackpadConnected = hid.isConnected(.touchpad)
         let nextTrackpadActive = hid.isActive(.touchpad)
         let nextKeyboardExclusive = hid.keyboardShortcutsActive
@@ -834,12 +764,11 @@ final class AppModel: ObservableObject {
         // Value changes only: this runs on the 2 s poll and each untouched
         // @Published write would invalidate the whole window.
         if nextTouchConnected != touchConnected { touchConnected = nextTouchConnected }
-        if nextTouchActive != touchActive { touchActive = nextTouchActive }
         if nextTrackpadConnected != trackpadConnected { trackpadConnected = nextTrackpadConnected }
         if nextTrackpadActive != trackpadActive { trackpadActive = nextTrackpadActive }
         if nextKeyboardExclusive != keyboardShortcutsExclusive { keyboardShortcutsExclusive = nextKeyboardExclusive }
         if nextKeyboardActive != keyboardShortcutsActive { keyboardShortcutsActive = nextKeyboardActive }
-        if (wasTouchActive && !touchActive) || (hadTouchScreenReports && !touchScreenReportsActive) {
+        if hadTouchScreenReports && !touchScreenReportsActive {
             resetTouch()
         }
         if wasTrackpadActive && !trackpadActive {
@@ -849,7 +778,18 @@ final class AppModel: ObservableObject {
             waitingForRelativeMouseRelease = false
             trackpadContactPreview.reset()
         }
-        if touchActive && trackpadActive { lastError = nil }
+        if touchScreenReportsActive && trackpadActive { lastError = nil }
+        let panelsAvailable = nativeTouchActive && touchScreenReportsActive
+        if panelsAvailable != touchPanelsAvailable {
+            touchPanelsAvailable = panelsAvailable
+            if panelsAvailable {
+                virtual.restoreVisibility()
+            } else {
+                virtual.hideAll()
+                autoKeyboardStatus = nil
+            }
+            autoKeyboard.isEnabled = autoKeyboardEnabled && panelsAvailable
+        }
         updateNativePanelRouting()
         updateHoverRepair()
     }
@@ -867,17 +807,11 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// The hint marks the physical finger, so it tracks the raw mapped points —
-    /// not the touch-resolution offset the compat pipeline adds to land clicks
-    /// exactly on target. Only the two direct-touch pipelines show it: panel
-    /// contacts have their own feedback, and a suppressed touch drives nothing,
-    /// so any other decision hides the hint instead of stranding it on screen.
     private func updateTouchHint(decision: TouchRouting.Decision, contacts: [TouchRouting.Contact]) {
         guard touchHintEnabled else { return }
-        switch decision {
-        case .native, .pipeline:
+        if decision == .native {
             touchHint.update(contacts: contacts.map { (id: $0.id, point: $0.point.cgPoint) })
-        case .ignored, .panelBegin, .panelContinue, .panelRelease, .panelDrain, .suppressed, .suppressedRelease:
+        } else {
             touchHint.hideAll()
         }
     }
@@ -885,34 +819,22 @@ final class AppModel: ObservableObject {
     private func resetTouch() {
         let panelOwnsContacts = touchRouting.owner.id != nil || touchRouting.panelAwaitingRelease
         if let id = touchRouting.owner.id { virtual.endTouch(id: id) }
-        touchRouting = TouchRouting.State(panelAwaitingRelease: panelOwnsContacts && hid.isActive(.touchScreen))
+        let hasNativeReports = nativeTouchActive && hid.isActive(.touchScreen)
+        touchRouting = TouchRouting.State(panelAwaitingRelease: panelOwnsContacts && hasNativeReports)
         nativePointerVisibility.restore()
         nativeEdgeGesture.reset()
         nativeTouchPointer.reset()
         nativeDockRevealTouchActive = false
         nativeDockRevealAwaitingNextTouch = false
-        if !hid.isActive(.touchScreen) { nativeTouchContactActive = false }
-        touchEngine.reset()
-        touchDragDecision = nil
-        touchOffset = .zero
-        touchInProgress = false
-        touchUsesNativePointerVisibility = false
+        if !hasNativeReports { nativeTouchContactActive = false }
         penInProgress = false
         penStatus.reset()
         touchHint.hideAll()
         poster.releaseAll()
     }
 
-    private func updateTouchScreenCapture() {
-        hid.touchScreenExclusive = TouchRouting.shouldSeizeTouchScreen(
-            virtualPanelVisible: virtualTrackpadVisible || virtualKeyboardVisible,
-            nativeTouchActive: nativeTouchActive
-        )
-        updateNativePanelRouting()
-    }
-
     private func updateNativePanelRouting() {
-        guard nativeTouchActive, touchEnabled, eventPostingGranted, hid.isActive(.touchScreen) else {
+        guard touchPanelsAvailable, eventPostingGranted else {
             nativeDriver.closePanelRouting()
             return
         }
@@ -1007,15 +929,6 @@ final class AppModel: ObservableObject {
             }
             return
         }
-        if touchInProgress {
-            // Do not let the old touch session emit a delayed tap or drag-ended
-            // event at its stale absolute coordinates after the mouse takes over.
-            touchRouting.suppressedUntilRelease = true
-            touchEngine.reset()
-            touchDragDecision = nil
-            touchOffset = .zero
-            touchInProgress = false
-        }
         if penInProgress {
             penInProgress = false
             penStatus.endContact()
@@ -1074,10 +987,10 @@ final class AppModel: ObservableObject {
             }
             switch kind {
             case .touchScreen:
-                guard let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
+                guard nativeTouchActive, let touch = TouchScreenReport(bytes: base, count: buffer.count) else { return }
                 let activeContacts = touch.contacts.filter(\.isActive)
                 let hasActiveContacts = !activeContacts.isEmpty
-                let nativeTouchInProgress = nativeTouchActive && nativeTouchContactActive
+                let nativeTouchInProgress = nativeTouchContactActive
                 nativeTouchContactActive = hasActiveContacts
                 if hasActiveContacts, nativeDockRevealAwaitingNextTouch {
                     poster.cancelDockReveal()
@@ -1087,21 +1000,6 @@ final class AppModel: ObservableObject {
                     nativeDockRevealTouchActive = false
                     nativeDockRevealAwaitingNextTouch = true
                 }
-                // Routing is decided from pure logic in `TNTCore.TouchRouting`: the
-                // panel hit test, the native driver branch and the compat
-                // suppression flag all compete for this report, and the order
-                // between them is the thing that matters. Two rules come out of
-                // it that a reader would not guess from the code below:
-                //
-                // 1. A contact that lands on a visible panel owns the whole
-                //    stream, and the owning frame must run **no** native side
-                //    effect at all. The auto-shown keyboard's bottom row sits in
-                //    the Dock reveal band on the device's own 1080×720 screen,
-                //    so feeding that contact to the native edge tracker drags the
-                //    Dock out instead of moving the panel.
-                // 2. `touchEnabled` is checked before the native branch: turning
-                //    the touchscreen feature off must silence revealDock even
-                //    while a native driver is still active.
                 let rawContacts = activeContacts.compactMap { contact -> TouchRouting.Contact? in
                     guard let point = mapper.point(for: contact) else { return nil }
                     return TouchRouting.Contact(id: contact.id, point: point)
@@ -1109,17 +1007,13 @@ final class AppModel: ObservableObject {
                 let routed = TouchRouting.decide(
                     contacts: rawContacts,
                     panels: virtual.panelFrames,
-                    touchEnabled: touchEnabled,
-                    nativeTouchActive: nativeTouchActive,
-                    pipelineInProgress: touchInProgress || nativeTouchInProgress,
+                    nativeTouchInProgress: nativeTouchInProgress,
                     state: touchRouting
                 )
                 touchRouting = routed.state
                 updateTouchHint(decision: routed.decision, contacts: rawContacts)
 
                 switch routed.decision {
-                case .ignored:
-                    return
                 case .native:
                     let samples = zip(activeContacts, rawContacts).map { contact, mapped in
                         NativeTouchPointerTracker<NativeTouchTarget>.Sample(contact: contact, point: mapped.point)
@@ -1171,20 +1065,13 @@ final class AppModel: ObservableObject {
                     virtual.continueTouch(id: id, at: contact.point)
                     return
                 case .panelBegin(let id, let panel):
-                    if nativeTouchActive {
-                        nativeTouchPointer.reset()
-                        nativeEdgeGesture.reset()
-                    }
+                    nativeTouchPointer.reset()
+                    nativeEdgeGesture.reset()
                     poster.releaseInputs()
                     if panel == .trackpad {
                         nativePointerVisibility.touchEnded()
                         poster.touchEnded()
                     }
-                    touchEngine.reset()
-                    touchDragDecision = nil
-                    touchOffset = .zero
-                    touchInProgress = false
-                    touchUsesNativePointerVisibility = false
                     virtual.beginTouch(id: id, panel: panel, at: rawContacts.first(where: { $0.id == id })?.point ?? .zero)
                     if panel == .trackpad, rawContacts.count > 1 { virtual.secondaryTouch() }
                     return
@@ -1193,69 +1080,6 @@ final class AppModel: ObservableObject {
                     return
                 case .panelDrain:
                     return
-                case .suppressed:
-                    return
-                case .suppressedRelease:
-                    if touchUsesNativePointerVisibility || nativeTouchActive || !virtual.panelFrames.isEmpty {
-                        nativePointerVisibility.touchEnded(restorePointer: false)
-                    } else {
-                        poster.touchEnded()
-                    }
-                    touchUsesNativePointerVisibility = false
-                    return
-                case .pipeline:
-                    break
-                }
-
-                let keepTouchPointerHidden = touchUsesNativePointerVisibility || (!nativeTouchActive && !virtual.panelFrames.isEmpty)
-                if rawContacts.isEmpty {
-                    // A visible floating panel makes every outside contact a
-                    // direct touch in both native and compat display modes.
-                    // Keep its pointer hidden after release; only a real
-                    // pointer device should make the cursor visible again.
-                    if touchUsesNativePointerVisibility {
-                        nativePointerVisibility.touchEnded(restorePointer: false)
-                    } else {
-                        // Ordinary compat touch retains its existing behavior.
-                        poster.touchEnded()
-                    }
-                    touchUsesNativePointerVisibility = false
-                    touchDragDecision = nil
-                    touchOffset = .zero
-                    touchInProgress = false
-                } else {
-                    if !touchInProgress {
-                        touchUsesNativePointerVisibility = !nativeTouchActive && !virtual.panelFrames.isEmpty
-                    }
-                    if touchUsesNativePointerVisibility {
-                        nativePointerVisibility.touchBeganOrContinued(pointerDeviceCanOverride: false)
-                    } else {
-                        poster.touchBeganOrContinued()
-                    }
-                    if !touchInProgress {
-                        touchInProgress = true
-                        if rawContacts.count == 1, let first = rawContacts.first {
-                            let target = touchClassifier.resolveTouchPoint(at: first.point)
-                            touchOffset = target.point - first.point
-                            touchDragDecision = target.allowsDirectDrag
-                        }
-                    }
-                }
-                let contacts = rawContacts.map { (id: $0.id, point: $0.point + touchOffset) }
-                let actions = touchEngine.process(
-                    contacts: contacts,
-                    timestamp: ProcessInfo.processInfo.systemUptime,
-                    directDragAllowed: allowsDirectDrag(contacts: contacts)
-                )
-                for action in actions { poster.post(action) }
-                if keepTouchPointerHidden {
-                    // Mouse emulation (including the tap's delayed mouse-up)
-                    // can undo the earlier hide. Reassert after posting and once
-                    // more after that delayed event has reached WindowServer.
-                    nativePointerVisibility.reassertHiddenForTouch()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
-                        self?.nativePointerVisibility.reassertHiddenForTouch()
-                    }
                 }
 
             case .touchpad:
@@ -1391,15 +1215,5 @@ final class AppModel: ObservableObject {
 
     private static func pencilAction(forKey key: String, defaults: UserDefaults) -> PencilButtonAction {
         defaults.string(forKey: key).flatMap(PencilButtonAction.init(rawValue:)) ?? .none
-    }
-
-    private func allowsDirectDrag(contacts: [(id: UInt8, point: InputPoint)]) -> Bool {
-        guard touchDragMode != 1, let point = contacts.first?.point else { return false }
-        if touchDragMode == 2 { return true }
-        guard contacts.count == 1 else { return false }
-        if let touchDragDecision { return touchDragDecision }
-        let decision = touchClassifier.allowsDirectDrag(at: point)
-        touchDragDecision = decision
-        return decision
     }
 }

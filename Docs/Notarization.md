@@ -47,14 +47,14 @@ Bundle ID: dev.tntgo.mac
 cd /Volumes/ssd0/Users/tzdxf/code/tntgo-mac
 
 export TNTGO_SIGN_IDENTITY='Developer ID Application: yifei liang (7UWJ36KL4L)'
-TNTGO_NATIVE_TOUCH=0 Scripts/build-app.sh release
+Scripts/build-app.sh release
 ```
 
 当前 `Scripts/build-app.sh` 会重新创建 App，因此每次重建后都要重新检查签名和 Hardened Runtime。
 
 ## 4. 开启 Hardened Runtime
 
-为兼容版签名时，使用 `--options runtime` 开启 Hardened Runtime。
+使用 `--options runtime` 开启 Hardened Runtime，并为主 App 保留系统扩展权限。
 
 ```bash
 APP='dist/TNT Go.app'
@@ -63,11 +63,12 @@ codesign --force \
   --sign "$TNTGO_SIGN_IDENTITY" \
   --identifier dev.tntgo.mac \
   --options runtime \
+  --entitlements Experiments/DriverKitTouch/Host/Host.entitlements \
   --timestamp \
   "$APP"
 ```
 
-默认构建包含原生触屏驱动。签名和分发该构建需要 DriverKit 授权，重签主 App 时须保留 `Experiments/DriverKitTouch/Host/Host.entitlements` 中的权限。
+内嵌驱动的签名和分发需要 DriverKit 授权。
 
 验证签名和运行时标记：
 
