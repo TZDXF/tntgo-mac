@@ -48,7 +48,8 @@ final class EventPoster {
     private var stopDictationOnRelease = false
     private var dockRevealGeneration: UInt64 = 0
     private var dockRevealOriginalPointer: CGPoint?
-    private var pendingTouchClick: (point: InputPoint, clickCount: Int, up: DispatchWorkItem)?
+    private var pendingTouchClick: (point: InputPoint, clickCount: Int, owner: ButtonOwner, up: DispatchWorkItem)?
+    private var missionControlPointerLocation = InputPoint.zero
 
     private var penLocation = InputPoint.zero
     private var penTabletX: Int64 = 0
@@ -202,20 +203,21 @@ final class EventPoster {
         event.post(tap: .cghidEventTap)
     }
 
-    func post(_ action: TouchAction) {
+    func post(_ action: TouchAction, missionControlPID: pid_t? = nil) {
         completePendingTouchClick()
+        let owner = missionControlPID.map(ButtonOwner.missionControl) ?? .touch
         switch action {
         case .tap(let point, let clickCount):
             cancelMomentum()
-            postTouchClick(at: point, clickCount: clickCount)
+            postTouchClick(at: point, clickCount: clickCount, owner: owner)
         case .directDragStarted(let point):
             cancelMomentum()
-            postLeft(down: true, at: point, owner: .touch)
+            postLeft(down: true, at: point, owner: owner)
         case .directDragChanged(let point):
-            guard leftButtonOwner == .touch else { return }
-            postMouse(type: .leftMouseDragged, button: .left, at: point)
+            guard leftButtonOwner == owner else { return }
+            postMouse(type: .leftMouseDragged, button: .left, at: point, owner: owner)
         case .directDragEnded(let point):
-            postLeft(down: false, at: point, owner: .touch)
+            postLeft(down: false, at: point, owner: owner)
         case .rightClick(let point):
             cancelMomentum()
             postClick(right: true, at: point)
@@ -232,6 +234,15 @@ final class EventPoster {
             postMagnify(value: value, phase: phase, location: location)
         case .system(let action):
             if gesturesEnabled, !performOverride(for: InputTrigger(touch: action)) { postSystemAction(action) }
+        }
+    }
+
+    func cancelMissionControlPointer() {
+        if pendingTouchClick?.owner.missionControlPID != nil {
+            completePendingTouchClick()
+        }
+        if let leftButtonOwner, leftButtonOwner.missionControlPID != nil {
+            postLeft(down: false, at: missionControlPointerLocation, owner: leftButtonOwner)
         }
     }
 
@@ -455,6 +466,8 @@ final class EventPoster {
         let point = cursorLocation()
         if leftButtonOwner == .pen {
             penEnded(at: penLocation)
+        } else if let leftButtonOwner, leftButtonOwner.missionControlPID != nil {
+            postLeft(down: false, at: missionControlPointerLocation, owner: leftButtonOwner)
         } else if let leftButtonOwner {
             postLeft(down: false, at: point, owner: leftButtonOwner)
         }
@@ -560,18 +573,28 @@ final class EventPoster {
         postMove(to: next)
     }
 
-    private func postMouse(type: CGEventType, button: CGMouseButton, at point: InputPoint, clickCount: Int = 1) {
-        let event = CGEvent(
+    private func postMouse(
+        type: CGEventType, button: CGMouseButton, at point: InputPoint,
+        clickCount: Int = 1, owner: ButtonOwner? = nil
+    ) {
+        guard let event = CGEvent(
             mouseEventSource: source,
             mouseType: type,
             mouseCursorPosition: CGPoint(x: point.x, y: point.y),
             mouseButton: button
-        )
-        event?.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
-        event?.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
-        event?.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
-        if let event { InputEventTag.mark(event) }
-        event?.post(tap: .cghidEventTap)
+        ) else { return }
+        event.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
+        event.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
+        InputEventTag.mark(event)
+        if let processID = owner?.missionControlPID {
+            // WindowManager consumes the event's coordinates directly. The
+            // shared pointer position stays put throughout the touch gesture.
+            missionControlPointerLocation = point
+            event.postToPid(processID)
+        } else {
+            event.post(tap: .cghidEventTap)
+        }
     }
 
     private func postPenMouse(type: CGEventType, at point: InputPoint, pressure: Double) {
@@ -606,14 +629,15 @@ final class EventPoster {
         if down {
             if let previous = leftButtonOwner {
                 guard previous != owner else { return }
-                postMouse(type: .leftMouseUp, button: .left, at: point)
+                let releasePoint = previous.missionControlPID == nil ? point : missionControlPointerLocation
+                postMouse(type: .leftMouseUp, button: .left, at: releasePoint, owner: previous)
             }
             leftButtonOwner = owner
-            postMouse(type: .leftMouseDown, button: .left, at: point, clickCount: clickCount)
+            postMouse(type: .leftMouseDown, button: .left, at: point, clickCount: clickCount, owner: owner)
         } else {
             guard leftButtonOwner == owner else { return }
             leftButtonOwner = nil
-            postMouse(type: .leftMouseUp, button: .left, at: point, clickCount: clickCount)
+            postMouse(type: .leftMouseUp, button: .left, at: point, clickCount: clickCount, owner: owner)
         }
     }
 
@@ -631,12 +655,12 @@ final class EventPoster {
     /// AppKit outline rows can miss a click whose down and up events arrive in
     /// the same run-loop turn. Touch taps are recognized on finger release, so
     /// give AppKit a short press interval just like a physical mouse click.
-    private func postTouchClick(at point: InputPoint, clickCount: Int) {
-        postLeft(down: true, at: point, owner: .touch, clickCount: clickCount)
+    private func postTouchClick(at point: InputPoint, clickCount: Int, owner: ButtonOwner) {
+        postLeft(down: true, at: point, owner: owner, clickCount: clickCount)
         let up = DispatchWorkItem { [weak self] in
             self?.completePendingTouchClick()
         }
-        pendingTouchClick = (point, clickCount, up)
+        pendingTouchClick = (point, clickCount, owner, up)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.035, execute: up)
     }
 
@@ -650,7 +674,7 @@ final class EventPoster {
         postLeft(
             down: false,
             at: pendingTouchClick.point,
-            owner: .touch,
+            owner: pendingTouchClick.owner,
             clickCount: pendingTouchClick.clickCount
         )
     }
@@ -1069,12 +1093,18 @@ final class EventPoster {
         }
     }
 
-    private enum ButtonOwner {
+    private enum ButtonOwner: Equatable {
         case touch
+        case missionControl(pid_t)
         case pen
         case trackpad
         case mouse
         case virtual
+
+        var missionControlPID: pid_t? {
+            if case .missionControl(let processID) = self { return processID }
+            return nil
+        }
     }
 
     private var buttonDownOwner: ButtonOwner?

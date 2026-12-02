@@ -341,7 +341,12 @@ final class AppModel: ObservableObject {
     private var autoKeyboardIgnoredExternalKeyboardIdentifiers: Set<String> = []
     private var touchEngine = TouchGestureEngine()
     private var nativeEdgeGesture = NativeTouchEdgeGestureTracker()
-    private var nativeBottomTouch = NativeBottomTouchTracker()
+    private enum NativeTouchTarget: Sendable {
+        case bottomEdge
+        case missionControl(MissionControlWindow)
+    }
+
+    private var nativeTouchPointer = NativeTouchPointerTracker<NativeTouchTarget>()
     private var touchScreenReportsActive = false
     /// The pointer must remain at the bottom edge until the reveal stroke has
     /// finished. The following touch cancels that edge session before it can
@@ -664,6 +669,7 @@ final class AppModel: ObservableObject {
         if nextEventPosting != eventPostingGranted { eventPostingGranted = nextEventPosting }
         if wasEventPostingGranted != eventPostingGranted {
             resetKeyboard()
+            cancelMissionControlTouch()
         }
         hid.keyboardEventPostingGranted = eventPostingGranted && keyboardShortcutsEnabled
         if inputMonitoringGranted { pointerActivityMonitor.start() }
@@ -882,7 +888,7 @@ final class AppModel: ObservableObject {
         touchRouting = TouchRouting.State(panelAwaitingRelease: panelOwnsContacts && hid.isActive(.touchScreen))
         nativePointerVisibility.restore()
         nativeEdgeGesture.reset()
-        nativeBottomTouch.reset()
+        nativeTouchPointer.reset()
         nativeDockRevealTouchActive = false
         nativeDockRevealAwaitingNextTouch = false
         if !hid.isActive(.touchScreen) { nativeTouchContactActive = false }
@@ -989,6 +995,7 @@ final class AppModel: ObservableObject {
 
     private func handleExternalPointerActivity(kind: PointerActivityKind) {
         if nativeTouchActive {
+            cancelMissionControlTouch()
             // The dext bypasses the app's mouse-event bookkeeping. If its last
             // contact ended without a matching WindowServer button-up, using a
             // real mouse/trackpad is a safe point to clear that stranded bit.
@@ -1021,6 +1028,29 @@ final class AppModel: ObservableObject {
             poster.touchEnded()
         }
         poster.externalPointerActivity()
+    }
+
+    private func cancelMissionControlTouch() {
+        if case .missionControl? = nativeTouchPointer.activeTarget {
+            nativeTouchPointer.reset()
+        }
+        poster.cancelMissionControlPointer()
+    }
+
+    private func postNativeTouchPointer(_ output: NativeTouchPointerTracker<NativeTouchTarget>.Output) {
+        switch output.target {
+        case .bottomEdge:
+            for action in output.actions { poster.post(action) }
+        case .missionControl(let window):
+            switch output.actions.first {
+            case .tap?, .directDragStarted?:
+                guard eventPostingGranted, let display = mapper.targetDisplay,
+                      MissionControlWindow.onDisplay(display.bounds) == window else { return }
+            default:
+                break
+            }
+            for action in output.actions { poster.post(action, missionControlPID: window.processID) }
+        }
     }
 
     private func handleReport(kind: HIDController.InterfaceKind, reportID: UInt32, report: UnsafePointer<UInt8>, length: Int) {
@@ -1091,22 +1121,35 @@ final class AppModel: ObservableObject {
                 case .ignored:
                     return
                 case .native:
-                    let bottomSamples = activeContacts.compactMap { contact -> NativeBottomTouchTracker.Sample? in
-                        guard let point = mapper.point(for: contact) else { return nil }
-                        return NativeBottomTouchTracker.Sample(contact: contact, point: point)
+                    let samples = zip(activeContacts, rawContacts).map { contact, mapped in
+                        NativeTouchPointerTracker<NativeTouchTarget>.Sample(contact: contact, point: mapped.point)
                     }
-                    if let tap = nativeBottomTouch.process(samples: bottomSamples) {
-                        poster.post(.tap(tap, clickCount: 1))
+                    let pointerOutput = nativeTouchPointer.process(
+                        samples: samples,
+                        timestamp: ProcessInfo.processInfo.systemUptime
+                    ) { sample in
+                        guard !nativeTouchInProgress else { return nil }
+                        if eventPostingGranted, let display = mapper.targetDisplay,
+                           let window = MissionControlWindow.onDisplay(display.bounds) {
+                            return (.missionControl(window), .tapAndDrag(maximumTapDuration: 0.5))
+                        }
+                        // The dext reserves bottom-edge sessions for Dock reveal.
+                        if Double(sample.contact.y) / TouchScreenReport.maximumY >= 0.94 {
+                            return (.bottomEdge, .tapOnly)
+                        }
+                        return nil
                     }
-                    if nativeEdgeGesture.process(contacts: activeContacts) {
+                    if case .missionControl? = nativeTouchPointer.activeTarget {
+                        nativeEdgeGesture.reset()
+                    } else if nativeEdgeGesture.process(contacts: activeContacts) {
                         NSLog("TNT go native bottom-edge swipe recognized")
                         nativeDockRevealTouchActive = true
                         nativeDockRevealAwaitingNextTouch = false
                         poster.revealDock(in: mapper.targetDisplay?.bounds ?? CGDisplayBounds(CGMainDisplayID()))
                     }
-                    if !activeContacts.isEmpty {
+                    if hasActiveContacts {
                         nativePointerVisibility.touchBeganOrContinued(pointerDeviceCanOverride: false)
-                    } else {
+                    } else if nativeTouchInProgress {
                         nativePointerVisibility.touchEnded(restorePointer: false)
                         // Native direct touch is delivered by the dext rather
                         // than EventPoster, so WindowServer owns the button
@@ -1116,6 +1159,7 @@ final class AppModel: ObservableObject {
                         // blocked for the rest of the session.
                         poster.recoverStrandedDigitizerButtons()
                     }
+                    if let pointerOutput { postNativeTouchPointer(pointerOutput) }
                     return
                 case .panelContinue(let id):
                     if rawContacts.count > 1 {
@@ -1128,7 +1172,7 @@ final class AppModel: ObservableObject {
                     return
                 case .panelBegin(let id, let panel):
                     if nativeTouchActive {
-                        nativeBottomTouch.reset()
+                        nativeTouchPointer.reset()
                         nativeEdgeGesture.reset()
                     }
                     poster.releaseInputs()
@@ -1221,6 +1265,7 @@ final class AppModel: ObservableObject {
                     if trackpadDebugMode == .off {
                         for action in actions {
                             if nativeTouchActive, case .relativeMove(let delta) = action, delta != .zero {
+                                cancelMissionControlTouch()
                                 nativePointerVisibility.pointerDeviceUsed()
                             }
                             poster.post(action)
@@ -1245,6 +1290,7 @@ final class AppModel: ObservableObject {
                         return
                     }
                     if nativeTouchActive && (mouse.deltaX != 0 || mouse.deltaY != 0) {
+                        cancelMissionControlTouch()
                         nativePointerVisibility.pointerDeviceUsed()
                     }
                     poster.post(mouse: mouse)
