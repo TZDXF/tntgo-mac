@@ -146,41 +146,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateStatusIcon() {
-        let active = model?.touchActive == true || model?.trackpadActive == true
+        guard let button = statusItem?.button else { return }
         if let model, model.batteryConnected, let status = model.batteryStatus {
-            statusItem?.button?.image = Self.batteryImage(
+            button.image = Self.batteryImage(
                 percentage: status.percentage,
                 charging: status.chargingState == .charging
             )
-        } else if let model, model.batteryConnected {
-            statusItem?.button?.image = NSImage(
-                systemSymbolName: model.batterySymbolName,
-                accessibilityDescription: "TNT go"
-            )
         } else {
-            let name = active ? "hand.draw" : "exclamationmark.triangle"
-            statusItem?.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "TNT go")
+            let active = model?.touchActive == true || model?.trackpadActive == true
+            let symbol = if let model, model.batteryConnected {
+                model.batterySymbolName
+            } else {
+                active ? "hand.draw" : "exclamationmark.triangle"
+            }
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "TNT go")
+            image?.isTemplate = true
+            button.image = image
         }
-        statusItem?.button?.image?.isTemplate = true
-        statusItem?.button?.imagePosition = .imageOnly
-        statusItem?.button?.title = ""
+        button.imagePosition = .imageOnly
+        button.title = ""
         if let model, model.batteryConnected {
             let percentage = model.batteryPercentage.map { "\($0)%" } ?? "读取中…"
-            statusItem?.button?.toolTip = "TNT go 电池：\(percentage) · \(model.batteryStateText)"
+            button.toolTip = "TNT go 电池：\(percentage) · \(model.batteryStateText)"
         } else {
-            statusItem?.button?.toolTip = "TNT go"
+            button.toolTip = "TNT go"
         }
     }
 
     private static func batteryImage(percentage: Int, charging: Bool) -> NSImage {
+        let fillColor = switch percentage {
+        case ...20: NSColor(srgbRed: 0.98, green: 0.47, blue: 0.50, alpha: 1)
+        case ...50: NSColor(srgbRed: 1, green: 0.72, blue: 0.37, alpha: 1)
+        default: NSColor(srgbRed: 0.42, green: 0.82, blue: 0.54, alpha: 1)
+        }
         let size = NSSize(width: 30, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
-            NSColor.black.setStroke()
-            NSColor.black.setFill()
+            fillColor.setFill()
 
             let body = NSRect(x: 1, y: 2, width: 25, height: 14)
             let outline = NSBezierPath(roundedRect: body, xRadius: 3.5, yRadius: 3.5)
-            outline.lineWidth = 1.4
+            outline.fill()
+            NSColor.black.withAlphaComponent(0.65).setStroke()
+            outline.lineWidth = 1
             outline.stroke()
 
             let terminal = NSRect(x: 27, y: 6, width: 2, height: 6)
@@ -202,7 +209,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             text.draw(in: textRect)
             if charging {
-                let bolt = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil)
+                let bolt = NSImage(
+                    systemSymbolName: "bolt.fill",
+                    accessibilityDescription: nil
+                )?.withSymbolConfiguration(.init(paletteColors: [.black]))
                 bolt?.draw(in: NSRect(x: 18.5, y: 4, width: 6, height: 10))
             }
             return true
