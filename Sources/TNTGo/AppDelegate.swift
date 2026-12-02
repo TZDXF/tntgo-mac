@@ -147,8 +147,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatusIcon() {
         let active = model?.touchActive == true || model?.trackpadActive == true
-        if let model, model.batteryConnected, let percentage = model.batteryPercentage {
-            statusItem?.button?.image = Self.batteryImage(percentage: percentage)
+        if let model, model.batteryConnected, let status = model.batteryStatus {
+            statusItem?.button?.image = Self.batteryImage(
+                percentage: status.percentage,
+                charging: status.chargingState == .charging
+            )
         } else if let model, model.batteryConnected {
             statusItem?.button?.image = NSImage(
                 systemSymbolName: model.batterySymbolName,
@@ -169,9 +172,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private static func batteryImage(percentage: Int) -> NSImage {
+    private static func batteryImage(percentage: Int, charging: Bool) -> NSImage {
         let size = NSSize(width: 30, height: 18)
-        let image = NSImage(size: size, flipped: false) { rect in
+        let image = NSImage(size: size, flipped: false) { _ in
             NSColor.black.setStroke()
             NSColor.black.setFill()
 
@@ -183,23 +186,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let terminal = NSRect(x: 27, y: 6, width: 2, height: 6)
             NSBezierPath(roundedRect: terminal, xRadius: 1, yRadius: 1).fill()
 
-            let fontSize: CGFloat = percentage == 100 ? 8 : 9.5
+            let fontSize: CGFloat = percentage == 100 || charging ? 8 : 9.5
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold),
                 .foregroundColor: NSColor.black,
             ]
             let text = NSAttributedString(string: "\(percentage)", attributes: attributes)
             let textSize = text.size()
+            let textCenterX = charging ? body.midX - 3.5 : body.midX
             let textRect = NSRect(
-                x: body.midX - textSize.width / 2,
+                x: textCenterX - textSize.width / 2,
                 y: body.midY - textSize.height / 2,
                 width: textSize.width,
                 height: textSize.height
             )
             text.draw(in: textRect)
+            if charging {
+                let bolt = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil)
+                bolt?.draw(in: NSRect(x: 18.5, y: 4, width: 6, height: 10))
+            }
             return true
         }
-        image.accessibilityDescription = "TNT go 电池电量 \(percentage)%"
+        image.accessibilityDescription = "TNT go 电池电量 \(percentage)%" + (charging ? "，正在充电" : "")
         return image
     }
 

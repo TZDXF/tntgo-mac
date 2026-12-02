@@ -94,12 +94,6 @@ final class AppModel: ObservableObject {
             poster.tapToClick = tapToClick
         }
     }
-    @Published var gesturesEnabled: Bool {
-        didSet {
-            defaults.set(gesturesEnabled, forKey: "gesturesEnabled")
-            poster.gesturesEnabled = gesturesEnabled
-        }
-    }
     @Published var trackpadRotationEnabled: Bool {
         didSet {
             defaults.set(trackpadRotationEnabled, forKey: "trackpadRotationEnabled")
@@ -399,7 +393,6 @@ final class AppModel: ObservableObject {
         trackpadSmartZoom = defaults.bool(forKey: "trackpadSmartZoom")
         threeFingerTapAction = defaults.string(forKey: "threeFingerTapAction") ?? "none"
         fourFingerTapAction = defaults.string(forKey: "fourFingerTapAction") ?? "none"
-        gesturesEnabled = defaults.object(forKey: "gesturesEnabled") as? Bool ?? true
         pointerSpeed = defaults.object(forKey: "pointerSpeed") as? Double ?? 1.0
         virtualTrackpadSpeed = defaults.object(forKey: "virtualTrackpadSpeed") as? Double ?? 1.0
         scrollSpeed = defaults.object(forKey: "scrollSpeed") as? Double ?? 1.0
@@ -414,7 +407,6 @@ final class AppModel: ObservableObject {
         poster.scrollSpeed = scrollSpeed
         poster.reverseScroll = reverseScroll
         poster.tapToClick = tapToClick
-        poster.gesturesEnabled = gesturesEnabled
         applyTwoFingerOptions()
         applyTrackpadMapping()
         poster.keyboardDictationHoldToTalk = keyboardDictationHoldToTalk
@@ -697,12 +689,6 @@ final class AppModel: ObservableObject {
         // 网页翻页走同一个双指横滑识别器，验证通过前保持关（无设置入口，
         // 见探针 `--gesture-fields` 的验证流程）。
         poster.syntheticSwipeEnabled = false
-    }
-
-    func resetGestures() {
-        resetTouch()
-        resetTrackpad()
-        resetKeyboard()
     }
 
     func toggleNativeTouchDriver() {

@@ -10,7 +10,6 @@ final class EventPoster {
     var scrollSpeed = 1.0
     var reverseScroll = false
     var tapToClick = true
-    var gesturesEnabled = true
     /// Two-finger rotation, off until the pad geometry and the rotation field
     /// are verified on hardware.
     var rotationEnabled = false
@@ -24,7 +23,6 @@ final class EventPoster {
     /// unit-tested; `EventPoster` never decides on its own.
     private var actionGate: TrackpadActionGate {
         TrackpadActionGate(
-            gesturesEnabled: gesturesEnabled,
             rotationEnabled: rotationEnabled,
             smartZoomEnabled: smartZoomEnabled,
             syntheticSwipeEnabled: syntheticSwipeEnabled
@@ -276,7 +274,7 @@ final class EventPoster {
                 postPageSwipe(direction: direction, at: cursorLocation())
             }
         case .magnify(let value, let phase):
-            if gesturesEnabled { postMagnify(value: value, phase: phase, location: cursorLocation()) }
+            postMagnify(value: value, phase: phase, location: cursorLocation())
         case .rotate(let radians, let phase):
             // What gets posted is decided by `TrackpadActionGate`, which is
             // covered by tests. Never filter on the value here: the ended phase
@@ -291,7 +289,7 @@ final class EventPoster {
             // The axis is already enforced in the recognizer; nothing to post.
             break
         case .system(let action):
-            if gesturesEnabled { postSystemAction(action) }
+            postSystemAction(action)
         }
     }
 
