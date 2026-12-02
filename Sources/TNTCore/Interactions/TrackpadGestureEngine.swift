@@ -598,7 +598,7 @@ public struct TrackpadGestureEngine: Sendable {
                 case .down: gesture = .threeFingerSwipeDown
                 case .left, .right: gesture = .threeFingerSwipeHorizontal
                 }
-                if let action = systemActionIfEnabled(gesture, direction: direction) {
+                if let action = systemActionIfEnabled(gesture, direction: Self.actionDirection(for: direction)) {
                     actions.append(.system(action))
                     recognizedGestureThisReport = gesture
                     swipeSent = true
@@ -611,7 +611,7 @@ public struct TrackpadGestureEngine: Sendable {
                 recognizedGestureThisReport = gesture
                 swipeSent = true
                 suppressTap = true
-                if let action = systemActionIfEnabled(gesture, direction: direction) {
+                if let action = systemActionIfEnabled(gesture, direction: Self.actionDirection(for: direction)) {
                     actions.append(.system(action))
                 }
             }
@@ -674,7 +674,7 @@ public struct TrackpadGestureEngine: Sendable {
         guard abs(net.x) > abs(net.y) * 4 else { return nil }
         guard abs(net.x) / duration >= thresholds.spaceSwitchFlickSpeed else { return nil }
         guard mapping.isEnabled(.twoFingerHorizontalSwipe) else { return nil }
-        let direction: SwipeDirection = net.x > 0 ? .right : .left
+        let direction = Self.actionDirection(for: net.x > 0 ? .right : .left)
         switch mapping.binding(for: .twoFingerHorizontalSwipe) {
         case .system(.switchSpace): return .system(.switchDesktop(direction))
         case .swipePages: return .pageSwipe(direction)
@@ -690,6 +690,16 @@ public struct TrackpadGestureEngine: Sendable {
     private func systemActionIfEnabled(_ gesture: TrackpadGesture, direction: SwipeDirection) -> SystemAction? {
         guard mapping.isEnabled(gesture) else { return nil }
         return Self.systemAction(for: mapping.binding(for: gesture), direction: direction)
+    }
+
+    /// Horizontal strokes follow direct manipulation, as on a touchscreen:
+    /// moving fingers right pulls content right and therefore switches left.
+    private static func actionDirection(for physicalDirection: SwipeDirection) -> SwipeDirection {
+        switch physicalDirection {
+        case .left: return .right
+        case .right: return .left
+        case .up, .down: return physicalDirection
+        }
     }
 
     public static func systemAction(for binding: TrackpadGestureBinding, direction: SwipeDirection) -> SystemAction? {

@@ -1279,6 +1279,29 @@ final class TrackpadGestureMappingTests: XCTestCase {
         }
     }
 
+    func testHorizontalSwipesUseTouchscreenDirectionForThreeAndFourFingers() {
+        let base: [(UInt8, UInt16, UInt16)] = [
+            (0, 500, 400), (1, 800, 400), (2, 1100, 400), (3, 1400, 400),
+        ]
+
+        for count in [3, 4] {
+            let fingers = Array(base.prefix(count))
+            for (physicalDirection, expectedActionDirection) in [(SwipeDirection.left, SwipeDirection.right), (.right, .left)] {
+                let steps = multiFingerSteps(
+                    base: fingers,
+                    moves: fingers.map {
+                        ($0.0, physicalDirection == .left ? $0.1 - 250 : $0.1 + 250, $0.2)
+                    }
+                )
+                XCTAssertEqual(
+                    run(steps, thresholds: .currentBehavior, mapping: .macBookReference),
+                    [.system(.switchDesktop(expectedActionDirection))],
+                    "\(count) fingers moving \(physicalDirection)"
+                )
+            }
+        }
+    }
+
     func testFourFingerDownSwipeUsesAllContactsBeforeClassifying() {
         let base: [(UInt8, UInt16, UInt16)] = [
             (0, 500, 400), (1, 700, 500), (2, 900, 550), (3, 1100, 950),
@@ -1547,13 +1570,13 @@ final class TrackpadGestureMappingTests: XCTestCase {
         XCTAssertTrue(run(down, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.appExpose)))
         XCTAssertTrue(run(down, thresholds: .currentBehavior).contains(.system(.showDesktop)))
 
-        // Three fingers moving right 250: switch spaces, not Cmd+Tab.
+        // Three fingers moving right 250 pull content right: switch left.
         let right = multiFingerSteps(
             base: [(0, 500, 400), (1, 800, 400), (2, 1100, 400)],
             moves: [(0, 750, 400), (1, 1050, 400), (2, 1350, 400)]
         )
-        XCTAssertTrue(run(right, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.switchDesktop(.right))))
-        XCTAssertTrue(run(right, thresholds: .currentBehavior).contains(.system(.switchApplication(.right))))
+        XCTAssertTrue(run(right, thresholds: .currentBehavior, mapping: .macBookReference).contains(.system(.switchDesktop(.left))))
+        XCTAssertTrue(run(right, thresholds: .currentBehavior).contains(.system(.switchApplication(.left))))
 
         // Four fingers moving up 250: Mission Control (previously ignored).
         let up = multiFingerSteps(
@@ -1602,7 +1625,7 @@ final class TrackpadGestureMappingTests: XCTestCase {
         let actions = run(steps, thresholds: .currentBehavior, mapping: .macBookReference)
         XCTAssertFalse(actions.contains(.system(.appExpose)))
         XCTAssertFalse(actions.contains(.system(.missionControl)))
-        XCTAssertFalse(actions.contains(.system(.switchDesktop(.right))))
+        XCTAssertFalse(actions.contains(.system(.switchDesktop(.left))))
 
         // With only ever three contacts the same stroke fires normally.
         let three = Array(base.dropLast())
@@ -1670,8 +1693,8 @@ final class TrackpadGestureMappingTests: XCTestCase {
         // Each moved finger shifts the centroid by 20 (60 split across reports).
         XCTAssertTrue(actions.contains(.relativeMove(InputPoint(x: 20, y: 0))))
         XCTAssertTrue(actions.contains(.leftUp), "lifting releases the button")
-        XCTAssertFalse(actions.contains(.system(.switchDesktop(.right))))
-        XCTAssertFalse(actions.contains(.system(.switchApplication(.right))))
+        XCTAssertFalse(actions.contains(.system(.switchDesktop(.left))))
+        XCTAssertFalse(actions.contains(.system(.switchApplication(.left))))
     }
 
     /// A two-finger double tap is the macOS smart zoom; with the gesture off the
@@ -1752,9 +1775,13 @@ final class TrackpadGestureMappingTests: XCTestCase {
             step(1, 1300, 1100, at: 0.061),
         ]
         let actions = run(flick, thresholds: .currentBehavior, mapping: .macBookReference)
-        XCTAssertTrue(actions.contains(.system(.switchDesktop(.right))))
+        XCTAssertTrue(actions.contains(.system(.switchDesktop(.left))))
         XCTAssertTrue(actions.contains(.scroll(.zero, .ended)))
         // The shipped behavior has no two-finger swipe at all.
-        XCTAssertFalse(run(flick, thresholds: .currentBehavior).contains(.system(.switchDesktop(.right))))
+        XCTAssertFalse(run(flick, thresholds: .currentBehavior).contains(.system(.switchDesktop(.left))))
+
+        let pageMapping = TrackpadGestureMapping.macBookReference
+            .withBinding(.swipePages, for: .twoFingerHorizontalSwipe)
+        XCTAssertTrue(run(flick, thresholds: .currentBehavior, mapping: pageMapping).contains(.pageSwipe(.left)))
     }
 }
