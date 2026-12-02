@@ -16,7 +16,6 @@ public struct NativeBottomTouchTracker: Sendable {
 
     private var sessionStarted = false
     private var tap: (id: UInt8, origin: InputPoint, last: InputPoint, travel: Double)?
-    public private(set) var isReserved = false
 
     public init() {}
 
@@ -33,7 +32,6 @@ public struct NativeBottomTouchTracker: Sendable {
             sessionStarted = true
             if samples.count == 1, let sample = samples.first,
                Double(sample.contact.y) / TouchScreenReport.maximumY >= 0.94 {
-                isReserved = true
                 tap = (sample.contact.id, sample.point, sample.point, 0)
             }
         }
@@ -50,6 +48,5 @@ public struct NativeBottomTouchTracker: Sendable {
     public mutating func reset() {
         sessionStarted = false
         tap = nil
-        isReserved = false
     }
 }

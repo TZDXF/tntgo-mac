@@ -43,23 +43,9 @@ struct TouchPage: View {
 
             if model.nativeTouchActive {
                 SettingsCard("原生触屏手势") {
-                    SettingsRows.settingsToggle(
-                        "双指捏合与张开",
-                        detail: "缩小或放大支持触控板缩放的内容。若应用已支持原生双指缩放，可关闭此项。",
-                        isOn: $model.nativeTouchZoomEnabled
-                    )
-                    Divider()
-                    SettingsRows.settingsToggle(
-                        "四指捏合与张开",
-                        detail: "捏合打开 App 库或启动台，张开显示桌面。",
-                        isOn: $model.nativeTouchSystemPinchEnabled
-                    )
-                    if !model.eventPostingGranted {
-                        Divider()
-                        SettingsRows.captionNote("需要在系统设置的「辅助功能」中允许 TNT go 发送手势。")
-                    }
+                    Link("打开系统设置中的「触控显示屏」",
+                         destination: URL(string: "settings-navigation://com.apple.Settings.Touch")!)
                 }
-                .disabled(!model.gesturesEnabled || !model.touchEnabled)
             }
 
             SettingsCard("兼容模式") {
