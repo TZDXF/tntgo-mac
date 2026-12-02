@@ -43,10 +43,6 @@ struct TouchPage: View {
                 }
             }
 
-            SettingsCard("手写笔") {
-                SettingsRows.settingsToggle("启用手写笔", isOn: $model.penEnabled)
-            }
-
             SettingsCard("触摸提示") {
                 SettingsRows.settingsToggle(
                     "显示触摸提示",

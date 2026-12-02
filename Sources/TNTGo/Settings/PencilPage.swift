@@ -102,11 +102,14 @@ struct PencilPage: View {
                 }
             }
 
-            SettingsCard("手写笔画板") {
+            SettingsCard("手写笔输入") {
+                SettingsRows.settingsToggle(
+                    "启用手写笔",
+                    detail: "关闭原生直接触控后仍可使用",
+                    isOn: $model.penEnabled
+                )
+                Divider()
                 PencilDrawingBoard(samples: model.penSamples)
-                if !model.penEnabled {
-                    SettingsRows.captionNote("请在「触屏」中启用手写笔。")
-                }
             }
 
             SettingsCard("笔键动作") {
