@@ -797,7 +797,7 @@ final class AutoKeyboardTests: XCTestCase {
         ]
         let message = AutoKeyboardStatus.suppressedMessage(devices: devices)
         XCTAssertTrue(message.contains("8BitDo Retro Keyboard Receiver"), message)
-        XCTAssertTrue(message.contains("0x2DC8:0x0001"), message)
+        XCTAssertFalse(message.contains("0x2DC8:0x0001"), message)
         XCTAssertTrue(
             message.contains("忽略外接键盘检查"),
             "the message must point at the switch that exists: \(message)"

@@ -25,9 +25,6 @@ struct PermissionsPage: View {
             }
 
             HStack(spacing: 12) {
-                Label("修改权限后可刷新状态。", systemImage: "info.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 Spacer()
                 Button("刷新状态", systemImage: "arrow.clockwise") { model.refresh() }
             }

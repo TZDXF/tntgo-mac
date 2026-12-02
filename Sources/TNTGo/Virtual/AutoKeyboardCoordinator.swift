@@ -18,6 +18,7 @@ final class AutoKeyboardCoordinator {
     /// Probes are cheap but not free; half a second is fast enough to feel
     /// immediate and slow enough to leave the CPU alone.
     static let pollInterval: TimeInterval = 0.5
+    private static let permissionHint = "请在「权限」中开启辅助功能权限。"
 
     var isEnabled = false {
         didSet {
@@ -77,8 +78,7 @@ final class AutoKeyboardCoordinator {
     private var lastExternalKeyboardCheck: Date = .distantPast
     private var blockingKeyboards: [KeyboardDeviceInfo] = []
 
-    /// Result of the last probe, for settings diagnostics.
-    private(set) var lastStatus: String?
+    private var lastStatus: String?
 
     init() {
         NotificationCenter.default.addObserver(
@@ -111,6 +111,7 @@ final class AutoKeyboardCoordinator {
         timer?.invalidate()
         timer = nil
         trigger.reset()
+        setStatus(nil)
     }
 
     /// Periodic housekeeping: re-check the display layout, and (re)start the
@@ -128,7 +129,7 @@ final class AutoKeyboardCoordinator {
     private func start() {
         guard timer == nil else { return }
         guard probe.isTrusted else {
-            setStatus("自动弹出已开启，但应用没有辅助功能权限，功能不会生效。请在“系统设置 → 隐私与安全性 → 辅助功能”中允许 TNT go。")
+            setStatus(Self.permissionHint)
             return
         }
         let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
@@ -145,7 +146,7 @@ final class AutoKeyboardCoordinator {
     private func probeOnce() {
         guard isEnabled, !isProbeInFlight else { return }
         guard probe.isTrusted else {
-            setStatus("自动弹出已开启，但应用没有辅助功能权限，功能不会生效。请在“系统设置 → 隐私与安全性 → 辅助功能”中允许 TNT go。")
+            setStatus(Self.permissionHint)
             return
         }
         guard externalKeyboardAbsent() else {
@@ -197,7 +198,12 @@ final class AutoKeyboardCoordinator {
             isUserPositioned: userPositioned,
             placement: placement
         )
-        setStatus(AutoKeyboardStatus.message(for: reason))
+        switch reason {
+        case .shownOverlappingField, .suppressedByManualHide:
+            setStatus(AutoKeyboardStatus.message(for: reason))
+        default:
+            setStatus(nil)
+        }
     }
 
     /// Cheap IORegistry scan, cached for a second: enumerating services on every

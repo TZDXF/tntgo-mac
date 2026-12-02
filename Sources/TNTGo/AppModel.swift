@@ -14,35 +14,24 @@ struct PenInputSample: Equatable {
     let id: UInt64
     let point: InputPoint
     let pressure: UInt16
-    let x: UInt16
-    let y: UInt16
     let phase: Phase
 }
 
 @MainActor
 final class AppModel: ObservableObject {
-    private enum TrackpadDebugMode {
-        case off
-        case debugging
-        case waitingForRelease
-    }
-
     let media = MediaDeviceModel()
     let pencil = PencilBluetoothModel()
     /// Software-volume route: the system default output can be the app's own
     /// virtual device, whose PCM is played to the physical TNT go speaker.
     let virtualAudio = VirtualAudioRouter()
-    /// Live digitizer-pen status for the settings page, isolated so pen
-    /// reports never re-render the rest of the settings window.
-    let penStatus = PenStatusModel()
-    let trackpadContactPreview = TrackpadContactPreviewModel()
+    let penSamples = PassthroughSubject<PenInputSample, Never>()
 
     @Published var penEnabled: Bool {
         didSet {
             defaults.set(penEnabled, forKey: "penEnabled")
             if !penEnabled {
                 penInProgress = false
-                penStatus.barrelClickSent = false
+                penBarrelClickSent = false
                 poster.releaseAll()
             }
         }
@@ -260,8 +249,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var touchConnected = false
     @Published private(set) var trackpadConnected = false
     @Published private(set) var trackpadActive = false
-    @Published private var trackpadDebugMode = TrackpadDebugMode.off
-    var trackpadDebugging: Bool { trackpadDebugMode == .debugging }
     @Published private(set) var keyboardShortcutsActive = false
     @Published private(set) var keyboardShortcutsExclusive = false
     @Published private(set) var inputMonitoringGranted = false
@@ -308,7 +295,6 @@ final class AppModel: ObservableObject {
     private var nativeDockRevealTouchActive = false
     private var nativeDockRevealAwaitingNextTouch = false
     private var trackpadEngine = TrackpadGestureEngine()
-    private var waitingForRelativeMouseRelease = false
     /// Throttle for the multi-finger frame diagnostics below.
     private var lastMultiFingerLogAt: TimeInterval = 0
     /// 触控 dext 独占复合接口期间的触控板报文通道：dext 把 report 2/10 从系统
@@ -321,6 +307,7 @@ final class AppModel: ObservableObject {
     /// Tracks panel ownership and contacts waiting for their final lift.
     private var touchRouting = TouchRouting.State.idle
     private var penInProgress = false
+    private var penBarrelClickSent = false
     private var penSampleID: UInt64 = 0
     private var refreshTimer: Timer?
 
@@ -348,7 +335,7 @@ final class AppModel: ObservableObject {
     }
 
     var nativeTouchStatusText: String { nativeDriver.statusText }
-    var nativeTouchDetailText: String { nativeDriver.detailText }
+    var nativeTouchDetailText: String? { nativeDriver.detailText }
     var touchActive: Bool { nativeTouchActive }
     var nativeTouchBusy: Bool { nativeDriver.isBusy }
     var nativeTouchNeedsApproval: Bool { nativeDriver.needsUserApproval }
@@ -674,9 +661,7 @@ final class AppModel: ObservableObject {
         // Turning the switches off mid-rotation returns the `ended` phase so the
         // target app is told the rotation stopped instead of staying stuck.
         let actions = trackpadEngine.updateTwoFingerOptions(options)
-        if trackpadDebugMode == .off {
-            for action in actions { poster.post(action) }
-        }
+        for action in actions { poster.post(action) }
         poster.rotationEnabled = trackpadRotationEnabled
     }
 
@@ -720,28 +705,6 @@ final class AppModel: ObservableObject {
         resetKeyboard()
     }
 
-    func setTrackpadDebugging(_ enabled: Bool) {
-        guard enabled != trackpadDebugging else { return }
-        if enabled {
-            guard trackpadEnabled else { return }
-            let endings = trackpadDebugMode == .off ? trackpadEngine.endActiveGestures() : []
-            if !trackpadEngine.hasActiveInput { trackpadEngine.reset() }
-            waitingForRelativeMouseRelease = waitingForRelativeMouseRelease || poster.hasRelativeMouseButtonDown
-            poster.stopTrackpadOutput(ending: endings)
-            trackpadDebugMode = .debugging
-        } else if trackpadEngine.hasActiveInput {
-            // A gesture started in the demo must finish there, including its release.
-            trackpadDebugMode = .waitingForRelease
-        } else {
-            resumeTrackpadOutput()
-        }
-    }
-
-    private func resumeTrackpadOutput() {
-        trackpadEngine.reset()
-        trackpadDebugMode = .off
-    }
-
     func toggleNativeTouchDriver() {
         nativeDriver.performAction()
     }
@@ -751,7 +714,6 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshDeviceState() {
-        let wasTrackpadConnected = trackpadConnected
         let wasTrackpadActive = trackpadActive
         let hadTouchScreenReports = touchScreenReportsActive
         touchScreenReportsActive = hid.isActive(.touchScreen)
@@ -773,10 +735,6 @@ final class AppModel: ObservableObject {
         }
         if wasTrackpadActive && !trackpadActive {
             resetTrackpad()
-        } else if wasTrackpadConnected && !trackpadConnected {
-            if trackpadDebugMode != .off { resumeTrackpadOutput() }
-            waitingForRelativeMouseRelease = false
-            trackpadContactPreview.reset()
         }
         if touchScreenReportsActive && trackpadActive { lastError = nil }
         let panelsAvailable = nativeTouchActive && touchScreenReportsActive
@@ -828,7 +786,7 @@ final class AppModel: ObservableObject {
         nativeDockRevealAwaitingNextTouch = false
         if !hasNativeReports { nativeTouchContactActive = false }
         penInProgress = false
-        penStatus.reset()
+        penBarrelClickSent = false
         touchHint.hideAll()
         poster.releaseAll()
     }
@@ -905,13 +863,7 @@ final class AppModel: ObservableObject {
 
     private func resetTrackpad() {
         let actions = trackpadEngine.reset()
-        if trackpadDebugMode == .off {
-            for action in actions { poster.post(action) }
-        } else {
-            trackpadDebugMode = .off
-        }
-        waitingForRelativeMouseRelease = false
-        trackpadContactPreview.reset()
+        for action in actions { poster.post(action) }
         poster.releaseAll()
     }
 
@@ -931,13 +883,11 @@ final class AppModel: ObservableObject {
         }
         if penInProgress {
             penInProgress = false
-            penStatus.endContact()
             let cursor = CGEvent(source: nil)?.location ?? .zero
             poster.penEnded(at: InputPoint(x: Double(cursor.x), y: Double(cursor.y)))
         }
-        if penStatus.barrelClickSent {
-            penStatus.barrelClickSent = false
-            penStatus.endContact()
+        if penBarrelClickSent {
+            penBarrelClickSent = false
             poster.touchEnded()
         }
         poster.externalPointerActivity()
@@ -1086,33 +1036,20 @@ final class AppModel: ObservableObject {
                 guard trackpadEnabled else { return }
                 if id == TouchpadReport.reportID, let pad = TouchpadReport(bytes: base, count: buffer.count) {
                     let actions = trackpadEngine.process(report: pad, timestamp: ProcessInfo.processInfo.systemUptime)
-                    if trackpadDebugMode == .off {
-                        for action in actions {
-                            if nativeTouchActive, case .relativeMove(let delta) = action, delta != .zero {
-                                cancelExposeTouch()
-                                nativePointerVisibility.pointerDeviceUsed()
-                            }
-                            poster.post(action)
+                    for action in actions {
+                        if nativeTouchActive, case .relativeMove(let delta) = action, delta != .zero {
+                            cancelExposeTouch()
+                            nativePointerVisibility.pointerDeviceUsed()
                         }
+                        poster.post(action)
                     }
-                    trackpadContactPreview.update(
-                        positions: trackpadEngine.activeContactPositions,
-                        recognizedGesture: trackpadEngine.recognizedGestureThisReport
-                    )
                     // 多指帧诊断：识别器推理的正是这些帧，而触控 dext 接管复合
                     // 接口后探针打不开它，统一日志是观察真机每帧触点数的唯一
                     // 途径（0.5 s 节流）。
                     if let tick = trackpadEngine.lastClosedTickEvent, tick.peakContactCount >= 3 {
                         logMultiFingerTickIfDue(tick)
                     }
-                    if trackpadDebugMode == .waitingForRelease, !trackpadEngine.hasActiveInput {
-                        resumeTrackpadOutput()
-                    }
                 } else if id == RelativeMouseReport.reportID, let mouse = RelativeMouseReport(bytes: base, count: buffer.count) {
-                    if trackpadDebugging || waitingForRelativeMouseRelease {
-                        waitingForRelativeMouseRelease = mouse.buttons != 0
-                        return
-                    }
                     if nativeTouchActive && (mouse.deltaX != 0 || mouse.deltaY != 0) {
                         cancelExposeTouch()
                         nativePointerVisibility.pointerDeviceUsed()
@@ -1134,13 +1071,13 @@ final class AppModel: ObservableObject {
         let tiltY = pen.normalizedTiltY
 
         if pen.isContact {
-            if pen.barrelSwitch || penStatus.barrelClickSent {
+            if pen.barrelSwitch || penBarrelClickSent {
                 if penInProgress {
                     penInProgress = false
                     poster.penEnded(at: point)
                 }
-                if !penStatus.barrelClickSent {
-                    penStatus.barrelClickSent = true
+                if !penBarrelClickSent {
+                    penBarrelClickSent = true
                     poster.touchBeganOrContinued()
                     poster.penBarrelClick(at: point)
                 }
@@ -1169,8 +1106,8 @@ final class AppModel: ObservableObject {
                 penInProgress = false
                 poster.penEnded(at: point)
             }
-            if penStatus.barrelClickSent {
-                penStatus.barrelClickSent = false
+            if penBarrelClickSent {
+                penBarrelClickSent = false
                 poster.touchEnded()
             }
             if pen.inRange {
@@ -1189,13 +1126,11 @@ final class AppModel: ObservableObject {
             id: penSampleID,
             point: point,
             pressure: pen.pressure,
-            x: pen.x,
-            y: pen.y,
             phase: pen.isContact
-                ? (penStatus.barrelClickSent ? .hover : .drawing)
+                ? (penBarrelClickSent ? .hover : .drawing)
                 : (wasInProgress ? .ended : .hover)
         )
-        penStatus.update(pen: pen, sample: sample)
+        penSamples.send(sample)
     }
 
     private func handlePencilButtonGesture(_ event: PencilButtonGestureEvent) {

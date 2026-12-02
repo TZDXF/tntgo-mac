@@ -87,11 +87,11 @@ public enum AutoKeyboardStatus {
             return "已聚焦文本输入框，为避免遮挡输入框，键盘按可用高度缩放后显示在输入框"
                 + (side == .below ? "下方。" : "上方。")
         case .shownOverlappingField:
-            return "已聚焦文本输入框，但屏幕两侧都放不下键盘，键盘会遮住部分输入框；可以缩小输入框所在窗口或缩小键盘。"
+            return "键盘遮住了输入框，可拖动或缩小键盘。"
         case .alreadyShown:
             return "已聚焦文本输入框，键盘已显示。"
         case .suppressedByManualHide:
-            return "已聚焦文本输入框，但键盘被手动关闭，本次聚焦不再自动弹出。"
+            return "键盘已手动关闭，本次聚焦期间暂停自动显示。"
         case .userPositioned:
             return "已聚焦文本输入框，键盘是你手动打开或摆放的，自动逻辑不会再移动或缩放它，直到焦点离开该输入框。"
         case .notTextInput:
@@ -104,10 +104,9 @@ public enum AutoKeyboardStatus {
     /// Suppression by a physical keyboard. The message names every device that
     /// counted, so the user can decide whether ignoring the check is safe.
     public static func suppressedMessage(devices: [KeyboardDeviceInfo]) -> String {
-        let names = devices.map(describe).joined(separator: "、")
-        let detail = names.isEmpty ? "未识别到设备名" : names
-        return "检测到外接实体键盘（\(detail)），自动弹出不生效。"
-            + "如果这个键盘当前并未在使用，可在「虚拟键盘」设置中打开「忽略外接键盘检查」并勾选该键盘。"
+        let names = devices.map(\.product).joined(separator: "、")
+        let title = names.isEmpty ? "外接键盘已连接" : "外接键盘已连接（\(names)）"
+        return "\(title)，已暂停自动显示。可在「忽略外接键盘检查」中选择设备。"
     }
 
     /// `Product (VID:PID)` — enough for the user to match a device in System

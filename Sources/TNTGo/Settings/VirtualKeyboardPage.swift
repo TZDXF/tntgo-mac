@@ -11,7 +11,7 @@ struct VirtualKeyboardPage: View {
             SettingsCard("虚拟键盘") {
                 SettingsRows.settingsToggle(
                     "显示虚拟键盘",
-                    detail: model.touchPanelsAvailable ? "iPhone 26 键布局（字母 / 123 / #+=），支持长按变体字符" : "需要已连接的原生触屏",
+                    detail: model.touchPanelsAvailable ? nil : "需要已连接的原生触屏",
                     isOn: $model.virtualKeyboardVisible
                 )
                 .disabled(!model.touchPanelsAvailable)
@@ -23,10 +23,7 @@ struct VirtualKeyboardPage: View {
                         model.resetVirtualPanels()
                     }
                 }
-                Text("拖动顶部移动，拖动底边缩放。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(2)
+                SettingsRows.captionNote("拖动顶部移动，拖动底边缩放。")
             }
 
             SettingsCard("自动显示虚拟键盘") {
@@ -43,7 +40,6 @@ struct VirtualKeyboardPage: View {
                 Divider()
                 SettingsRows.settingsToggle(
                     "忽略外接键盘检查",
-                    detail: "打开后，只忽略下方勾选的实体键盘",
                     isOn: $model.autoKeyboardIgnoresExternalKeyboards
                 )
                 if model.autoKeyboardIgnoresExternalKeyboards {
@@ -52,16 +48,8 @@ struct VirtualKeyboardPage: View {
                 }
                 if let status = model.autoKeyboardStatus {
                     Divider()
-                    Text(status)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                    SettingsRows.captionNote(status)
                 }
-                Text("需要辅助功能权限；不读取输入内容。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(2)
             }
         }
     }
@@ -69,10 +57,10 @@ struct VirtualKeyboardPage: View {
     @ViewBuilder
     private var externalKeyboardList: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("已连接的外接实体键盘")
+            Text("选择要忽略的外接键盘")
                 .font(.callout.weight(.medium))
             if model.externalKeyboards.isEmpty {
-                SettingsRows.captionNote("暂未检测到外接实体键盘。连接后会显示在这里。")
+                SettingsRows.captionNote("未检测到外接键盘。")
             } else {
                 VStack(spacing: 0) {
                     ForEach(model.externalKeyboards, id: \.persistentIdentifier) { device in
@@ -83,9 +71,6 @@ struct VirtualKeyboardPage: View {
                     }
                 }
             }
-            SettingsRows.captionNote(
-                "只按设备是否存在判断，不读取按键。勾选结果会保存，键盘重新连接后仍然有效。"
-            )
         }
     }
 
@@ -98,7 +83,7 @@ struct VirtualKeyboardPage: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(device.product)
                     .font(.body)
-                Text(keyboardDetail(device))
+                Text(device.transport.uppercased())
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -115,13 +100,5 @@ struct VirtualKeyboardPage: View {
             .accessibilityLabel("忽略 \(device.product)")
         }
         .padding(.vertical, 7)
-    }
-
-    private func keyboardDetail(_ device: KeyboardDeviceInfo) -> String {
-        var parts = [device.transport.uppercased()]
-        if let vendor = device.vendorID, let product = device.productID {
-            parts.append(String(format: "0x%04X:0x%04X", vendor, product))
-        }
-        return parts.joined(separator: " · ")
     }
 }

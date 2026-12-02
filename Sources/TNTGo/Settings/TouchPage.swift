@@ -18,10 +18,6 @@ struct TouchPage: View {
                 }
                 Divider()
                 HStack {
-                    Text("需要 macOS 27；首次使用需批准系统扩展。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     if model.nativeTouchNeedsApproval {
                         Button("打开系统设置批准") {
@@ -42,13 +38,13 @@ struct TouchPage: View {
 
             if model.nativeTouchActive {
                 SettingsCard("原生触屏手势") {
-                    Link("打开系统设置中的「触控显示屏」",
+                    Link("打开「触控显示屏」设置",
                          destination: URL(string: "settings-navigation://com.apple.Settings.Touch")!)
                 }
             }
 
             SettingsCard("手写笔") {
-                SettingsRows.settingsToggle("启用手写笔", detail: "支持压感和倾角", isOn: $model.penEnabled)
+                SettingsRows.settingsToggle("启用手写笔", isOn: $model.penEnabled)
             }
 
             SettingsCard("触摸提示") {

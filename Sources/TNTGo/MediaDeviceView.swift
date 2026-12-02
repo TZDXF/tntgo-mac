@@ -7,13 +7,8 @@ struct MediaDeviceView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("摄像头与麦克风")
-                    .font(.title2.weight(.semibold))
-                Text("TNT go 使用标准 UVC 摄像头和 USB 音频，可在 FaceTime、会议软件及其他 Mac 应用中直接选择。")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
+            Text("摄像头与麦克风")
+                .font(.title2.weight(.semibold))
 
             HStack(spacing: 20) {
                 deviceSummary(
@@ -90,7 +85,7 @@ struct MediaDeviceView: View {
                     .textSelection(.enabled)
             }
 
-            Text("测试仅在手动开启后采集，关闭面板即停止；不保存或上传音视频。这里不会修改其他 App 的设备选择。")
+            Text("关闭面板即停止测试。音视频不会保存或上传。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

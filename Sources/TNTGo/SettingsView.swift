@@ -87,13 +87,8 @@ struct SettingsView: View {
                         .foregroundStyle(Color.accentColor)
                         .frame(width: 42, height: 42)
                         .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(currentPage.title)
-                            .font(.title2.weight(.semibold))
-                        Text(currentPage.subtitle)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(currentPage.title)
+                        .font(.title2.weight(.semibold))
                     Spacer()
                 }
                 .padding(.horizontal, 28)
@@ -145,7 +140,7 @@ struct SettingsView: View {
         case .trackpad:
             TrackpadPage(model: model)
         case .pencil:
-            PencilPage(model: model, pencil: model.pencil, pen: model.penStatus)
+            PencilPage(model: model, pencil: model.pencil)
         case .devices:
             DevicesPage(
                 model: model,

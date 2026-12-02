@@ -84,30 +84,23 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         }
     }
 
-    var detailText: String {
+    var detailText: String? {
         switch state.request {
-        case .pending(let operation):
-            return "正在\(operation.title)系统扩展"
-        case .awaitingApproval(let operation):
-            return "请在系统设置中确认\(operation.title)驱动程序扩展"
+        case .pending, .awaitingApproval:
+            return nil
         case .restartRequired(let operation):
             return "重启 Mac 后将完成\(operation.title)"
         case .failed(_, let reason):
             return reason
         case nil: break
         }
-        if hasLoadedDriver, embeddedExtensionURL == nil {
-            return "当前应用未包含驱动，可前往系统设置停用已加载的驱动"
-        }
         switch state.runtime {
         case .unavailable(let reason):
             return reason
-        case .inactive:
-            return "安装并启用驱动后可使用原生触屏"
         case .hoverFilterActive:
             return "更新驱动并重新连接后可启用原生触屏"
-        case .active:
-            return "正在使用原生直接触控"
+        case .inactive, .active:
+            return nil
         }
     }
 

@@ -5,24 +5,14 @@ import TNTCore
 
 struct PencilDrawingBoard: View {
     let samples: PassthroughSubject<PenInputSample, Never>
-    let sample: PenInputSample?
-    let pressure: UInt16
-    let isActive: Bool
-    let isInRange: Bool
 
     @State private var clearRequest = 0
     @State private var undoRequest = 0
 
-    private var normalizedPressure: Double {
-        min(max(Double(pressure) / Double(PenReport.maximumPressure), 0), 1)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Text("用笔或鼠标书写，笔迹随压感变化。")
-                    .font(.callout)
-                Spacer(minLength: 8)
+                Spacer()
                 Button("撤销", systemImage: "arrow.uturn.backward") {
                     undoRequest += 1
                 }
@@ -46,38 +36,6 @@ struct PencilDrawingBoard: View {
                     .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
             }
             .accessibilityLabel("手写笔压感画板")
-
-            VStack(spacing: 7) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(isActive ? Color.green : (isInRange ? Color.orange : Color.secondary))
-                        .frame(width: 7, height: 7)
-                    Text(isActive ? "正在书写" : (isInRange ? "笔尖悬停" : "等待笔输入"))
-                        .font(.caption.weight(.medium))
-                    Spacer()
-                    Text("压感")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("\(pressure) / \(PenReport.maximumPressure)")
-                        .font(.caption.monospacedDigit())
-                    Text("(\(Int((normalizedPressure * 100).rounded()))%)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 46, alignment: .trailing)
-                }
-                ProgressView(value: normalizedPressure)
-                    .progressViewStyle(.linear)
-                    .tint(.accentColor)
-                    .accessibilityLabel("当前笔尖压力")
-                    .accessibilityValue("\(pressure)，共 \(PenReport.maximumPressure)")
-                HStack {
-                    Text(sample.map { "坐标  \($0.x), \($0.y)" } ?? "坐标  —, —")
-                    Spacer()
-                    Text("压力范围 0–4095")
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-            }
         }
     }
 }
@@ -238,7 +196,7 @@ private final class PencilCanvasView: NSView {
         }
 
         if strokes.isEmpty {
-            let text = "用笔在此处书写，感受压感变化" as NSString
+            let text = "用手写笔或鼠标书写" as NSString
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 13),
                 .foregroundColor: NSColor.secondaryLabelColor,

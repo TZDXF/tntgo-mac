@@ -1,4 +1,3 @@
-import AppKit
 import Combine
 @preconcurrency import CoreBluetooth
 import Foundation
@@ -13,10 +12,6 @@ import TNTCore
 ///   pairing, SDP, RFCOMM) and reports high-level events.
 /// - `PencilButtonGestureCoordinator` owns the button state machines shared
 ///   by both transports.
-///
-/// `handleClassicEvent(_:)` and the gesture handlers apply the events to the
-/// published state with the exact log strings and ordering the diagnostics
-/// view has always shown.
 @MainActor
 final class PencilBluetoothModel: NSObject, ObservableObject {
     enum Transport: String, Sendable {
@@ -28,7 +23,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         let id: String
         let name: String
         let transport: Transport
-        let detail: String
     }
 
     @Published private(set) var statusText = "尚未搜索"
@@ -39,12 +33,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     @Published private(set) var connectedName: String?
     @Published private(set) var batteryLevel: Int?
     @Published private(set) var chargingState: PencilChargingState = .unknown
-    @Published private(set) var buttonEventCount = 0
-    @Published private(set) var lastButtonEventAt: Date?
-    @Published private(set) var lastButtonGesture: PencilButtonGestureEvent?
     @Published private(set) var candidates: [Candidate] = []
-    @Published private(set) var services: [String] = []
-    @Published private(set) var logLines: [String] = []
     @Published private(set) var pairingNumericValue: UInt32?
     @Published private(set) var pairingNeedsConfirmation = false
     @Published private(set) var pairingNeedsPIN = false
@@ -68,7 +57,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
     private var wantsBLEScan = false
     private var bleTarget: CBPeripheral?
     private var bleCandidates: [UUID: CBPeripheral] = [:]
-    private var bleRSSI: [UUID: Int] = [:]
     private var scanStopTimer: Timer?
     private var reconnectTimer: Timer?
     private var chargingStateTimer: Timer?
@@ -156,9 +144,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         pairingNeedsConfirmation = false
         pairingNeedsPIN = false
         candidates.removeAll()
-        services.removeAll()
         bleCandidates.removeAll()
-        bleRSSI.removeAll()
         classic.clearCandidates()
         hasReportedNoMatch = false
         wantsBLEScan = true
@@ -216,7 +202,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         connectedName = nil
         batteryLevel = nil
         resetChargingObservation()
-        services.removeAll()
         statusText = "已断开"
         appendLog("已主动断开笔连接")
         lastError = nil
@@ -240,25 +225,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         classic.replyPIN(bytes)
         pairingNeedsPIN = false
         appendLog("已提交配对 PIN")
-    }
-
-    func copyDiagnostics() {
-        let text = (
-            ["状态：\(statusText)",
-             "已连接：\(isConnected ? "是" : "否")",
-             "连接名称：\(connectedName ?? "无")",
-             "电量：\(batteryLevel.map { "\($0)%" } ?? "未知")",
-             "充电状态：\(chargingStateDiagnosticText)",
-             "功能键事件：\(buttonEventCount)",
-             "最近手势：\(lastButtonGesture.map { "\($0.button.rawValue).\($0.gesture.rawValue)" } ?? "无")",
-             "服务："] +
-            services.map { "  \($0)" } +
-            ["日志："] +
-            logLines.map { "  \($0)" }
-        ).joined(separator: "\n")
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        statusText = "诊断信息已复制"
     }
 
     private func beginBLEScan() {
@@ -388,12 +354,10 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         for (uuid, peripheral) in bleCandidates {
             let name = displayName(for: peripheral)
             guard Self.matchesPeripheral(name: peripheral.name ?? "", peripheral: peripheral) else { continue }
-            let rssi = bleRSSI[uuid].map { "信号 \($0) dBm" } ?? "已配对，等待笔唤醒"
             result.append(Candidate(
                 id: uuid.uuidString,
                 name: name,
-                transport: .bluetoothLE,
-                detail: rssi
+                transport: .bluetoothLE
             ))
         }
         for (address, device) in classic.candidates {
@@ -402,8 +366,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
             result.append(Candidate(
                 id: address,
                 name: name,
-                transport: .bluetoothClassic,
-                detail: "地址 \(address)"
+                transport: .bluetoothClassic
             ))
         }
         candidates = result.sorted {
@@ -478,12 +441,7 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         }
     }
 
-    /// Gesture bookkeeping on the published feed, then the action hook. The
-    /// double-click de-duplication state lives in the coordinator.
     private func handleButtonGesture(_ event: PencilButtonGestureEvent) {
-        buttonEventCount += 1
-        lastButtonEventAt = Date()
-        lastButtonGesture = event
         appendLog("笔键手势：\(event.button.rawValue).\(event.gesture.rawValue)")
         onButtonGesture?(event)
     }
@@ -521,14 +479,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         chargingState = .unknown
     }
 
-    private var chargingStateDiagnosticText: String {
-        switch chargingState {
-        case .unknown: return "未知"
-        case .charging: return "正在充电"
-        case .notCharging: return "未充电"
-        }
-    }
-
     private func cacheName(_ name: String, for peripheral: CBPeripheral) {
         guard !name.isEmpty else { return }
         UserDefaults.standard.set(name, forKey: "PencilPeripheralName.\(peripheral.identifier.uuidString)")
@@ -538,8 +488,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         let entry = "\(formatter.string(from: Date())) \(line)"
-        logLines.append(entry)
-        if logLines.count > 80 { logLines.removeFirst(logLines.count - 80) }
         print("[Pencil] \(entry)")
     }
 
@@ -645,7 +593,6 @@ final class PencilBluetoothModel: NSObject, ObservableObject {
         case .sdpServicesDiscovered(let lines):
             isConnecting = false
             isConnected = true
-            services = lines
             appendLog("SDP 发现 \(lines.count) 个经典蓝牙服务")
             for line in lines { appendLog("  服务：\(line)") }
         case .serialPortWithoutRFCOMM:
@@ -697,7 +644,7 @@ extension PencilBluetoothModel: @preconcurrency CBCentralManagerDelegate {
         _ central: CBCentralManager,
         didDiscover peripheral: CBPeripheral,
         advertisementData: [String: Any],
-        rssi RSSI: NSNumber
+        rssi _: NSNumber
     ) {
         let localName = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? ""
         if !localName.isEmpty {
@@ -706,7 +653,6 @@ extension PencilBluetoothModel: @preconcurrency CBCentralManagerDelegate {
         let knownName = peripheral.name ?? localName
         if Self.matchesPeripheral(name: knownName, peripheral: peripheral) {
             bleCandidates[peripheral.identifier] = peripheral
-            bleRSSI[peripheral.identifier] = RSSI.intValue
             refreshCandidates()
         }
     }
@@ -722,7 +668,6 @@ extension PencilBluetoothModel: @preconcurrency CBCentralManagerDelegate {
         connectedName = peripheral.name ?? connectedName
         statusText = "已连接 \(connectedName ?? Self.peripheralName)"
         appendLog("CoreBluetooth 已连接：\(connectedName ?? Self.peripheralName)")
-        services.removeAll()
         beginChargingObservation()
         peripheral.delegate = self
         peripheral.discoverServices(nil)
@@ -800,10 +745,6 @@ extension PencilBluetoothModel: @preconcurrency CBPeripheralDelegate {
             return
         }
         let discovered = peripheral.services ?? []
-        services = discovered.map {
-            let uuid = $0.uuid.uuidString
-            return "\(uuid) · \(Self.serviceName($0.uuid))"
-        }
         appendLog("发现 \(discovered.count) 个 GATT 服务")
         for service in discovered {
             peripheral.discoverCharacteristics(nil, for: service)

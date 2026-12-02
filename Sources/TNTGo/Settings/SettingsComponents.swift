@@ -29,20 +29,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         }
     }
 
-    var subtitle: String {
-        switch self {
-        case .general: "启动与手势"
-        case .keyboard: "实体键盘"
-        case .virtualKeyboard: "悬浮键盘与自动显示"
-        case .touch: "触屏模式与手势"
-        case .touchOrigin: "悬浮触控板与指针速度"
-        case .trackpad: "指针、滚动与手势"
-        case .pencil: "连接、输入与笔键"
-        case .devices: "设备状态与音视频"
-        case .permissions: "输入控制权限"
-        }
-    }
-
     var icon: String {
         switch self {
         case .general: "gearshape"
@@ -108,7 +94,7 @@ struct StatusBadge: View {
 }
 
 /// Row builders shared by every settings page. Pages own their specialized
-/// rows (shortcuts, battery details, pencil actions) privately.
+/// rows (shortcuts, device state, pencil actions) privately.
 enum SettingsRows {
     static func settingsLabel(_ title: String, detail: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -170,22 +156,6 @@ enum SettingsRows {
             }
             Slider(value: value, in: range)
                 .labelsHidden()
-        }
-    }
-
-    static func gestureRow(_ title: String, detail: String, systemImage: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .frame(width: 24, height: 24)
-            Text(title)
-                .font(.callout)
-            Spacer()
-            Text(detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.trailing)
         }
     }
 
