@@ -4,21 +4,20 @@ import CoreMedia
 import Foundation
 
 struct MediaCaptureResult {
-    let running: Bool
+    let cameraRunning: Bool
+    let microphoneRunning: Bool
     let cameraError: String?
     let microphoneError: String?
 }
 
 /// Owns all mutable AVCapture state. Configuration and sample delivery use separate serial queues.
 final class MediaCapturePipeline: NSObject {
-    let session = AVCaptureSession()
+    let cameraSession = AVCaptureSession()
+    private let microphoneSession = AVCaptureSession()
     var onLevel: (Float) -> Void = { _ in }
 
     private let captureQueue = DispatchQueue(label: "dev.tntgo.mac.media.capture")
     private let audioQueue = DispatchQueue(label: "dev.tntgo.mac.media.audio")
-    private var cameraInput: AVCaptureDeviceInput?
-    private var microphoneInput: AVCaptureDeviceInput?
-    private var audioOutput: AVCaptureAudioDataOutput?
 
     func configure(
         camera requestedCamera: AVCaptureDevice?,
@@ -30,85 +29,21 @@ final class MediaCapturePipeline: NSObject {
         captureQueue.async {
             var cameraError: String?
             var microphoneError: String?
-
-            self.session.beginConfiguration()
-            if self.session.canSetSessionPreset(.high) {
-                self.session.sessionPreset = .high
-            }
-
-            if enableCamera {
-                if self.cameraInput == nil {
-                    if let requestedCamera {
-                        do {
-                            let input = try AVCaptureDeviceInput(device: requestedCamera)
-                            if self.session.canAddInput(input) {
-                                self.session.addInput(input)
-                                self.cameraInput = input
-                            } else {
-                                cameraError = "无法把 TNT go 摄像头加入采集会话。"
-                            }
-                        } catch {
-                            cameraError = "摄像头打开失败：\(error.localizedDescription)"
-                        }
-                    } else {
-                        cameraError = "TNT go 摄像头已断开。"
-                    }
-                }
-            } else if let cameraInput = self.cameraInput {
-                self.session.removeInput(cameraInput)
-                self.cameraInput = nil
-            }
-
-            if enableMicrophone {
-                if self.microphoneInput == nil {
-                    if let requestedMicrophone {
-                        do {
-                            let input = try AVCaptureDeviceInput(device: requestedMicrophone)
-                            if self.session.canAddInput(input) {
-                                self.session.addInput(input)
-                                self.microphoneInput = input
-                            } else {
-                                microphoneError = "无法把 TNT go 麦克风加入采集会话。"
-                            }
-                        } catch {
-                            microphoneError = "麦克风打开失败：\(error.localizedDescription)"
-                        }
-                    } else {
-                        microphoneError = "TNT go 麦克风已断开。"
-                    }
-                }
-                if self.microphoneInput != nil && self.audioOutput == nil {
-                    let output = AVCaptureAudioDataOutput()
-                    output.setSampleBufferDelegate(self, queue: self.audioQueue)
-                    if self.session.canAddOutput(output) {
-                        self.session.addOutput(output)
-                        self.audioOutput = output
-                    } else {
-                        output.setSampleBufferDelegate(nil, queue: nil)
-                        microphoneError = "无法启用麦克风电平检测。"
-                    }
-                }
-            } else {
-                if let audioOutput = self.audioOutput {
-                    self.session.removeOutput(audioOutput)
-                    audioOutput.setSampleBufferDelegate(nil, queue: nil)
-                    self.audioOutput = nil
-                }
-                if let microphoneInput = self.microphoneInput {
-                    self.session.removeInput(microphoneInput)
-                    self.microphoneInput = nil
-                }
-            }
-            self.session.commitConfiguration()
-
-            let shouldRun = (enableCamera && cameraError == nil) || (enableMicrophone && microphoneError == nil)
-            if shouldRun && !self.session.isRunning {
-                self.session.startRunning()
-            } else if !shouldRun && self.session.isRunning {
-                self.session.stopRunning()
-            }
+            let cameraReady = self.configureCamera(
+                requestedCamera,
+                enabled: enableCamera,
+                error: &cameraError
+            )
+            let microphoneReady = self.configureMicrophone(
+                requestedMicrophone,
+                enabled: enableMicrophone,
+                error: &microphoneError
+            )
+            self.updateRunningState(self.cameraSession, shouldRun: cameraReady)
+            self.updateRunningState(self.microphoneSession, shouldRun: microphoneReady)
             completion(MediaCaptureResult(
-                running: self.session.isRunning,
+                cameraRunning: self.cameraSession.isRunning,
+                microphoneRunning: self.microphoneSession.isRunning,
                 cameraError: cameraError,
                 microphoneError: microphoneError
             ))
@@ -117,9 +52,114 @@ final class MediaCapturePipeline: NSObject {
 
     func shutdown() {
         captureQueue.sync {
-            if session.isRunning {
-                session.stopRunning()
+            if cameraSession.isRunning { cameraSession.stopRunning() }
+            if microphoneSession.isRunning { microphoneSession.stopRunning() }
+        }
+    }
+
+    private func configureCamera(
+        _ device: AVCaptureDevice?,
+        enabled: Bool,
+        error: inout String?
+    ) -> Bool {
+        cameraSession.beginConfiguration()
+        if cameraSession.canSetSessionPreset(.hd1280x720) {
+            cameraSession.sessionPreset = .hd1280x720
+        } else if cameraSession.canSetSessionPreset(.medium) {
+            cameraSession.sessionPreset = .medium
+        }
+        let currentInput = cameraSession.inputs.compactMap { $0 as? AVCaptureDeviceInput }.first
+        if currentInput?.device.uniqueID == device?.uniqueID,
+           currentInput != nil,
+           (!enabled || device != nil) {
+            cameraSession.commitConfiguration()
+            return enabled
+        }
+        for input in cameraSession.inputs { cameraSession.removeInput(input) }
+        if enabled {
+            if let device {
+                do {
+                    let input = try AVCaptureDeviceInput(device: device)
+                    if cameraSession.canAddInput(input) {
+                        cameraSession.addInput(input)
+                    } else {
+                        error = "无法把 TNT go 摄像头加入采集会话。"
+                    }
+                } catch let captureError {
+                    error = "摄像头打开失败：\(captureError.localizedDescription)"
+                }
+            } else {
+                error = "TNT go 摄像头已断开。"
             }
+        }
+        cameraSession.commitConfiguration()
+        return enabled && cameraSession.inputs.contains {
+            ($0 as? AVCaptureDeviceInput)?.device.uniqueID == device?.uniqueID
+        }
+    }
+
+    private func configureMicrophone(
+        _ device: AVCaptureDevice?,
+        enabled: Bool,
+        error: inout String?
+    ) -> Bool {
+        microphoneSession.beginConfiguration()
+        let currentInput = microphoneSession.inputs.compactMap { $0 as? AVCaptureDeviceInput }.first
+        let hasAudioOutput = microphoneSession.outputs.contains { $0 is AVCaptureAudioDataOutput }
+        if currentInput?.device.uniqueID == device?.uniqueID,
+           currentInput != nil,
+           hasAudioOutput,
+           (!enabled || device != nil) {
+            microphoneSession.commitConfiguration()
+            return enabled
+        }
+        for output in microphoneSession.outputs {
+            if let audioOutput = output as? AVCaptureAudioDataOutput {
+                audioOutput.setSampleBufferDelegate(nil, queue: nil)
+            }
+            microphoneSession.removeOutput(output)
+        }
+        for input in microphoneSession.inputs { microphoneSession.removeInput(input) }
+        if enabled {
+            if let device {
+                do {
+                    let input = try AVCaptureDeviceInput(device: device)
+                    let output = AVCaptureAudioDataOutput()
+                    output.audioSettings = [
+                        AVFormatIDKey: kAudioFormatLinearPCM,
+                        AVLinearPCMIsFloatKey: true,
+                        AVLinearPCMBitDepthKey: 32,
+                        AVLinearPCMIsNonInterleaved: false,
+                        AVLinearPCMIsBigEndianKey: false,
+                        AVSampleRateKey: 48_000,
+                        AVNumberOfChannelsKey: 2
+                    ]
+                    output.setSampleBufferDelegate(self, queue: audioQueue)
+                    if microphoneSession.canAddInput(input), microphoneSession.canAddOutput(output) {
+                        microphoneSession.addInput(input)
+                        microphoneSession.addOutput(output)
+                    } else {
+                        output.setSampleBufferDelegate(nil, queue: nil)
+                        error = "无法启用 TNT go 麦克风电平检测。"
+                    }
+                } catch let captureError {
+                    error = "麦克风打开失败：\(captureError.localizedDescription)"
+                }
+            } else {
+                error = "TNT go 麦克风已断开。"
+            }
+        }
+        microphoneSession.commitConfiguration()
+        return enabled && microphoneSession.inputs.contains {
+            ($0 as? AVCaptureDeviceInput)?.device.uniqueID == device?.uniqueID
+        } && microphoneSession.outputs.contains { $0 is AVCaptureAudioDataOutput }
+    }
+
+    private func updateRunningState(_ session: AVCaptureSession, shouldRun: Bool) {
+        if shouldRun && !session.isRunning {
+            session.startRunning()
+        } else if !shouldRun && session.isRunning {
+            session.stopRunning()
         }
     }
 }

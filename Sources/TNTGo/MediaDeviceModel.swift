@@ -14,7 +14,7 @@ final class MediaDeviceModel: NSObject, ObservableObject {
     @Published private(set) var microphoneLevel: Float = 0
     @Published var lastError: String?
 
-    var captureSession: AVCaptureSession { pipeline.session }
+    var captureSession: AVCaptureSession { pipeline.cameraSession }
 
     private static let cameraModelID = "UVC Camera VendorID_3034 ProductID_1383"
     private static let microphoneIDPrefix = "AppleUSBAudioEngine:deltainno:Smartisan TNT go:"
@@ -229,8 +229,8 @@ final class MediaDeviceModel: NSObject, ObservableObject {
                 guard let self else { return }
                 if result.cameraError != nil { self.wantsCamera = false }
                 if result.microphoneError != nil { self.wantsMicrophone = false }
-                self.cameraRunning = self.wantsCamera && result.running
-                self.microphoneRunning = self.wantsMicrophone && result.running
+                self.cameraRunning = self.wantsCamera && result.cameraRunning
+                self.microphoneRunning = self.wantsMicrophone && result.microphoneRunning
                 if !self.microphoneRunning { self.microphoneLevel = 0 }
                 if let error = result.cameraError ?? result.microphoneError {
                     self.lastError = error
