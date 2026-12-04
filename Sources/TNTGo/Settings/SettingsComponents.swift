@@ -12,6 +12,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case pencil
     case devices
     case permissions
+    case about
 
     var id: String { rawValue }
 
@@ -26,6 +27,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .pencil: "手写笔"
         case .devices: "设备"
         case .permissions: "权限"
+        case .about: "关于"
         }
     }
 
@@ -40,6 +42,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .pencil: "pencil.tip"
         case .devices: "display"
         case .permissions: "lock.shield"
+        case .about: "info.circle"
         }
     }
 }

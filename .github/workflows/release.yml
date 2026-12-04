@@ -1,0 +1,48 @@
+name: Notarize and publish macOS release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tntgo-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    environment: release
+    runs-on: [self-hosted, macOS, ARM64, tntgo-release]
+    timeout-minutes: 120
+    env:
+      TNTGO_SIGN_IDENTITY: ${{ vars.TNTGO_SIGN_IDENTITY }}
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+      TNTGO_APP_PROFILE: ${{ vars.TNTGO_APP_PROFILE }}
+      TNTGO_DEXT_PROFILE: ${{ vars.TNTGO_DEXT_PROFILE }}
+      DISPLAY_UUID: ${{ vars.TNTGO_DISPLAY_UUID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test and build
+        shell: zsh {0}
+        run: |
+          set -euo pipefail
+          : "${DISPLAY_UUID:?Configure TNTGO_DISPLAY_UUID in the release environment}"
+          : "${TNTGO_SIGN_IDENTITY:?Configure the Developer ID signing identity}"
+          swift test
+          Scripts/build-app.sh release
+          version="$(plutil -extract CFBundleShortVersionString raw 'dist/TNT Go.app/Contents/Info.plist')"
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+      - name: Notarize and staple
+        run: Scripts/notarize-release.sh
+      - name: Sign update and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: zsh {0}
+        run: |
+          set -euo pipefail
+          Scripts/package-update.sh
+          out="dist/releases/$GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" "$out/appcast.xml" "$out/TNTGo-${GITHUB_REF_NAME#v}.zip" --verify-tag --generate-notes --latest

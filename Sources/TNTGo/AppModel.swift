@@ -240,6 +240,7 @@ final class AppModel: ObservableObject {
     /// the per-device list in the virtual-keyboard settings pane.
     @Published private(set) var externalKeyboards: [KeyboardDeviceInfo] = []
 
+    @Published private(set) var connection = TNTGoConnection.notDetected
     @Published private(set) var touchConnected = false
     @Published private(set) var trackpadConnected = false
     @Published private(set) var trackpadActive = false
@@ -573,6 +574,8 @@ final class AppModel: ObservableObject {
         // Only publish what actually changed: the 2 s poll runs even when the
         // machine is idle, and unconditional writes to @Published properties
         // re-render the settings window on every tick.
+        let nextConnection = TNTGoConnection.read()
+        if nextConnection != connection { connection = nextConnection }
         let wasEventPostingGranted = eventPostingGranted
         let nextInputMonitoring = permissions.inputMonitoringGranted
         let nextEventPosting = permissions.eventPostingGranted

@@ -1,9 +1,11 @@
 import AppKit
 import Combine
 import SwiftUI
+import Sparkle
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let updates = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
     private var model: AppModel?
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
@@ -14,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pencilBatteryMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Bundle.main.bundleURL.pathExtension == "app" { updates.startUpdater() }
         let model = AppModel()
         self.model = model
         setupStatusItem(model)
@@ -56,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             window.title = "TNT go 设置"
             window.minSize = NSSize(width: 760, height: 560)
-            window.contentViewController = NSHostingController(rootView: SettingsView(model: model))
+            window.contentViewController = NSHostingController(rootView: SettingsView(model: model, updates: updates))
             window.setContentSize(NSSize(width: 820, height: 640))
             window.isReleasedWhenClosed = false
             window.center()

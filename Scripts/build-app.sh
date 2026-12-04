@@ -7,14 +7,18 @@ if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]
 fi
 
 CONFIGURATION="${1:-release}"
+VERSION="0.1.0"
 APP="dist/TNT Go.app"
 swift build -c "$CONFIGURATION" --product TNTGo
+BIN_DIR="$(swift build -c "$CONFIGURATION" --show-bin-path)"
 Scripts/build-blackhole.sh
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp ".build/$CONFIGURATION/TNTGo" "$APP/Contents/MacOS/TNTGo"
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+cp "$BIN_DIR/TNTGo" "$APP/Contents/MacOS/TNTGo"
 cp -R "dist/TNTGo.driver" "$APP/Contents/Resources/TNTGo.driver"
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -26,8 +30,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>TNT go</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.9.0</string>
-    <key>CFBundleVersion</key><string>12</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>SUFeedURL</key><string>https://github.com/TZDXF/tntgo-mac/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>0V/aIWCETZ+JJ7/0UKOlXeDh9wT9AN+Wd5zW5KUIm7Y=</string>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUAutomaticallyUpdate</key><true/>
     <key>LSMinimumSystemVersion</key><string>27.0</string>
     <key>LSUIElement</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -50,6 +59,13 @@ elif LOCAL_HASH="$(security find-identity login.keychain-db 2>/dev/null | sed -n
 else
     SIGN_IDENTITY='-'
 fi
+
+SPARKLE="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+for component in "$SPARKLE"/XPCServices/*.xpc "$SPARKLE/Updater.app" "$SPARKLE/Autoupdate" "$SPARKLE"; do
+    codesign --force --options runtime --sign "$SIGN_IDENTITY" --preserve-metadata=identifier,entitlements "$component"
+done
+sparkle_licenses=(.build/artifacts/*/Sparkle/LICENSE)
+cp "$sparkle_licenses[1]" "$APP/Contents/Resources/Sparkle-LICENSE"
 
 # An automatically discovered local self-signed certificate is useful for
 # preserving main-app TCC grants, but DriverKit developer mode expects the

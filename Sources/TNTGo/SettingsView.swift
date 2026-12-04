@@ -1,4 +1,5 @@
 import SwiftUI
+import Sparkle
 import TNTCore
 
 /// The settings shell: sidebar navigation, page header and the shared error
@@ -8,6 +9,7 @@ import TNTCore
 /// of waiting for `AppModel`'s poll.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    let updates: SPUStandardUpdaterController
     @State private var selectedPage: SettingsPage? = .general
 
     private var currentPage: SettingsPage {
@@ -150,6 +152,8 @@ struct SettingsView: View {
             )
         case .permissions:
             PermissionsPage(model: model)
+        case .about:
+            AboutPage(updates: updates)
         }
     }
 }

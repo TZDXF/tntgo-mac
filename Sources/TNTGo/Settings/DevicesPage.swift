@@ -17,6 +17,8 @@ struct DevicesPage: View {
     var body: some View {
         Group {
             SettingsCard("Smartisan TNT go") {
+                connectionStatus
+                Divider()
                 deviceStatusRow(
                     "触屏",
                     detail: model.touchConnected && !model.touchActive ? "请在「触屏」中启用原生触屏" : nil,
@@ -117,6 +119,50 @@ struct DevicesPage: View {
         } message: {
             Text("将切回设备扬声器，声音会短暂中断。")
         }
+    }
+
+    private var connectionStatus: some View {
+        let title: String
+        let detail: String?
+        switch model.connection {
+        case .connected:
+            title = "视频与 USB 数据已连接"
+            detail = nil
+        case .displayOnly:
+            title = "画面已连接，USB 数据未连接"
+            detail = "请重新插拔 USB-C 线，或使用支持视频和数据的线直连 Mac。"
+        case .noVideo:
+            title = "USB 数据已连接，画面未连接"
+            detail = "请重新插拔 USB-C 线，或改用支持视频的线和接口。"
+        case .videoDidNotReconnect:
+            title = "Mac 重启后画面尚未恢复"
+            detail = "请重新插拔 USB-C 线。"
+        case .portWithoutVideo:
+            title = "当前 Mac 接口不支持视频输出"
+            detail = "请改用支持视频输出的接口。"
+        case .usb2OnlyCable:
+            title = "当前 USB-C 线不支持视频"
+            detail = "请更换支持视频的 USB-C 线。"
+        case .notDetected:
+            title = "未检测到 TNT go"
+            detail = nil
+        }
+        let (symbol, color): (String, Color) = switch model.connection {
+        case .connected: ("checkmark.circle.fill", .green)
+        case .notDetected: ("circle", .secondary)
+        default: ("exclamationmark.circle.fill", .orange)
+        }
+        return HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .foregroundStyle(color)
+                .frame(width: 24)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.callout.weight(.medium))
+                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var batteryIcon: String {

@@ -6,6 +6,16 @@
 显示、摄像头和音频由 macOS 驱动处理。TNT go 提供 DriverKit 原生触屏驱动，
 并处理触控板 HID 报告及实体键盘 Fn 快捷键。
 
+本项目通过独立的 macOS App 分发，不再通过 Mac App Store 发布。App 随附基于 BlackHole 的音频驱动，可在设备设置中安装。
+
+## GitHub 版本与更新
+
+在「设置 → 关于」可查看版本、手动检查更新，以及调整后台检查和自动安装选项。更新来自 [GitHub Releases](https://github.com/TZDXF/tntgo-mac/releases)，由 Sparkle 验证签名。
+
+发布新版时，递增 `Scripts/build-app.sh` 中的 `VERSION`，提交后推送对应版本标签。GitHub Actions 自动完成测试、签名、公证及 GitHub Release 发布。首次使用需[配置发布机和 Apple 公证凭据](Docs/Notarization.md)。
+
+生成更新使用发布机钥匙串中账号为 `dev.tntgo.mac` 的 Sparkle Ed25519 密钥。迁移发布机时须安全迁移同一密钥，以便已安装的客户端继续验证新版。
+
 ## 当前功能
 
 - 菜单栏常驻 App、设备状态、权限检测、自动重试和热插拔处理。
