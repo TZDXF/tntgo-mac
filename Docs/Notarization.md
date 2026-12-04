@@ -1,6 +1,6 @@
 # GitHub Release 与 Apple 公证
 
-推送与 App 版本一致的标签（例如 `v0.1.0`）会触发发布。GitHub Actions 在专用 Apple 芯片 Mac 上运行测试，构建 App，签名并提交 Apple 公证。Apple 返回 Accepted 后，脚本将票据附加到 App 并验证，然后 Sparkle 为最终 ZIP 和更新清单签名，CI 将两个文件一起发布为 Latest。
+推送与 App 版本一致的标签（例如 `v0.1.0`）会触发发布。GitHub Actions 在专用 Apple 芯片 Mac 上测试、构建并签名，再向 Apple 提交 App 公证。脚本为 App 附加公证票据后，将它打包到带有「应用程序」快捷方式的 DMG 并对 DMG 签名、公证和附票。Sparkle 为自动更新用的 ZIP 和更新清单签名。GitHub Actions 将 DMG、ZIP 和 `appcast.xml` 一并发布到 GitHub Releases，并标记为 Latest。
 
 ## 本机发布环境
 
@@ -29,6 +29,6 @@ Scripts/notarize-release.sh
 Scripts/package-update.sh
 ```
 
-最终 ZIP 和 appcast.xml 位于 `dist/releases/v版本号/`。钥匙串公证配置使用其他名称时，可设置 `TNTGO_NOTARY_PROFILE`。
+最终的 DMG、ZIP 和 `appcast.xml` 位于 `dist/releases/v版本号/`。钥匙串公证配置使用其他名称时，可设置 `TNTGO_NOTARY_PROFILE`。
 
 [Apple 公证文档](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [DriverKit 分发权限](https://developer.apple.com/contact/request/system-extension/)

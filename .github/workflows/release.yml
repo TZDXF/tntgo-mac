@@ -35,7 +35,7 @@ jobs:
           Scripts/build-app.sh release
           version="$(plutil -extract CFBundleShortVersionString raw 'dist/TNT Go.app/Contents/Info.plist')"
           [[ "$GITHUB_REF_NAME" == "v$version" ]]
-      - name: Notarize and staple
+      - name: Notarize app and build notarized DMG
         run: Scripts/notarize-release.sh
       - name: Sign update and publish GitHub Release
         env:
@@ -45,4 +45,7 @@ jobs:
           set -euo pipefail
           Scripts/package-update.sh
           out="dist/releases/$GITHUB_REF_NAME"
-          gh release create "$GITHUB_REF_NAME" "$out/appcast.xml" "$out/TNTGo-${GITHUB_REF_NAME#v}.zip" --verify-tag --generate-notes --latest
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" \
+            "$out/TNTGo-$version.dmg" "$out/TNTGo-$version.zip" "$out/appcast.xml" \
+            --verify-tag --generate-notes --latest

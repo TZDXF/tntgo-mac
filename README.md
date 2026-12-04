@@ -10,7 +10,7 @@
 
 ## GitHub 版本与更新
 
-在「设置 → 关于」可查看版本、手动检查更新，以及调整后台检查和自动安装选项。更新来自 [GitHub Releases](https://github.com/TZDXF/tntgo-mac/releases)，由 Sparkle 验证签名。
+手动安装时，从 GitHub Releases 下载 DMG，打开后将 `TNT Go.app` 拖到「应用程序」。已安装的用户可在「设置 → 关于」查看版本、检查更新，以及调整后台检查和自动安装选项。Sparkle 会验证更新签名。[GitHub Releases](https://github.com/TZDXF/tntgo-mac/releases)
 
 发布新版时，递增 `Scripts/build-app.sh` 中的 `VERSION`，提交后推送对应版本标签。GitHub Actions 自动完成测试、签名、公证及 GitHub Release 发布。首次使用需[配置发布机和 Apple 公证凭据](Docs/Notarization.md)。
 
