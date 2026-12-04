@@ -7,7 +7,8 @@ BINARY="tntgo-probe"
 
 swift build --product "$BINARY"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "Resources/Icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp ".build/debug/$BINARY" "$APP/Contents/MacOS/$BINARY"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -17,6 +18,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>CFBundleExecutable</key><string>tntgo-probe</string>
     <key>CFBundleIdentifier</key><string>dev.tntgo.mac.probe</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>TNT Go Probe</string>
     <key>CFBundlePackageType</key><string>APPL</string>

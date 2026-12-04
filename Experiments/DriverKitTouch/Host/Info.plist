@@ -6,6 +6,7 @@
     <key>CFBundleDisplayName</key><string>TNT Touch Validation</string>
     <key>CFBundleExecutable</key><string>TNTTouchValidation</string>
     <key>CFBundleIdentifier</key><string>dev.tntgo.mac.touchvalidation</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>TNT Touch Validation</string>
     <key>CFBundlePackageType</key><string>APPL</string>

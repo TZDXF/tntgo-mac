@@ -76,6 +76,7 @@ fi
 
 sed "s/__DISPLAY_UUID__/$DISPLAY_UUID/g" "$ROOT/Driver/Info.plist" > "$DEXT/Info.plist"
 cp "$ROOT/Host/Info.plist" "$APP/Contents/Info.plist"
+cp "$REPO/Resources/Icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 plutil -lint "$DEXT/Info.plist" "$APP/Contents/Info.plist"
 
 MACOS_SDK=$(xcrun --sdk macosx --show-sdk-path)

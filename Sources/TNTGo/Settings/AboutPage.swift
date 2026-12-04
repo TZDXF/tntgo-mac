@@ -9,9 +9,23 @@ struct AboutPage: View {
 
     var body: some View {
         SettingsCard("TNT go for macOS") {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 56, height: 56)
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("TNT go")
+                        .font(.title3.weight(.semibold))
+                    Text("版本 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .accessibilityElement(children: .combine)
             Text("为 Smartisan TNT go 有线版提供触控、键盘快捷键、手写笔支持和扬声器音量控制。")
             Divider()
-            LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版")
             Link("GitHub 发布记录", destination: URL(string: "https://github.com/TZDXF/tntgo-mac/releases")!)
         }
 

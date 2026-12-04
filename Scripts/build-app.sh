@@ -15,6 +15,7 @@ Scripts/build-blackhole.sh
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mkdir -p "$APP/Contents/Frameworks"
+cp "Resources/Icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 ditto "$BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 cp "$BIN_DIR/TNTGo" "$APP/Contents/MacOS/TNTGo"
 cp -R "dist/TNTGo.driver" "$APP/Contents/Resources/TNTGo.driver"
@@ -27,6 +28,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key><string>TNT go</string>
     <key>CFBundleExecutable</key><string>TNTGo</string>
     <key>CFBundleIdentifier</key><string>dev.tntgo.mac</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>TNT go</string>
     <key>CFBundlePackageType</key><string>APPL</string>

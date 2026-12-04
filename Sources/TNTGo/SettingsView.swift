@@ -24,11 +24,11 @@ struct SettingsView: View {
         NavigationSplitView {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Image(systemName: "display")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(.white)
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
                         .frame(width: 38, height: 38)
-                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9))
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .accessibilityLabel("TNT go")
                     VStack(alignment: .leading, spacing: 1) {
                         Text("TNT go")
                             .font(.headline)
