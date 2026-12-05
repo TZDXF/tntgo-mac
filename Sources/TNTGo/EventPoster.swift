@@ -359,21 +359,6 @@ final class EventPoster {
         }
     }
 
-    /// Types one key from the on-screen keyboard. Printable and editing keys
-    /// use real key codes with `CGEventFlags`, including unmodified typing, so
-    /// Chinese and other input methods can compose text and consume candidates.
-    /// Unicode insertion is only a fallback for characters with no ANSI key.
-    func postVirtualKey(_ stroke: VirtualKeyStroke) {
-        // Typing never moves the pointer, so the pointer-visibility bookkeeping
-        // that touch and trackpad input needs is deliberately skipped here.
-        switch stroke {
-        case .text(let text):
-            postUnicode(text)
-        case .key(let code, let modifiers):
-            postVirtualKeyCode(code, modifiers: modifiers)
-        }
-    }
-
     /// Replays a seized keyboard, or emits only unsupported shortcut actions in
     /// non-exclusive mode. Reports from other keyboards never pass here.
     func postKeyboardEvents(
@@ -1033,32 +1018,6 @@ final class EventPoster {
     }
 
     private var buttonDownOwner: ButtonOwner?
-
-    private func postUnicode(_ text: String) {
-        // Text insertion is driven by the key-down event. Repeating the Unicode
-        // payload on key-up would double-insert in apps that act on it.
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true) else { return }
-        let units = Array(text.utf16)
-        units.withUnsafeBufferPointer { buffer in
-            guard let base = buffer.baseAddress else { return }
-            down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: base)
-        }
-        down.flags = []
-        down.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
-        down.post(tap: .cghidEventTap)
-        markAndPost(CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false))
-    }
-
-    private func postVirtualKeyCode(_ key: VirtualKeyCode, modifiers: VirtualModifiers) {
-        // The chord is laid out in `TNTCore` so the ordering is unit tested:
-        // hold the physical modifier keys, press the character key with the
-        // full flag set, then release in reverse. Emitting both the modifier
-        // key stream and the flags covers apps that read either.
-        for event in VirtualKeyChord.events(keyCode: key.keyCode, modifiers: modifiers) {
-            postSyntheticKeyCode(event.keyCode, keyDown: event.isDown, flags: event.flags)
-            usleep(1_500)
-        }
-    }
 
     private func postSyntheticKeyCode(_ key: CGKeyCode, keyDown: Bool, flags: CGEventFlags, autorepeat: Bool = false) {
         guard let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: keyDown) else { return }

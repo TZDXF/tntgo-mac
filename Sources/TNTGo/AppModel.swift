@@ -194,9 +194,12 @@ final class AppModel: ObservableObject {
     }
     @Published var virtualKeyboardVisible: Bool {
         didSet {
-            guard touchPanelsAvailable, virtualKeyboardVisible != oldValue else { return }
-            virtual.setKeyboardVisible(virtualKeyboardVisible)
-            resetTouch()
+            defaults.set(virtualKeyboardVisible, forKey: "virtualKeyboardVisible")
+            guard virtualKeyboardVisible != oldValue else { return }
+            // Never show the system keyboard without a touch panel: it would
+            // float over the Mac with no way to reach it from the TNT go.
+            guard !virtualKeyboardVisible || touchPanelsAvailable else { return }
+            systemKeyboard.setVisible(virtualKeyboardVisible, frame: nil)
             if !isApplyingAutoKeyboard {
                 autoKeyboard.noteManualKeyboardToggle(visible: virtualKeyboardVisible)
             }
@@ -270,6 +273,7 @@ final class AppModel: ObservableObject {
     private let mapper = DisplayMapper()
     private let touchHint = TouchHintOverlay()
     private let virtual = VirtualInputController()
+    private let systemKeyboard = SystemKeyboardController()
     private let autoKeyboard = AutoKeyboardCoordinator()
     /// True while the auto-show path is driving `virtualKeyboardVisible`, so the
     /// manual-override bookkeeping does not mistake it for a user action.
@@ -420,41 +424,34 @@ final class AppModel: ObservableObject {
             self?.poster.postVirtualPointer(action)
         }
         virtual.onPanelHitAreasChanged = { [weak self] in self?.updateNativePanelRouting() }
-        virtual.onKeyStroke = { [weak self] stroke in self?.poster.postVirtualKey(stroke) }
-        virtual.onKeyboardHideRequest = { [weak self] in self?.virtualKeyboardVisible = false }
-        virtual.placementBounds = { [weak self] in
+        let touchDisplayBounds: () -> CGRect = { [weak self] in
             guard let self else { return .null }
             return mapper.targetDisplay?.bounds
                 ?? mapper.displays.first?.bounds
                 ?? CGDisplayBounds(CGMainDisplayID())
         }
+        virtual.placementBounds = touchDisplayBounds
+        systemKeyboard.placementBounds = touchDisplayBounds
 
         autoKeyboard.onShow = { [weak self] frame in
             guard let self, self.touchPanelsAvailable else { return }
-            // Only a frame that actually moved the panel may drop the user's
-            // in-flight touch. Without this guard every 0.5 s probe on a field
-            // with no AX frame released a drag mid-gesture.
-            let moved = self.virtual.keyboardFrame != frame
             self.isApplyingAutoKeyboard = true
-            self.virtual.setKeyboardVisible(true, frame: frame)
+            self.systemKeyboard.setVisible(true, frame: frame)
             self.virtualKeyboardVisible = true
             self.isApplyingAutoKeyboard = false
-            if moved { self.resetTouch() }
         }
         autoKeyboard.onHide = { [weak self] in
             guard let self, self.touchPanelsAvailable, self.virtualKeyboardVisible else { return }
             self.isApplyingAutoKeyboard = true
+            self.systemKeyboard.setVisible(false, frame: nil)
             self.virtualKeyboardVisible = false
             self.isApplyingAutoKeyboard = false
-            self.resetTouch()
         }
-        autoKeyboard.isKeyboardVisible = { [weak self] in self?.virtualKeyboardVisible ?? false }
+        autoKeyboard.isKeyboardVisible = { [weak self] in
+            self?.systemKeyboard.isVisible ?? false
+        }
         autoKeyboard.keyboardSize = { [weak self] in
-            // Solve against the *user's* preferred size, not whatever the panel
-            // currently shows: an auto-shrunk panel would otherwise feed its
-            // shrunken size back in and keep shrinking on every field change.
-            guard let self else { return VirtualKeyboardLayout.defaultSize }
-            return self.virtual.preferredKeyboardSize
+            self?.systemKeyboard.preferredSize ?? SystemKeyboardMetrics.defaultSize
         }
         autoKeyboard.displayBounds = { [weak self] in
             guard let self else { return [] }
@@ -468,12 +465,6 @@ final class AppModel: ObservableObject {
         }
         autoKeyboard.onStatusChange = { [weak self] status in
             self?.autoKeyboardStatus = status
-        }
-        virtual.onUserMovedPanels = { [weak self] panel in
-            // Dragging the keyboard is a manual placement decision; dragging the
-            // trackpad is unrelated to the auto-popup logic.
-            guard panel == .keyboard else { return }
-            self?.autoKeyboard.noteUserMovedKeyboard()
         }
         autoKeyboard.hidesOnFocusLoss = autoKeyboardHideOnFocusLoss
         autoKeyboard.ignoresExternalKeyboards = autoKeyboardIgnoresExternalKeyboards
@@ -564,6 +555,7 @@ final class AppModel: ObservableObject {
         pencil.stop()
         media.shutdown()
         virtual.hideAll()
+        systemKeyboard.setVisible(false, frame: nil)
         resetTouch()
         resetTrackpad()
     }
@@ -620,9 +612,11 @@ final class AppModel: ObservableObject {
         if next != externalKeyboards { externalKeyboards = next }
     }
 
-    /// Restores both panels to their default size and position.
+    /// Restores the touch origin and the system keyboard to their default
+    /// shelf positions.
     func resetVirtualPanels() {
         virtual.resetFrames()
+        systemKeyboard.resetPosition()
         resetTouch()
     }
 
@@ -733,8 +727,10 @@ final class AppModel: ObservableObject {
             touchPanelsAvailable = panelsAvailable
             if panelsAvailable {
                 virtual.restoreVisibility()
+                systemKeyboard.setVisible(virtualKeyboardVisible, frame: nil)
             } else {
                 virtual.hideAll()
+                systemKeyboard.hideForDisconnectedDevice()
                 autoKeyboardStatus = nil
             }
             autoKeyboard.isEnabled = autoKeyboardEnabled && panelsAvailable

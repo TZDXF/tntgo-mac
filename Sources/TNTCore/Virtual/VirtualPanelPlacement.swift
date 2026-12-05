@@ -18,8 +18,8 @@ public enum VirtualPanelPlacement {
         kind: VirtualPanelKind,
         anchor: CGRect,
         trackpadSize: CGSize = VirtualTrackpadLayout.defaultSize,
-        keyboardSize: CGSize = VirtualKeyboardLayout.defaultSize,
-        keyboardAspectRatio: CGFloat = VirtualKeyboardLayout.aspectRatio
+        keyboardSize: CGSize = SystemKeyboardMetrics.defaultSize,
+        keyboardAspectRatio: CGFloat = SystemKeyboardMetrics.aspectRatio
     ) -> CGRect {
         switch kind {
         case .trackpad:
@@ -40,8 +40,8 @@ public enum VirtualPanelPlacement {
                 keyboardSize,
                 in: anchor,
                 minimum: CGSize(
-                    width: VirtualKeyboardLayout.minimumHeight * keyboardAspectRatio,
-                    height: VirtualKeyboardLayout.minimumHeight
+                    width: SystemKeyboardMetrics.minimumHeight * keyboardAspectRatio,
+                    height: SystemKeyboardMetrics.minimumHeight
                 ),
                 fixedAspect: keyboardAspectRatio
             )

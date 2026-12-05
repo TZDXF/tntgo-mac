@@ -1,8 +1,9 @@
 import SwiftUI
 import TNTCore
 
-/// Settings for the floating on-screen keyboard. Physical-keyboard shortcuts
-/// stay on `KeyboardPage`; everything here drives the virtual panel only.
+/// Settings for the system on-screen keyboard. Physical-keyboard shortcuts
+/// stay on `KeyboardPage`; everything here drives macOS's Accessibility
+/// Keyboard ("辅助功能键盘") only.
 struct VirtualKeyboardPage: View {
     @ObservedObject var model: AppModel
 
@@ -11,24 +12,30 @@ struct VirtualKeyboardPage: View {
             SettingsCard("虚拟键盘") {
                 SettingsRows.settingsToggle(
                     "显示虚拟键盘",
-                    detail: model.touchPanelsAvailable ? nil : "需要已连接的原生触屏",
+                    detail: model.touchPanelsAvailable
+                        ? "调用 macOS 辅助功能键盘"
+                        : "需要已连接的原生触屏",
                     isOn: $model.virtualKeyboardVisible
                 )
                 .disabled(!model.touchPanelsAvailable)
                 Divider()
                 HStack(alignment: .center, spacing: 16) {
-                    SettingsRows.settingsLabel("重置悬浮面板", detail: "恢复默认位置和大小")
+                    SettingsRows.settingsLabel("重置悬浮位置", detail: "恢复触控原点和系统键盘的默认位置")
                     Spacer()
                     Button("重置", systemImage: "arrow.uturn.backward") {
                         model.resetVirtualPanels()
                     }
                 }
-                SettingsRows.captionNote("拖动顶部移动，拖动底边缩放。")
+                SettingsRows.captionNote(
+                    "键盘由 macOS 提供，支持系统布局和输入法；开启时会同时启用"
+                        + "「辅助功能 → 键盘 → 辅助功能键盘」。"
+                )
             }
 
             SettingsCard("自动显示虚拟键盘") {
                 SettingsRows.settingsToggle(
                     "聚焦输入框时自动显示",
+                    detail: "系统键盘会移动到输入框附近",
                     isOn: $model.autoKeyboardEnabled
                 )
                 Divider()
