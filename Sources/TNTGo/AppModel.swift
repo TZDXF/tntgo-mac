@@ -398,7 +398,9 @@ final class AppModel: ObservableObject {
         virtualTrackpadSpeed = defaults.object(forKey: "virtualTrackpadSpeed") as? Double ?? 1.0
         scrollSpeed = defaults.object(forKey: "scrollSpeed") as? Double ?? 1.0
         reverseScroll = defaults.bool(forKey: "reverseScroll")
-        touchHintEnabled = defaults.object(forKey: "touchHintEnabled") as? Bool ?? false
+        // 触摸圆点功能尚未完成，发布版本不读取该设置，避免旧值继续生效。
+        touchHintEnabled = TouchHintOverlay.isAvailable
+            && defaults.bool(forKey: "touchHintEnabled")
         virtualTrackpadVisible = defaults.bool(forKey: "virtualTrackpadVisible")
         virtualKeyboardVisible = defaults.bool(forKey: "virtualKeyboardVisible")
         loginItemEnabled = SMAppService.mainApp.status == .enabled
@@ -755,7 +757,7 @@ final class AppModel: ObservableObject {
     }
 
     private func updateTouchHint(decision: TouchRouting.Decision, contacts: [TouchRouting.Contact]) {
-        guard touchHintEnabled else { return }
+        guard TouchHintOverlay.isAvailable, touchHintEnabled else { return }
         if decision == .native {
             touchHint.update(contacts: contacts.map { (id: $0.id, point: $0.point.cgPoint) })
         } else {

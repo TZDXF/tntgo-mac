@@ -43,12 +43,15 @@ struct TouchPage: View {
                 }
             }
 
-            SettingsCard("触摸提示") {
-                SettingsRows.settingsToggle(
-                    "显示触摸提示",
-                    detail: "触摸时在指尖显示圆点",
-                    isOn: $model.touchHintEnabled
-                )
+            // 触摸圆点尚未开发完成，发布版本不展示该设置。
+            if TouchHintOverlay.isAvailable {
+                SettingsCard("触摸提示") {
+                    SettingsRows.settingsToggle(
+                        "显示触摸提示",
+                        detail: "触摸时在指尖显示圆点",
+                        isOn: $model.touchHintEnabled
+                    )
+                }
             }
         }
     }

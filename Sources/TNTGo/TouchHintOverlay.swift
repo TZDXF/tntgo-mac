@@ -8,6 +8,15 @@ import TNTCore
 /// The keyboard and touch origin display their own contact feedback.
 @MainActor
 final class TouchHintOverlay {
+    /// 触摸圆点尚未开发完成，发布版本暂时屏蔽，Debug 构建保留以便继续验证。
+    static var isAvailable: Bool {
+        #if DEBUG
+        true
+        #else
+        false
+        #endif
+    }
+
     /// One hint window per active contact, keyed by the digitizer contact id
     /// so multi-finger reports reposition instead of flickering.
     private var windows: [UInt8: NSPanel] = [:]
