@@ -197,6 +197,12 @@ sudo killall coreaudiod
 
 遇到「触摸没反应」「触控板手势怪怪的」时，仓库提供独立的原始报告工具 `tntgo-probe`：只读地打印触屏与触控板的原始报文、帧统计和手势字段验证结果。打包与用法见 [Docs/diagnostics.md](Docs/diagnostics.md)。
 
+## 系统限制
+
+- 触屏通过 DriverKit 向支持的应用分发 AppKit `.direct` 触摸；不支持原生触摸的 App 仍只能收到鼠标事件。
+- 触控板捏合缩放使用隔离的私有 Quartz/IOHID 事件字段，未来 macOS 更新可能要求调整。
+- 部分设备快捷键和手势通过 System Events 发送系统快捷键，首次使用可能额外请求「自动化」权限。
+
 ## 常见问题
 
 - **触控板完全没反应**：先检查「输入监控」和「辅助功能」两个权限。重新构建过的 ad-hoc 签名版本需要重新授权。
