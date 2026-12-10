@@ -51,6 +51,29 @@ final class PointerVisibilityController {
         restore()
     }
 
+    /// WindowServer shows the pointer again when synthetic HID mouse events
+    /// move it, so an Exposé gesture re-asserts the hide right after posting
+    /// and once more after the event has been processed.
+    func reassertHiddenForSyntheticPointer(after delay: TimeInterval = 0) {
+        guard !pointerDeviceOverride else { return }
+        reassertHidden()
+        guard delay > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, !self.pointerDeviceOverride else { return }
+            self.reassertHidden()
+        }
+    }
+
+    /// The show/hide pair cancels a show WindowServer did on its own while
+    /// keeping this controller's count balanced, however often it runs.
+    private func reassertHidden() {
+        if hideCount > 0 {
+            CGDisplayShowCursor(CGMainDisplayID())
+            hideCount -= 1
+        }
+        hideCursor()
+    }
+
     func restore() {
         // Every hide is paired with a show, but no show is emitted during an
         // active touch session. Repeated native reassertions therefore cannot

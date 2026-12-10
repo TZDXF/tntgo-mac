@@ -47,6 +47,11 @@ final class EventPoster {
     private var dockRevealOriginalPointer: CGPoint?
     private var pendingTouchClick: (point: InputPoint, clickCount: Int, owner: ButtonOwner, up: DispatchWorkItem)?
     private var exposePointerLocation = InputPoint.zero
+    /// Where the shared pointer sat before the current Exposé gesture moved it.
+    private var exposeOriginalPointer: CGPoint?
+    /// Position the Exposé delta stream has accumulated to, so sub-point finger
+    /// motion is carried into the next event instead of being rounded away.
+    private var exposeDeltaBaseline = InputPoint.zero
 
     private var penLocation = InputPoint.zero
     private var penTabletX: Int64 = 0
@@ -225,6 +230,7 @@ final class EventPoster {
         if let leftButtonOwner, leftButtonOwner.exposePID != nil {
             postLeft(down: false, at: exposePointerLocation, owner: leftButtonOwner)
         }
+        restoreExposePointer()
     }
 
     func post(_ action: TrackpadAction) {
@@ -414,6 +420,7 @@ final class EventPoster {
         mouseButtons = 0
         scrollResidual = .zero
         scrollSamples.removeAll()
+        restoreExposePointer()
     }
 
     func releaseAll() {
@@ -497,14 +504,41 @@ final class EventPoster {
         event.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
         event.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
         InputEventTag.mark(event)
-        if let processID = owner?.exposePID {
-            // WindowManager consumes the event's coordinates directly. The
-            // shared pointer position stays put throughout the touch gesture.
+        if owner?.exposePID != nil {
+            // Mission Control only follows a drag that looks like a real mouse
+            // drag: the pointer has to move, and the relative deltas have to
+            // match it. On macOS 27.3 (26C60) a pid-directed event provides
+            // neither — the press and the release land, but the thumbnail never
+            // follows — and supplying just one of the two is worse than neither
+            // (deltas alone park the dragged window off-screen). Post through
+            // the HID tap so WindowServer owns the pointer, and keep the delta
+            // fields consistent with the touch points.
+            if type == .leftMouseDown {
+                if exposeOriginalPointer == nil {
+                    exposeOriginalPointer = CGEvent(source: nil)?.location
+                }
+                exposeDeltaBaseline = point
+            } else {
+                let deltaX = Int64((point.x - exposeDeltaBaseline.x).rounded())
+                let deltaY = Int64((point.y - exposeDeltaBaseline.y).rounded())
+                exposeDeltaBaseline.x += Double(deltaX)
+                exposeDeltaBaseline.y += Double(deltaY)
+                event.setIntegerValueField(.mouseEventDeltaX, value: deltaX)
+                event.setIntegerValueField(.mouseEventDeltaY, value: deltaY)
+            }
             exposePointerLocation = point
-            event.postToPid(processID)
+            event.post(tap: .cghidEventTap)
+            if type == .leftMouseUp { restoreExposePointer() }
         } else {
             event.post(tap: .cghidEventTap)
         }
+    }
+
+    /// Puts the shared pointer back where the Exposé gesture found it.
+    private func restoreExposePointer() {
+        guard let original = exposeOriginalPointer else { return }
+        exposeOriginalPointer = nil
+        CGWarpMouseCursorPosition(original)
     }
 
     private func postPenMouse(type: CGEventType, at point: InputPoint, pressure: Double) {

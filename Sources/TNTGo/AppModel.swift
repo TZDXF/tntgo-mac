@@ -900,6 +900,10 @@ final class AppModel: ObservableObject {
                 break
             }
             for action in output.actions { poster.post(action, exposePID: window.processID) }
+            // The Exposé events go through the HID tap, which makes
+            // WindowServer show the pointer again. Keep it hidden for the whole
+            // gesture, including the release that follows the final report.
+            nativePointerVisibility.reassertHiddenForSyntheticPointer(after: 0.015)
         }
     }
 
