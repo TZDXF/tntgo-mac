@@ -65,7 +65,7 @@ final class AutoKeyboardCoordinator {
     /// Keyboard size to place. `displayBounds` identifies which display owns
     /// the focused field; `fallbackDisplay` is the touch target on which the
     /// panel itself must remain, even when the field is on another display.
-    var keyboardSize: () -> CGSize = { VirtualKeyboardLayout.defaultSize }
+    var keyboardSize: () -> CGSize = { SystemKeyboardMetrics.defaultSize }
     var displayBounds: () -> [CGRect] = { [CGDisplayBounds(CGMainDisplayID())] }
     var fallbackDisplay: () -> CGRect = { CGDisplayBounds(CGMainDisplayID()) }
     /// Explanation for the settings pane: why nothing happens right now.

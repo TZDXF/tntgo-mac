@@ -182,14 +182,17 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
             x: trackpad.frame.midX - radius, y: trackpad.frame.midY - radius,
             width: 2 * radius, height: 2 * radius
         )
-        let keyboard = panels.first { $0.kind == .keyboard }
+        // The on-screen keyboard is now the system Accessibility Keyboard, not
+        // an app-owned panel. Its touches must reach WindowServer directly, so
+        // the driver gets no keyboard region to withhold (the system panel is
+        // kept out of the reserved Dock-reveal band by the placement code).
         let rotation = Int32(display.rotation.rounded()) % 360
         var regions = TNTGoTouchPanelRegions(
             trackpad: normalized(trackpad.frame),
             trackpadHitEllipse: normalized(hitEllipse),
-            keyboard: keyboard.map { normalized($0.frame) } ?? TNTGoTouchPanelRect(),
+            keyboard: TNTGoTouchPanelRect(),
             rotation: rotation,
-            keyboardOnTop: panels.last?.kind == .keyboard ? 1 : 0
+            keyboardOnTop: 0
         )
         let data = withUnsafeBytes(of: &regions) { Data($0) }
         guard lastPanelRegions != data else { return }

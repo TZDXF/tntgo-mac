@@ -4,8 +4,8 @@
 
 ## 代码结构
 
-- `Sources/TNTCore`：HID 报告解析、原生触屏路由及可测试的触控板手势状态机，虚拟触控板与虚拟键盘的布局、命中测试、缩放与坐标换算。
-- `Sources/TNTGo`：菜单栏 App、HID 热插拔、权限、显示映射和 CGEvent 输出，在 `Sources/TNTGo/Virtual` 实现两个悬浮面板的窗口与绘制。
+- `Sources/TNTCore`：HID 报告解析、原生触屏路由及可测试的触控板手势状态机，悬浮触控原点的命中测试与坐标换算，以及系统辅助功能键盘的自动定位计算。
+- `Sources/TNTGo`：菜单栏 App、HID 热插拔、权限、显示映射和 CGEvent 输出，在 `Sources/TNTGo/Virtual` 实现悬浮触控原点窗口，并通过辅助功能 API 控制 macOS 系统键盘的显示与位置。
 - `Sources/tntgo-probe`：只读原始报告工具。
 - `Tests/TNTCoreTests`：解析、硬件样本和手势边界测试。
 

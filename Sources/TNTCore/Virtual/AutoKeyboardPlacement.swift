@@ -20,19 +20,11 @@ public struct AutoKeyboardPlacement: Equatable, Sendable {
     public static let gap: CGFloat = 10
     /// Clearance kept between the keyboard and the display edge.
     public static let margin: CGFloat = 8
-    /// Hard floor for the shrink step, independent of the panel's manual
-    /// minimum (`VirtualKeyboardLayout.minimumHeight`). Covering the caret is
-    /// worse than a small keyboard, and on a 1080×720 screen a 260 pt panel does
-    /// not fit beside a centred 180 pt field at all.
-    ///
-    /// The trade-off is deliberate and measured (see README): at 180 pt the
-    /// panel is 360×180 and the narrowest key is ≈21.7 × 24.4 pt, below Apple's
-    /// 44 pt guidance and even below the 30 pt floor used elsewhere in this
-    /// project. Raising the floor to ≈240 pt (keys ≈30 pt) would put the panel
-    /// back into overlap for fields taller than ~240 pt, reintroducing the bug
-    /// this shrink step exists to fix — so the floor stays at 180 and the
-    /// limitation is documented instead of hidden.
-    public static let shrinkFloorHeight: CGFloat = 180
+    /// Hard floor for the shrink step, equal to the Accessibility Keyboard's
+    /// own minimum height. Covering the caret is worse than a small keyboard,
+    /// but asking for less than the system panel can take would leave the
+    /// solver's frame and the real window out of step.
+    public static let shrinkFloorHeight: CGFloat = SystemKeyboardMetrics.minimumHeight
 
     public enum Side: Equatable, Sendable {
         case below
@@ -70,7 +62,7 @@ public struct AutoKeyboardPlacement: Equatable, Sendable {
         fieldFrame: CGRect?,
         keyboardSize: CGSize,
         displayBounds: CGRect,
-        minimumHeight: CGFloat = VirtualKeyboardLayout.minimumHeight,
+        minimumHeight: CGFloat = SystemKeyboardMetrics.minimumHeight,
         gap: CGFloat = AutoKeyboardPlacement.gap,
         margin: CGFloat = AutoKeyboardPlacement.margin
     ) -> AutoKeyboardPlacement {
