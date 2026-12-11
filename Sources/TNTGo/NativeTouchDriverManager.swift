@@ -128,6 +128,13 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
     private var didCheckInstalledVersion = false
     private var versionRequest: OSSystemExtensionRequest?
     private var pendingRequest: (request: OSSystemExtensionRequest, operation: Operation)?
+    /// Replacing the installed dext terminates the old process. On macOS 27.3
+    /// the replacement request can finish successfully without the new process
+    /// matching the still-connected HID services, leaving the extension marked
+    /// active while no touch receiver exists. Trigger a few activation retries
+    /// after a version replacement so the new dext is actually reattached.
+    private var reattachAfterVersionUpdate = false
+    private var reattachAttempts = 0
     private var panelServiceID: UInt64?
     private var panelConnection: io_connect_t = IO_OBJECT_NULL
     private var lastPanelRegions: Data?
@@ -321,6 +328,8 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
               let embeddedBundleVersion,
               installed.bundleVersion.compare(embeddedBundleVersion, options: .numeric) == .orderedAscending else { return }
 
+        reattachAfterVersionUpdate = true
+        reattachAttempts = 0
         startRequest(.enable)
     }
 
@@ -331,8 +340,14 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
         Task { @MainActor in
             guard let pending = self.pendingRequest, pending.request === request else { return }
             self.pendingRequest = nil
-            self.state.request = result == .willCompleteAfterReboot ? .restartRequired(pending.operation) : nil
+            let needsReboot = result == .willCompleteAfterReboot
+            self.state.request = needsReboot ? .restartRequired(pending.operation) : nil
             self.refresh()
+            if !needsReboot, pending.operation == .enable,
+               self.reattachAfterVersionUpdate || self.reattachAttempts > 0 {
+                self.reattachAfterVersionUpdate = false
+                self.scheduleReattachIfNeeded()
+            }
         }
     }
 
@@ -343,6 +358,20 @@ final class NativeTouchDriverManager: NSObject, OSSystemExtensionRequestDelegate
             self.pendingRequest = nil
             self.state.request = .failed(pending.operation, Self.detail(for: error, operation: pending.operation))
             self.refresh()
+        }
+    }
+
+    private func scheduleReattachIfNeeded() {
+        guard reattachAttempts < 3, embeddedExtensionURL != nil else { return }
+        reattachAttempts += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.pendingRequest == nil else { return }
+            self.refresh()
+            guard !self.isActive else {
+                self.reattachAttempts = 0
+                return
+            }
+            self.startRequest(.enable)
         }
     }
 
