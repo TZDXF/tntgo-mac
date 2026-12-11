@@ -92,7 +92,7 @@ SIGN_OPTIONS=(--force --sign "$SIGN_IDENTITY")
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
     SIGN_OPTIONS+=(--timestamp=none)
     if [[ "$LOCAL_DEXT" == "1" ]]; then
-        print -u2 "WARNING: local Dext development build; requires SIP disabled and System Extension Developer Mode."
+        print -u2 "Note: local Dext development build; SIP disabled and System Extension Developer Mode are required."
     else
         print -u2 "WARNING: ad-hoc signature is build validation only; macOS with SIP enabled will not activate this Dext."
     fi

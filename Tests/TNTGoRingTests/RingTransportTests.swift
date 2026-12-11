@@ -72,8 +72,8 @@ final class RingTransportTests: XCTestCase {
             source[index] = Float(index)
         }
         source.withUnsafeBufferPointer { buffer in
-            buffer.baseAddress.map {
-                tntgo_ring_write_frames(producer, $0, frames, 1.0)
+            if let base = buffer.baseAddress {
+                _ = tntgo_ring_write_frames(producer, base, frames, 1.0)
             }
         }
 
@@ -96,10 +96,10 @@ final class RingTransportTests: XCTestCase {
         // next write crosses the wraparound boundary.
         let capacityFrames = Int(TNTGO_RING_CAPACITY_FRAMES)
         let smallFrames: UInt32 = 1024
-        var filler = [Float](repeating: 0.25, count: Int(smallFrames) * 2)
+        let filler = [Float](repeating: 0.25, count: Int(smallFrames) * 2)
         filler.withUnsafeBufferPointer { buffer in
-            buffer.baseAddress.map {
-                tntgo_ring_write_frames(producer, $0, smallFrames, 0.5)
+            if let base = buffer.baseAddress {
+                _ = tntgo_ring_write_frames(producer, base, smallFrames, 0.5)
             }
         }
         // Drain, then jump the producer to the last chunk before the boundary
@@ -111,10 +111,10 @@ final class RingTransportTests: XCTestCase {
         XCTAssertEqual(drain.first, 0.125)
 
         let bigFrames = UInt32(capacityFrames - 16)
-        var big = [Float](repeating: 0.5, count: Int(bigFrames) * 2)
+        let big = [Float](repeating: 0.5, count: Int(bigFrames) * 2)
         big.withUnsafeBufferPointer { buffer in
-            buffer.baseAddress.map {
-                tntgo_ring_write_frames(producer, $0, bigFrames, 0.5)
+            if let base = buffer.baseAddress {
+                _ = tntgo_ring_write_frames(producer, base, bigFrames, 0.5)
             }
         }
         var drop = [Float](repeating: 0, count: Int(bigFrames) * 2)
@@ -126,10 +126,10 @@ final class RingTransportTests: XCTestCase {
         // This write wraps: it must still be scaled, with no garbage at the
         // boundary.
         let crossingFrames: UInt32 = 32
-        var crossing = [Float](repeating: 0.8, count: Int(crossingFrames) * 2)
+        let crossing = [Float](repeating: 0.8, count: Int(crossingFrames) * 2)
         crossing.withUnsafeBufferPointer { buffer in
-            buffer.baseAddress.map {
-                tntgo_ring_write_frames(producer, $0, crossingFrames, 0.5)
+            if let base = buffer.baseAddress {
+                _ = tntgo_ring_write_frames(producer, base, crossingFrames, 0.5)
             }
         }
         var crossed = [Float](repeating: -1, count: Int(crossingFrames) * 2)
@@ -148,10 +148,10 @@ final class RingTransportTests: XCTestCase {
         defer { tntgo_ring_release(consumer) }
 
         let frames: UInt32 = 512
-        var source = [Float](repeating: 0.9, count: Int(frames) * 2)
+        let source = [Float](repeating: 0.9, count: Int(frames) * 2)
         source.withUnsafeBufferPointer { buffer in
-            buffer.baseAddress.map {
-                tntgo_ring_write_frames(producer, $0, frames, 0.0)
+            if let base = buffer.baseAddress {
+                _ = tntgo_ring_write_frames(producer, base, frames, 0.0)
             }
         }
         var destination = [Float](repeating: 1, count: Int(frames) * 2)
@@ -162,7 +162,7 @@ final class RingTransportTests: XCTestCase {
     }
 
     func testStarvedConsumerGetsSilenceAndCountsUnderruns() {
-        guard let producer, let consumer = tntgo_ring_attach() else {
+        guard let consumer = tntgo_ring_attach() else {
             return XCTFail("ring unavailable")
         }
         defer { tntgo_ring_release(consumer) }
@@ -185,7 +185,7 @@ final class RingTransportTests: XCTestCase {
 
         let capacityFrames = Int(TNTGO_RING_CAPACITY_FRAMES)
         let frames: UInt32 = UInt32(capacityFrames)
-        var source = [Float](repeating: 0.5, count: Int(frames) * 2 * 2)
+        let source = [Float](repeating: 0.5, count: Int(frames) * 2 * 2)
         var written: UInt32 = 0
         source.withUnsafeBufferPointer { buffer in
             if let base = buffer.baseAddress {
@@ -194,10 +194,10 @@ final class RingTransportTests: XCTestCase {
         }
         XCTAssertEqual(written, frames)
         // The second write must not overwrite unread audio.
-        var more = [Float](repeating: 0.75, count: 1024)
+        let more = [Float](repeating: 0.75, count: 1024)
         more.withUnsafeBufferPointer { buffer in
-            buffer.baseAddress.map {
-                tntgo_ring_write_frames(producer, $0, 512, 1.0)
+            if let base = buffer.baseAddress {
+                _ = tntgo_ring_write_frames(producer, base, 512, 1.0)
             }
         }
         XCTAssertGreaterThan(tntgo_ring_load_overrun(consumer), UInt32(0))
@@ -217,10 +217,10 @@ final class RingTransportTests: XCTestCase {
         defer { tntgo_ring_release(consumer) }
 
         // Audio captured while the app was not routing must not be replayed.
-        var stale = [Float](repeating: 1, count: 256 * 2)
+        let stale = [Float](repeating: 1, count: 256 * 2)
         stale.withUnsafeBufferPointer { buffer in
-            buffer.baseAddress.map {
-                tntgo_ring_write_frames(producer, $0, 256, 1.0)
+            if let base = buffer.baseAddress {
+                _ = tntgo_ring_write_frames(producer, base, 256, 1.0)
             }
         }
         tntgo_ring_seek_to_write_head(consumer)
@@ -332,7 +332,7 @@ final class RingTransportTests: XCTestCase {
         )
 
         let frames: UInt32 = 64
-        var source = [Float](repeating: 0.25, count: Int(frames) * 2)
+        let source = [Float](repeating: 0.25, count: Int(frames) * 2)
         source.withUnsafeBufferPointer { buffer in
             if let base = buffer.baseAddress {
                 _ = tntgo_ring_write_frames(fileRing, base, frames, 1.0)
@@ -364,10 +364,10 @@ final class RingTransportTests: XCTestCase {
         guard let producer, let consumer = tntgo_ring_attach() else {
             return XCTFail("ring unavailable")
         }
-        var stale = [Float](repeating: 1, count: 32 * 2)
+        let stale = [Float](repeating: 1, count: 32 * 2)
         stale.withUnsafeBufferPointer { buffer in
-            buffer.baseAddress.map {
-                tntgo_ring_write_frames(producer, $0, 32, 1.0)
+            if let base = buffer.baseAddress {
+                _ = tntgo_ring_write_frames(producer, base, 32, 1.0)
             }
         }
         XCTAssertGreaterThan(tntgo_ring_load_write_frame(consumer), 0)

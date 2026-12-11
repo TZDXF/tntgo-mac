@@ -299,9 +299,8 @@ final class PointerActivityMonitor {
                 )
                 guard deviceResult == kIOReturnSuccess else { continue }
                 openedHIDDevices.append(device)
-                IOHIDDeviceRegisterInputValueCallback(device, { context, callbackResult, _, value in
-                    guard let context, callbackResult == kIOReturnSuccess else { return }
-                     let monitor = Unmanaged<PointerActivityMonitor>.fromOpaque(context).takeUnretainedValue()
+                IOHIDDeviceRegisterInputValueCallback(device, { _, callbackResult, _, value in
+                    guard callbackResult == kIOReturnSuccess else { return }
                     let element = IOHIDValueGetElement(value)
                     let page = IOHIDElementGetUsagePage(element)
                     let usage = IOHIDElementGetUsage(element)
