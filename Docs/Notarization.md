@@ -1,6 +1,6 @@
 # GitHub Release 与开发者版发布
 
-推送与 App 版本一致的标签（例如 `v0.2.0`）会触发发布。GitHub Actions 在专用 Apple 芯片 Mac 上测试并构建开发者版，再用 `Scripts/make-dmg.sh` 生成安装 DMG：包含「应用程序」快捷方式、安装指引背景图（`Scripts/make-dmg-background.swift` 渲染）、固定图标位置与窗口尺寸。Sparkle 为自动更新用的 ZIP 和更新清单签名。GitHub Actions 将 DMG、ZIP 和 `appcast.xml` 一并发布到 GitHub Releases，并标记为 Latest。
+推送与 App 版本一致的标签（例如 `v0.2.0`）会触发发布。GitHub Actions 在专用 Apple 芯片 Mac 上测试并构建开发者版，再用 `Scripts/make-dmg.sh` 生成安装 DMG。自动化环境无法可靠继承 Finder 自动化授权，因此 CI 会设置 `TNTGO_SKIP_DMG_LAYOUT=1` 生成无界面排版但仍可直接拖入「应用程序」的镜像；本机手动打包时可以保留带背景和固定图标位置的 Finder 排版。Sparkle 为自动更新用的 ZIP 和更新清单签名。GitHub Actions 将 DMG、ZIP 和 `appcast.xml` 一并发布到 GitHub Releases，并标记为 Latest。
 
 当前流程**不调用 Apple 公证，也不要求 Developer ID 证书**。App 使用发布机可用的本机自签名身份；没有固定身份时退回 ad-hoc 签名。因为系统无法验证开发者身份，首次启动可能被 Gatekeeper 拦截，用户需要右键 App 选择「打开」，或在「系统设置 → 隐私与安全性」中手动放行。
 
