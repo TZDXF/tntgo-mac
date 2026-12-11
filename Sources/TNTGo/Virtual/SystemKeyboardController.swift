@@ -17,13 +17,6 @@ final class SystemKeyboardController {
     nonisolated static let bundleIdentifier = "com.apple.inputmethod.AssistiveControl"
     nonisolated static let panelSubrole = "AXAssistiveControlPanel"
 
-    /// The touch driver reserves this fraction of the display at the bottom for
-    /// Dock reveal (it withholds the whole gesture from WindowServer). The
-    /// system keyboard must stay clear of that band or its bottom row would be
-    /// swallowed before the keyboard ever sees the touch.
-    static let dockBandFraction: CGFloat = 0.06
-    static let dockBandGap: CGFloat = 8
-
     /// Display bounds in Quartz coordinates of the touch target display.
     var placementBounds: () -> CGRect = { .null }
 
@@ -97,23 +90,17 @@ final class SystemKeyboardController {
         return bounds
     }
 
-    private func dockReserve(in bounds: CGRect) -> CGFloat {
-        bounds.height * Self.dockBandFraction + Self.dockBandGap
-    }
-
     private func resolvedFrame(_ frame: CGRect?, in bounds: CGRect) -> CGRect {
         var rect = frame ?? CGRect(
             x: bounds.midX - preferredSize.width / 2,
-            y: bounds.maxY - dockReserve(in: bounds) - preferredSize.height,
+            y: bounds.maxY - preferredSize.height,
             width: preferredSize.width,
             height: preferredSize.height
         )
-        // Keep the bottom row above the driver's Dock-reveal band.
-        let bottomLimit = bounds.maxY - dockReserve(in: bounds)
-        if rect.maxY > bottomLimit {
-            rect.origin.y = bottomLimit - rect.height
-        }
-        rect.origin.y = max(bounds.minY, rect.origin.y)
+        rect.origin.y = min(
+            max(rect.origin.y, bounds.minY),
+            max(bounds.minY, bounds.maxY - rect.height)
+        )
         rect.origin.x = min(max(rect.origin.x, bounds.minX), max(bounds.minX, bounds.maxX - rect.width))
         return rect
     }

@@ -6,9 +6,8 @@ import XCTest
 /// floating panel or the native macOS touch driver.
 ///
 /// The device's own screen (1080×720) is the interesting case because the
-/// auto-shown keyboard's bottom row sits inside the Dock reveal band — the
-/// native edge tracker would fire on a plain panel drag. See the README section
-/// 「原生模式下面板优先」.
+/// auto-shown keyboard's bottom row reaches the display edge. See the README
+/// section 「原生模式下面板优先」.
 final class TouchRoutingTests: XCTestCase {
     /// The auto-shown keyboard on the device screen, as measured in the QA run:
     /// `(240, 507, 410, 205)` on a 1080×720 display.
@@ -18,7 +17,7 @@ final class TouchRoutingTests: XCTestCase {
     )
 
     /// A point on the keyboard's bottom row (the space row) — inside the panel
-    /// and inside the Dock's edge band (bottom 6% of the screen).
+    /// and at the bottom edge of the display.
     private var bottomRowPoint: InputPoint {
         InputPoint(x: 445, y: 700)
     }
@@ -142,9 +141,9 @@ final class TouchRoutingTests: XCTestCase {
     }
 
     func testNoNativeSideEffectWhileThePanelOwnsTheContact() {
-        // The keyboard's bottom row is inside the Dock
-        // reveal band, so a panel drag must never reach the native branch. Every
-        // report of the contact routes back to the panel.
+        // The keyboard's bottom row reaches the display edge, so a panel drag
+        // must never reach the native branch. Every report of the contact
+        // routes back to the panel.
         var state = TouchRouting.State(owner: .panel(id: 1, panel: .keyboard))
         for y in stride(from: 700, through: 620, by: -20) {
             let routed = decide(
@@ -157,7 +156,7 @@ final class TouchRoutingTests: XCTestCase {
         }
     }
 
-    func testDockEdgeStrokeOutsideAVisiblePanelStaysNative() {
+    func testStrokeOutsideAVisiblePanelStaysNative() {
         // Native mode no longer seizes HID, so the system keeps direct touches
         // outside the panel and no synthetic mouse click is necessary.
         let routed = decide(
@@ -165,29 +164,6 @@ final class TouchRoutingTests: XCTestCase {
             panels: [autoKeyboard]
         )
         XCTAssertEqual(routed.decision, .native)
-    }
-
-    /// Reproduction of the defect QA measured: the tracker alone fires for the
-    /// keyboard's bottom row, and the router is what keeps that frame away from
-    /// it. Both halves are asserted so a future edit to either side fails here.
-    func testEdgeTrackerWouldFireOnTheKeyboardBottomRowWithoutPanelRouting() {
-        // Raw digitizer coordinates: the bottom row is at ~0.95 of maximumY.
-        var tracker = NativeTouchEdgeGestureTracker()
-        let startY = UInt16(0.95 * TouchScreenReport.maximumY)   // ≈1367
-        let travelledY = UInt16(Double(startY) - 0.055 * TouchScreenReport.maximumY - 20)
-        XCTAssertFalse(tracker.process(contacts: [contact(x: 1300, y: startY)]))
-        XCTAssertTrue(
-            tracker.process(contacts: [contact(x: 1300, y: travelledY)]),
-            "the raw stroke shape must still be a Dock reveal when no panel intercepts it"
-        )
-
-        // With the router in front, the identical contact never becomes native.
-        let routed = decide(
-            contacts: [TouchRouting.Contact(id: 1, point: bottomRowPoint)],
-            panels: [autoKeyboard]
-        )
-        XCTAssertNotEqual(routed.decision, .native)
-        XCTAssertEqual(routed.decision, .panelBegin(id: 1, panel: .keyboard))
     }
 
     func testLostContactReleasesThePanel() {

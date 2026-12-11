@@ -4,8 +4,8 @@ import CoreGraphics
 /// panel or to the native touch pipeline.
 ///
 /// A panel takes priority so its contacts stay out of native touch handling.
-/// For example, the floating keyboard's bottom row can overlap the Dock
-/// reveal band. A swipe on that row belongs to the keyboard.
+/// For example, the floating keyboard's bottom row can reach the display edge.
+/// A swipe on that row belongs to the keyboard.
 public enum TouchRouting {
     /// Contact currently owning a panel.
     public enum Owner: Equatable, Sendable {

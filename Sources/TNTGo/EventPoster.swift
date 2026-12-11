@@ -43,8 +43,6 @@ final class EventPoster {
     private var keyboardRepeatKey: (key: CGKeyCode, modifiers: UInt8)?
     private var keyboardRepeatTime = TimeInterval(0)
     private var stopDictationOnRelease = false
-    private var dockRevealGeneration: UInt64 = 0
-    private var dockRevealOriginalPointer: CGPoint?
     private var pendingTouchClick: (point: InputPoint, clickCount: Int, owner: ButtonOwner, up: DispatchWorkItem)?
     private var exposePointerLocation = InputPoint.zero
     /// Where the shared pointer sat before the current Exposé gesture moved it.
@@ -52,6 +50,12 @@ final class EventPoster {
     /// Position the Exposé delta stream has accumulated to, so sub-point finger
     /// motion is carried into the next event instead of being rounded away.
     private var exposeDeltaBaseline = InputPoint.zero
+    /// Shared-pointer position used while a touch is translated into a Dock
+    /// mouse gesture. Dock icons are a WindowServer-managed system surface and
+    /// do not act on the digitizer's direct touches on macOS 27.3.
+    private var dockPointerLocation = InputPoint.zero
+    private var dockOriginalPointer: CGPoint?
+    private var dockDeltaBaseline = InputPoint.zero
 
     private var penLocation = InputPoint.zero
     private var penTabletX: Int64 = 0
@@ -150,64 +154,11 @@ final class EventPoster {
         }
     }
 
-    func revealDock(in bounds: CGRect) {
-        // The Dock requires both an actual cursor-position change and a downward
-        // delta at the bottom edge. Merely posting an absolute event beyond the
-        // display is ignored. Stay at the far left so no icon is selected or
-        // hovered; unlike Control-F3 this never gives the Dock keyboard focus.
-        cancelDockReveal()
-        let generation = dockRevealGeneration
-        dockRevealOriginalPointer = CGEvent(source: nil)?.location
-            ?? CGPoint(x: bounds.midX, y: bounds.midY)
-
-        let x = bounds.minX + 1
-        let approach = CGPoint(x: x, y: bounds.maxY - 30)
-        let edge = CGPoint(x: x, y: bounds.maxY - 1)
-        CGWarpMouseCursorPosition(approach)
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, self.dockRevealGeneration == generation else { return }
-            CGWarpMouseCursorPosition(edge)
-            self.postDockPointer(at: edge)
-        }
-        // A second push preserves the auto-reveal when the first event arrives
-        // during the Dock's hide animation.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self] in
-            guard let self, self.dockRevealGeneration == generation else { return }
-            self.postDockPointer(at: edge)
-        }
-    }
-
-    /// Ends the edge-push session on the next touch, not when the reveal stroke
-    /// lifts. Moving away immediately would hide the Dock before it can be used;
-    /// leaving the pointer at the edge forever would reveal it again after the
-    /// user taps elsewhere. Restoring only the position avoids posting a mouse
-    /// event that could steal the next direct-touch click.
-    func cancelDockReveal() {
-        dockRevealGeneration &+= 1
-        guard let original = dockRevealOriginalPointer else { return }
-        dockRevealOriginalPointer = nil
-        CGWarpMouseCursorPosition(original)
-    }
-
-    private func postDockPointer(at point: CGPoint) {
-        guard let event = CGEvent(
-            mouseEventSource: source,
-            mouseType: .mouseMoved,
-            mouseCursorPosition: point,
-            mouseButton: .left
-        ) else { return }
-        event.setIntegerValueField(.mouseEventDeltaX, value: 0)
-        event.setIntegerValueField(.mouseEventDeltaY, value: 60)
-        event.setIntegerValueField(.eventSourceUserData, value: InputEventTag.userData)
-        event.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
-        InputEventTag.mark(event)
-        event.post(tap: .cghidEventTap)
-    }
-
-    func post(_ action: TouchAction, exposePID: pid_t? = nil) {
+    func post(_ action: TouchAction, exposePID: pid_t? = nil, dockPID: pid_t? = nil) {
         completePendingTouchClick()
-        let owner = exposePID.map(ButtonOwner.expose) ?? .touch
+        let owner = exposePID.map(ButtonOwner.expose)
+            ?? dockPID.map(ButtonOwner.dock)
+            ?? .touch
         switch action {
         case .tap(let point, let clickCount):
             cancelMomentum()
@@ -231,6 +182,16 @@ final class EventPoster {
             postLeft(down: false, at: exposePointerLocation, owner: leftButtonOwner)
         }
         restoreExposePointer()
+    }
+
+    private func cancelDockPointer() {
+        if pendingTouchClick?.owner.dockPID != nil {
+            completePendingTouchClick()
+        }
+        if let leftButtonOwner, leftButtonOwner.dockPID != nil {
+            postLeft(down: false, at: dockPointerLocation, owner: leftButtonOwner)
+        }
+        restoreDockPointer()
     }
 
     func post(_ action: TrackpadAction) {
@@ -402,13 +363,14 @@ final class EventPoster {
     /// Releases in-flight synthetic input when a floating panel takes over.
     func releaseInputs() {
         completePendingTouchClick()
-        cancelDockReveal()
         cancelMomentum()
         let point = cursorLocation()
         if leftButtonOwner == .pen {
             penEnded(at: penLocation)
         } else if let leftButtonOwner, leftButtonOwner.exposePID != nil {
             postLeft(down: false, at: exposePointerLocation, owner: leftButtonOwner)
+        } else if let leftButtonOwner, leftButtonOwner.dockPID != nil {
+            postLeft(down: false, at: dockPointerLocation, owner: leftButtonOwner)
         } else if let leftButtonOwner {
             postLeft(down: false, at: point, owner: leftButtonOwner)
         }
@@ -421,9 +383,11 @@ final class EventPoster {
         scrollResidual = .zero
         scrollSamples.removeAll()
         restoreExposePointer()
+        restoreDockPointer()
     }
 
     func releaseAll() {
+        cancelDockPointer()
         releaseInputs()
         pointerVisibility.restore()
         recoverStrandedDigitizerButtons()
@@ -465,6 +429,8 @@ final class EventPoster {
         // movement. End it before the pointer device generates its next event.
         if leftButtonOwner == .touch {
             postLeft(down: false, at: cursorLocation(), owner: .touch)
+        } else if let leftButtonOwner, leftButtonOwner.dockPID != nil {
+            postLeft(down: false, at: dockPointerLocation, owner: leftButtonOwner)
         } else if leftButtonOwner == .pen {
             penEnded(at: penLocation)
         }
@@ -529,6 +495,23 @@ final class EventPoster {
             exposePointerLocation = point
             event.post(tap: .cghidEventTap)
             if type == .leftMouseUp { restoreExposePointer() }
+        } else if owner?.dockPID != nil {
+            if type == .leftMouseDown {
+                if dockOriginalPointer == nil {
+                    dockOriginalPointer = CGEvent(source: nil)?.location
+                }
+                dockDeltaBaseline = point
+            } else {
+                let deltaX = Int64((point.x - dockDeltaBaseline.x).rounded())
+                let deltaY = Int64((point.y - dockDeltaBaseline.y).rounded())
+                dockDeltaBaseline.x += Double(deltaX)
+                dockDeltaBaseline.y += Double(deltaY)
+                event.setIntegerValueField(.mouseEventDeltaX, value: deltaX)
+                event.setIntegerValueField(.mouseEventDeltaY, value: deltaY)
+            }
+            dockPointerLocation = point
+            event.post(tap: .cghidEventTap)
+            if type == .leftMouseUp { restoreDockPointer() }
         } else {
             event.post(tap: .cghidEventTap)
         }
@@ -538,6 +521,12 @@ final class EventPoster {
     private func restoreExposePointer() {
         guard let original = exposeOriginalPointer else { return }
         exposeOriginalPointer = nil
+        CGWarpMouseCursorPosition(original)
+    }
+
+    private func restoreDockPointer() {
+        guard let original = dockOriginalPointer else { return }
+        dockOriginalPointer = nil
         CGWarpMouseCursorPosition(original)
     }
 
@@ -573,7 +562,14 @@ final class EventPoster {
         if down {
             if let previous = leftButtonOwner {
                 guard previous != owner else { return }
-                let releasePoint = previous.exposePID == nil ? point : exposePointerLocation
+                let releasePoint: InputPoint
+                if previous.exposePID != nil {
+                    releasePoint = exposePointerLocation
+                } else if previous.dockPID != nil {
+                    releasePoint = dockPointerLocation
+                } else {
+                    releasePoint = point
+                }
                 postMouse(type: .leftMouseUp, button: .left, at: releasePoint, owner: previous)
             }
             leftButtonOwner = owner
@@ -1040,6 +1036,7 @@ final class EventPoster {
     private enum ButtonOwner: Equatable {
         case touch
         case expose(pid_t)
+        case dock(pid_t)
         case pen
         case trackpad
         case mouse
@@ -1047,6 +1044,11 @@ final class EventPoster {
 
         var exposePID: pid_t? {
             if case .expose(let processID) = self { return processID }
+            return nil
+        }
+
+        var dockPID: pid_t? {
+            if case .dock(let processID) = self { return processID }
             return nil
         }
     }

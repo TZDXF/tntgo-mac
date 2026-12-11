@@ -11,7 +11,7 @@ final class NativeTouchPointerTrackerTests: XCTestCase {
         XCTAssertEqual(process([], with: &tracker)?.actions, [.tap(InputPoint(x: 200, y: 700), clickCount: 1)])
     }
 
-    func testMovedBottomContactDoesNotProduceSecondClickAfterDockGesture() {
+    func testMovedTapOnlyContactDoesNotProduceClickOnRelease() {
         var tracker = Tracker()
         XCTAssertNil(process([sample(y: 1400, point: InputPoint(x: 200, y: 700))], with: &tracker))
         XCTAssertNil(process([sample(y: 1300, point: InputPoint(x: 200, y: 650))], with: &tracker))

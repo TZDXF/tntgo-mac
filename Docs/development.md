@@ -71,7 +71,7 @@ macOS 更新后，在启用原生触屏的 TNT go 屏幕上复查：
 3. 在同一个 App 打开两个窗口，分别用触屏三指下滑和键盘 `Control + ↓` 打开 App Exposé。等动画结束后轻点其中一个缩略图，确认能切到该窗口，且没有出现鼠标光标。
 4. 如有变化，保留 DriverKit 扩展、退出 TNT Go 主 App，再用键盘打开对应界面，复测原生触屏轻点和调度中心拖动。如果仍需由主 App 补发鼠标事件，检查 `Sources/TNTGo/ExposeWindow.swift` 中的遮罩识别条件，以及 `EventPoster.swift` 中发给 WindowManager 的定向鼠标事件。
 
-**面板优先，面板外保持原生直接触摸。** 驱动与 App 同时读取触屏 HID 报告。面板接管的触点及同次手势的剩余触点都留给面板处理。面板外的普通触摸由 macOS 处理；调度中心、App Exposé 和 Dock 底边由 App 补充鼠标事件。设备屏幕为 1080×720 时，自动弹出的键盘底排会落在 Dock 边缘带内，路由器会把该区域的键盘触点留给面板。相关测试位于 `Tests/TNTCoreTests/TouchRoutingTests.swift`。
+**面板优先，面板外保持原生直接触摸。** 驱动与 App 同时读取触屏 HID 报告。面板接管的触点及同次手势的剩余触点都留给面板处理。面板外的普通触摸由 macOS 处理，程序坞唤出也完全走原生触控。调度中心和 App Exposé 仍由 App 补充鼠标事件。相关测试位于 `Tests/TNTCoreTests/TouchRoutingTests.swift`。
 
 后台全局隐藏通过 SkyLight 的私有 `SetsCursorInBackground` 连接属性实现，并在原生触摸期间限频重新断言，防止系统触控模拟重新显示指针。该实现与 `displayUUID` 均依赖系统私有行为，后续 macOS 更新可能需要调整。
 

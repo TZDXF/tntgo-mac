@@ -280,19 +280,13 @@ final class AppModel: ObservableObject {
     private var isApplyingAutoKeyboard = false
     private var autoKeyboardHideSuppression = false
     private var autoKeyboardIgnoredExternalKeyboardIdentifiers: Set<String> = []
-    private var nativeEdgeGesture = NativeTouchEdgeGestureTracker()
     private enum NativeTouchTarget: Sendable {
-        case bottomEdge
         case expose(ExposeWindow)
+        case dock(DockSurface)
     }
 
     private var nativeTouchPointer = NativeTouchPointerTracker<NativeTouchTarget>()
     private var touchScreenReportsActive = false
-    /// The pointer must remain at the bottom edge until the reveal stroke has
-    /// finished. The following touch cancels that edge session before it can
-    /// make an auto-hidden Dock reopen after an outside tap.
-    private var nativeDockRevealTouchActive = false
-    private var nativeDockRevealAwaitingNextTouch = false
     private var trackpadEngine = TrackpadGestureEngine()
     /// Throttle for the multi-finger frame diagnostics below.
     private var lastMultiFingerLogAt: TimeInterval = 0
@@ -767,10 +761,7 @@ final class AppModel: ObservableObject {
         let hasNativeReports = nativeTouchActive && hid.isActive(.touchScreen)
         touchRouting = TouchRouting.State(panelAwaitingRelease: panelOwnsContacts && hasNativeReports)
         nativePointerVisibility.restore()
-        nativeEdgeGesture.reset()
         nativeTouchPointer.reset()
-        nativeDockRevealTouchActive = false
-        nativeDockRevealAwaitingNextTouch = false
         if !hasNativeReports { nativeTouchContactActive = false }
         penInProgress = false
         penBarrelClickSent = false
@@ -889,8 +880,6 @@ final class AppModel: ObservableObject {
 
     private func postNativeTouchPointer(_ output: NativeTouchPointerTracker<NativeTouchTarget>.Output) {
         switch output.target {
-        case .bottomEdge:
-            for action in output.actions { poster.post(action) }
         case .expose(let window):
             switch output.actions.first {
             case .tap?, .directDragStarted?:
@@ -903,6 +892,10 @@ final class AppModel: ObservableObject {
             // The Exposé events go through the HID tap, which makes
             // WindowServer show the pointer again. Keep it hidden for the whole
             // gesture, including the release that follows the final report.
+            nativePointerVisibility.reassertHiddenForSyntheticPointer(after: 0.015)
+        case .dock(let dock):
+            guard eventPostingGranted else { return }
+            for action in output.actions { poster.post(action, dockPID: dock.processID) }
             nativePointerVisibility.reassertHiddenForSyntheticPointer(after: 0.015)
         }
     }
@@ -933,14 +926,6 @@ final class AppModel: ObservableObject {
                 let hasActiveContacts = !activeContacts.isEmpty
                 let nativeTouchInProgress = nativeTouchContactActive
                 nativeTouchContactActive = hasActiveContacts
-                if hasActiveContacts, nativeDockRevealAwaitingNextTouch {
-                    poster.cancelDockReveal()
-                    nativeDockRevealAwaitingNextTouch = false
-                }
-                if !hasActiveContacts, nativeDockRevealTouchActive {
-                    nativeDockRevealTouchActive = false
-                    nativeDockRevealAwaitingNextTouch = true
-                }
                 let rawContacts = activeContacts.compactMap { contact -> TouchRouting.Contact? in
                     guard let point = mapper.point(for: contact) else { return nil }
                     return TouchRouting.Contact(id: contact.id, point: point)
@@ -968,19 +953,12 @@ final class AppModel: ObservableObject {
                            let window = ExposeWindow.onDisplay(display.bounds) {
                             return (.expose(window), .tapAndDrag(maximumTapDuration: 0.5))
                         }
-                        // The dext reserves bottom-edge sessions for Dock reveal.
-                        if Double(sample.contact.y) / TouchScreenReport.maximumY >= 0.94 {
-                            return (.bottomEdge, .tapOnly)
+                        if eventPostingGranted, let display = mapper.targetDisplay,
+                           let dock = DockSurface.onDisplay(display.bounds),
+                           dock.frame.contains(sample.point.cgPoint) {
+                            return (.dock(dock), .tapAndDrag(maximumTapDuration: 0.5))
                         }
                         return nil
-                    }
-                    if case .expose? = nativeTouchPointer.activeTarget {
-                        nativeEdgeGesture.reset()
-                    } else if nativeEdgeGesture.process(contacts: activeContacts) {
-                        NSLog("TNT go native bottom-edge swipe recognized")
-                        nativeDockRevealTouchActive = true
-                        nativeDockRevealAwaitingNextTouch = false
-                        poster.revealDock(in: mapper.targetDisplay?.bounds ?? CGDisplayBounds(CGMainDisplayID()))
                     }
                     if hasActiveContacts {
                         nativePointerVisibility.touchBeganOrContinued(pointerDeviceCanOverride: false)
@@ -1007,7 +985,6 @@ final class AppModel: ObservableObject {
                     return
                 case .panelBegin(let id, let panel):
                     nativeTouchPointer.reset()
-                    nativeEdgeGesture.reset()
                     poster.releaseInputs()
                     if panel == .trackpad {
                         nativePointerVisibility.touchEnded()

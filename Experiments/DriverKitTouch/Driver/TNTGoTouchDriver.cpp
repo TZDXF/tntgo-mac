@@ -66,7 +66,6 @@ static bool hitsTrackpad(const TNTGoTouchPanelRegions &regions, double x, double
 struct TNTGoTouchDriver_IVars {
     uint64_t eventCount;
     bool touchSessionStarted;
-    bool suppressBottomSession;
     bool suppressPanelSession;
     bool compositeInput;
     IOLock * panelRegionsLock;
@@ -401,7 +400,6 @@ void TNTGoTouchDriver::handleReport(
     constexpr uint32_t touchReportLength = 54;
     constexpr uint32_t touchpadReportID = 2;
     constexpr uint32_t relativeMouseReportID = 10;
-    constexpr double bottomEdgeStart = 0.94;
 
     // This USB interface combines a keyboard, a digitizer touchpad and a
     // relative mouse. AppleUserHIDEventService can leave its global pointer
@@ -447,7 +445,6 @@ void TNTGoTouchDriver::handleReport(
         IOLockUnlock(ivars->panelRegionsLock);
 
         uint32_t active = 0;
-        uint32_t firstY = 0;
         bool trackpadHit = false;
         bool keyboardHit = false;
         for (uint32_t slot = 0; slot < 10; slot++) {
@@ -455,13 +452,10 @@ void TNTGoTouchDriver::handleReport(
             if ((report[offset] & 0x10) == 0 || (report[offset] & 0x0F) == 0) {
                 continue;
             }
+            const uint32_t rawX = static_cast<uint32_t>(report[offset + 1] | (report[offset + 2] << 8));
             const uint32_t rawY = static_cast<uint32_t>(report[offset + 3] | (report[offset + 4] << 8));
-            if (active == 0) {
-                firstY = rawY;
-            }
             active++;
 
-            const uint32_t rawX = static_cast<uint32_t>(report[offset + 1] | (report[offset + 2] << 8));
             const double x = rawX < 2159 ? rawX / 2159.0 : 1;
             const double y = rawY < 1439 ? rawY / 1439.0 : 1;
             double u = x;
@@ -477,9 +471,8 @@ void TNTGoTouchDriver::handleReport(
         }
 
         if (active == 0) {
-            const bool suppressed = ivars->suppressBottomSession || ivars->suppressPanelSession;
+            const bool suppressed = ivars->suppressPanelSession;
             ivars->touchSessionStarted = false;
-            ivars->suppressBottomSession = false;
             ivars->suppressPanelSession = false;
             if (suppressed) {
                 return;
@@ -492,15 +485,8 @@ void TNTGoTouchDriver::handleReport(
                 ReleaseForwardedTouches(timestamp);
                 ivars->suppressPanelSession = true;
             }
-            if (!ivars->touchSessionStarted) {
-                ivars->touchSessionStarted = true;
-                ivars->suppressBottomSession = active == 1
-                    && static_cast<double>(firstY) / 1439.0 >= bottomEdgeStart;
-                if (ivars->suppressBottomSession) {
-                    Log("Reserve bottom touch session for main-app edge handling");
-                }
-            }
-            if (ivars->suppressBottomSession || ivars->suppressPanelSession) {
+            ivars->touchSessionStarted = true;
+            if (ivars->suppressPanelSession) {
                 // The app receives the USB report separately. Withholding it here
                 // keeps that gesture out of WindowServer's direct-touch stream.
                 return;
