@@ -1,4 +1,4 @@
-name: Notarize and publish macOS release
+name: Build and publish macOS developer release
 on:
   push:
     tags: ['v*.*.*']
@@ -16,27 +16,24 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, tntgo-release]
     timeout-minutes: 120
     env:
-      TNTGO_SIGN_IDENTITY: ${{ vars.TNTGO_SIGN_IDENTITY }}
       DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
-      TNTGO_APP_PROFILE: ${{ vars.TNTGO_APP_PROFILE }}
-      TNTGO_DEXT_PROFILE: ${{ vars.TNTGO_DEXT_PROFILE }}
       DISPLAY_UUID: ${{ vars.TNTGO_DISPLAY_UUID }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Test and build
+      - name: Test and build developer version
         shell: zsh {0}
         run: |
           set -euo pipefail
           : "${DISPLAY_UUID:?Configure TNTGO_DISPLAY_UUID in the release environment}"
-          : "${TNTGO_SIGN_IDENTITY:?Configure the Developer ID signing identity}"
+          unset TNTGO_SIGN_IDENTITY TNTGO_APP_PROFILE TNTGO_DEXT_PROFILE
           swift test
           Scripts/build-app.sh release
           version="$(plutil -extract CFBundleShortVersionString raw 'dist/TNT Go.app/Contents/Info.plist')"
           [[ "$GITHUB_REF_NAME" == "v$version" ]]
-      - name: Notarize app and build notarized DMG
-        run: Scripts/notarize-release.sh
+      - name: Build developer DMG
+        run: Scripts/make-dmg.sh
       - name: Sign update and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,3 +46,12 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             "$out/TNTGo-$version.dmg" "$out/TNTGo-$version.zip" "$out/appcast.xml" \
             --verify-tag --generate-notes --latest
+          body="$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)"
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            print '> **开发者版：此版本没有经过 Apple 公证，也未使用 Developer ID 签名。**'
+            print '> 首次打开可能被 Gatekeeper 拦截；请在「系统设置 → 隐私与安全性」中允许打开，或右键 App 选择「打开」。'
+            print
+            print "$body"
+          } > "$notes"
+          gh release edit "$GITHUB_REF_NAME" --notes-file "$notes"

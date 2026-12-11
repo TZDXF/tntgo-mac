@@ -7,7 +7,7 @@ if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]
 fi
 
 CONFIGURATION="${1:-release}"
-VERSION="0.1.0"
+VERSION="0.2.0"
 APP="dist/TNT Go.app"
 swift build -c "$CONFIGURATION" --product TNTGo
 BIN_DIR="$(swift build -c "$CONFIGURATION" --show-bin-path)"

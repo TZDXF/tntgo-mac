@@ -4,10 +4,10 @@
 #
 # Usage: Scripts/make-dmg.sh [app] [output.dmg]
 #
-# The image produced here is unsigned. Scripts/notarize-release.sh signs and
-# notarizes it afterwards. Set TNTGO_SKIP_DMG_LAYOUT=1 to produce a plain
-# image without the Finder window layout (for headless machines without a
-# logged-in GUI session).
+# The image produced here is unsigned for developer releases. If a Developer ID
+# workflow is restored, Scripts/notarize-release.sh can sign and notarize it.
+# Set TNTGO_SKIP_DMG_LAYOUT=1 to produce a plain image without the Finder window
+# layout (for headless machines without a logged-in GUI session).
 set -euo pipefail
 cd "${0:A:h}/.."
 

@@ -79,7 +79,7 @@ macOS 更新后，在启用原生触屏的 TNT go 屏幕上复查：
 
 ## 签名
 
-默认使用 ad-hoc 签名，其 Designated Requirement 是二进制 cdhash。**重新构建后可能需要重新授予辅助功能和输入监控权限。** 可以通过 `TNTGO_SIGN_IDENTITY="签名身份名称" Scripts/build-app.sh release` 使用固定签名；分发版本应使用 Apple Development 或 Developer ID。
+默认使用 ad-hoc 签名，其 Designated Requirement 是二进制 cdhash。**重新构建后可能需要重新授予辅助功能和输入监控权限。** 可以通过 `TNTGO_SIGN_IDENTITY="签名身份名称" Scripts/build-app.sh release` 使用固定签名；当前公开开发者版会使用本机自签名，若以后具备开发者账号并需要 Apple 的系统信任，再改用 Developer ID。
 
 没有开发者证书时，可运行 `Scripts/setup-local-signing.sh` 创建仅用于本机构建的 `TNT go Local Development` 自签名身份。脚本本身不会设置系统信任或修改 Gatekeeper；首次从 ad-hoc 切换到该身份时需要重新授权，后续使用同一身份的构建则无需因 cdhash 变化而重复授权。
 
@@ -87,6 +87,6 @@ macOS 更新后，在启用原生触屏的 TNT go 屏幕上复查：
 
 ## 发布与更新
 
-发布新版时，递增 `Scripts/build-app.sh` 中的 `VERSION`，提交后推送对应版本标签。GitHub Actions 自动完成测试、签名、公证及 GitHub Release 发布。首次使用需[配置发布机和 Apple 公证凭据](Notarization.md)。
+发布新版时，递增 `Scripts/build-app.sh` 中的 `VERSION`，提交后推送对应版本标签。GitHub Actions 自动完成测试、开发者签名、DMG 打包、Sparkle 更新签名及 GitHub Release 发布，不调用 Apple 公证。发布机与首次启动说明见 [GitHub Release 与开发者版发布](Notarization.md)。
 
 生成更新使用发布机钥匙串中账号为 `dev.tntgo.mac` 的 Sparkle Ed25519 密钥。迁移发布机时须安全迁移同一密钥，以便已安装的客户端继续验证新版。
